@@ -1,0 +1,129 @@
+package qupath.ext.ciworkflow;
+
+import com.google.gson.*;
+import java.nio.file.*;
+import java.util.*;
+
+record Workflow(int version, List<Step> steps, List<Link> links) {
+    static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+
+    enum Kind {
+        INPUT("Project images", null),
+        DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
+        SEGMENTATION("CI DL Segmentation", "qupath.ext.cidl.WorkflowSegmentation"),
+        DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
+        UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
+        PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
+        ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis");
+        final String label;
+        final String adapter;
+        Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
+        @Override public String toString() { return label; }
+    }
+
+    record Step(String id, Kind kind, double x, double y, JsonObject settings) {
+        Step {
+            Objects.requireNonNull(kind, "Step kind");
+            if (id == null || !id.matches("[a-zA-Z0-9_-]{1,60}") || !Double.isFinite(x) || !Double.isFinite(y))
+                throw new IllegalArgumentException("Invalid workflow step.");
+            settings = settings == null ? new JsonObject() : settings.deepCopy();
+        }
+    }
+
+    record Link(String source, String target) {}
+
+    Workflow {
+        if (version != 1 || steps == null || links == null || steps.size() > 40 || links.size() > 150)
+            throw new IllegalArgumentException("Unsupported or oversized workflow.");
+        steps = List.copyOf(steps);
+        links = List.copyOf(links);
+        var ids = new HashSet<String>();
+        if (steps.stream().filter(step -> step.kind() == Kind.INPUT).count() != 1
+                || steps.stream().anyMatch(step -> !ids.add(step.id())))
+            throw new IllegalArgumentException("The workflow needs one image input and unique steps.");
+        if (new HashSet<>(links).size() != links.size())
+            throw new IllegalArgumentException("Duplicate workflow connection.");
+        for (var link : links) {
+            var from = lookup(steps, link.source());
+            var to = lookup(steps, link.target());
+            if (from.kind() == Kind.ANALYSIS || to.kind() == Kind.INPUT)
+                throw new IllegalArgumentException("Connect an image output to a processing step.");
+        }
+        sort(steps, links);
+    }
+
+    List<Step> order() {
+        for (var step : steps)
+            if (step.kind() != Kind.INPUT && links.stream().noneMatch(link -> step.id().equals(link.target())))
+                throw new IllegalArgumentException("Connect the input for " + step.kind().label + " before running.");
+        return sort(steps, links);
+    }
+
+    Step step(String id) { return lookup(steps, id); }
+
+    private static Step lookup(List<Step> steps, String id) {
+        return steps.stream().filter(step -> step.id().equals(id)).findFirst()
+                .orElseThrow(() -> new IllegalArgumentException("Unknown workflow step."));
+    }
+
+    private static List<Step> sort(List<Step> steps, List<Link> links) {
+        var remaining = new ArrayList<>(steps);
+        var processed = new HashSet<String>();
+        var ordered = new ArrayList<Step>();
+        while (!remaining.isEmpty()) {
+            var next = remaining.stream().filter(step -> links.stream()
+                    .filter(link -> link.target().equals(step.id())).allMatch(link -> processed.contains(link.source())))
+                    .findFirst().orElseThrow(() -> new IllegalArgumentException("Workflow connections cannot form a cycle."));
+            remaining.remove(next);
+            processed.add(next.id());
+            ordered.add(next);
+        }
+        return List.copyOf(ordered);
+    }
+
+    static Workflow example() {
+        return new Workflow(1, List.of(
+                new Step("images", Kind.INPUT, 20, 90, null), new Step("denoise", Kind.DENOISE, 225, 90, null),
+                new Step("segment", Kind.SEGMENTATION, 430, 90, null), new Step("analysis", Kind.ANALYSIS, 635, 90, null)),
+                List.of(new Link("images", "denoise"), new Link("denoise", "segment"), new Link("segment", "analysis")));
+    }
+
+    static Path projectDirectory(Path project) throws java.io.IOException {
+        var root = (Files.isDirectory(project) ? project : project.getParent()).toRealPath();
+        var dir = root.resolve("ci-workflows");
+        if (!Files.exists(dir, LinkOption.NOFOLLOW_LINKS)) Files.createDirectories(dir);
+        if (!Files.isDirectory(dir, LinkOption.NOFOLLOW_LINKS) || !dir.toRealPath().getParent().equals(root))
+            throw new java.io.IOException("ci-workflows must be a regular folder beside the project.");
+        return dir;
+    }
+
+    static Path file(Path project, String name) throws java.io.IOException {
+        if (name == null || !name.matches("[\\p{L}\\p{N}_-][\\p{L}\\p{N} _.-]{0,79}")
+                || name.endsWith(".") || name.endsWith(" "))
+            throw new IllegalArgumentException("Use a workflow filename without directories.");
+        if (!name.endsWith(".json")) name += ".json";
+        var file = projectDirectory(project).resolve(name);
+        if (Files.exists(file, LinkOption.NOFOLLOW_LINKS) && !Files.isRegularFile(file, LinkOption.NOFOLLOW_LINKS))
+            throw new java.io.IOException("The workflow must be a regular JSON file.");
+        return file;
+    }
+
+    static Workflow read(Path project, String name) throws java.io.IOException {
+        var path = file(project, name);
+        if (Files.size(path) > 1024 * 1024) throw new java.io.IOException("Workflow JSON is too large.");
+        return Objects.requireNonNull(JSON.fromJson(Files.readString(path), Workflow.class), "Empty workflow JSON.");
+    }
+
+    void save(Path project, String name) throws java.io.IOException {
+        var path = file(project, name);
+        var contents = JSON.toJson(this);
+        if (contents.getBytes(java.nio.charset.StandardCharsets.UTF_8).length > 1024 * 1024)
+            throw new java.io.IOException("Workflow JSON is too large.");
+        var temp = Files.createTempFile(path.getParent(), ".workflow-", ".tmp");
+        try {
+            Files.writeString(temp, contents);
+            try { Files.move(temp, path, StandardCopyOption.ATOMIC_MOVE, StandardCopyOption.REPLACE_EXISTING); }
+            catch (AtomicMoveNotSupportedException e) { Files.move(temp, path, StandardCopyOption.REPLACE_EXISTING); }
+        } finally { Files.deleteIfExists(temp); }
+    }
+}

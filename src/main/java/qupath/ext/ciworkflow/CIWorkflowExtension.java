@@ -1,0 +1,27 @@
+package qupath.ext.ciworkflow;
+
+import javafx.scene.control.MenuItem;
+import qupath.lib.common.Version;
+import qupath.lib.gui.QuPathGUI;
+import qupath.lib.gui.extensions.QuPathExtension;
+
+public final class CIWorkflowExtension implements QuPathExtension {
+    private WorkflowWindow window;
+
+    @Override public void installExtension(QuPathGUI qupath) {
+        var menu = qupath.getMenu("Extensions>CI Workflow", true);
+        var icon = new javafx.scene.control.Label("↳");
+        icon.setStyle("-fx-background-color: #176d64; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 1 4; -fx-background-radius: 3;");
+        menu.setGraphic(icon);
+        var action = new MenuItem("Open Workflow…");
+        action.setOnAction(event -> {
+            if (window == null) window = new WorkflowWindow(qupath);
+            window.show();
+        });
+        menu.getItems().add(action);
+    }
+
+    @Override public String getName() { return "CI Workflow"; }
+    @Override public String getDescription() { return "Connect and run CI extensions on QuPath project images."; }
+    @Override public Version getQuPathVersion() { return Version.parse("0.7.0"); }
+}

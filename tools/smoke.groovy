@@ -1,0 +1,179 @@
+import java.awt.image.BufferedImage
+import java.nio.file.*
+import java.util.concurrent.*
+import com.google.gson.Gson
+
+import javafx.application.Platform
+import javafx.stage.Stage
+import javafx.stage.Window
+import qupath.lib.gui.QuPathGUI
+import qupath.lib.gui.prefs.PathPrefs
+import qupath.lib.images.servers.ImageServers
+import qupath.lib.projects.Projects
+
+def json = new Gson()
+def root = Path.of(System.getenv('CI_WORKFLOW_TEST'))
+def profile = Path.of(System.getenv('CI_WORKFLOW_USER_PATH'))
+PathPrefs.userPathProperty().set(profile.toString())
+def onFx = { Closure action ->
+    def task = new FutureTask(action as Callable); Platform.runLater(task); task.get(35, TimeUnit.SECONDS)
+}
+def waitFor = { String why, Closure check ->
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(80)
+    def found
+    while (!(found = check()) && System.nanoTime() < deadline) Thread.sleep(150)
+    assert found : "Timed out: $why"
+    found
+}
+def startup = new FutureTask({
+    Platform.setImplicitExit(false)
+    QuPathGUI.createInstance(new Stage())
+} as Callable)
+Platform.startup(startup)
+Process client = null
+try {
+    def gui = startup.get(30, TimeUnit.SECONDS)
+    def projectFolder = Files.createTempDirectory(root, 'project-')
+    def project = Projects.createProject(projectFolder.toFile(), BufferedImage.class)
+    def originals = (1..2).collect { number ->
+        def source = new File(System.getenv('CI_WORKFLOW_LESSONS'), 'resources/QP-ML-Train-Nuclei-Example/R0' + number + '.tif')
+        def server = ImageServers.buildServer(source.toURI())
+        try {
+            def entry = project.addImage(server.getBuilder())
+            entry.setImageName(source.name)
+            entry
+        } finally { server.close() }
+    }
+    project.syncChanges()
+    onFx {
+        gui.setProject(project)
+        gui.stage.show()
+        def menu = gui.getMenu('Extensions>CI Workflow', false)
+        assert menu?.items?.first()
+        menu.items.first().fire()
+    }
+    def window = waitFor('CI Workflow stage') { onFx { Window.windows.find { it instanceof Stage && it.showing && it.title == 'CI Workflow' } } }
+    def graph = onFx { window.scene.root.center }
+    def nodeCount = waitFor('four rendered Rete cards') {
+        String location = onFx { graph.engine.location }
+        if (!location?.startsWith('http://127.0.0.1:')) return false
+        URI.create(location + 'rendered').toURL().text.trim() == '4'
+    }
+    assert nodeCount
+    println 'WORKFLOW_RETE_OK'
+    def data = originals[0].readImageData()
+    def ch = [index:0,name:data.server.getChannel(0).name]
+    data.server.close()
+    def interpreter = System.getenv('QUPATH_FULL_PYTHON')
+    def config = [version:1, steps:[
+        [id:'images', kind:'INPUT', x:20, y:90, settings:[:]],
+        [id:'denoise', kind:'DENOISE', x:225, y:90, settings:[format:'OME_TIFF', maxZ:false, tileSize:128, overlap:32,
+             channels:[], device:'CPU', python:'', model:'NOISE2NOISE_FMD', strength:0, weights:'', context:'']],
+        [id:'segment', kind:'SEGMENTATION', x:430, y:90, settings:[engine:'CELLPOSE', python:interpreter, model:'cyto3',
+             device:'cpu', channels:[primary:ch], downsample:2, diameter:0, threshold:0, flowThreshold:0.4, minDistance:1,
+             spotRadius:2, expansion:0, mean:0, gaussian:0, annotations:false, excludeBorder:false, measurements:false,
+             replaceSpots:false, cells:false, pixelSize:0]],
+        [id:'analysis',kind:'ANALYSIS',x:635,y:90,settings:[annotations:true,detections:false,python:'',script:'''import csv,json,sys
+from pathlib import Path
+p=Path(sys.argv[1])
+request=json.loads(p.read_text(encoding="utf-8"))
+assert request["aggregate"]
+assert request["image_count"]==2
+source=request["sources"]["annotations"]
+with (p.parent/source["path"]).open(encoding="utf-8") as f:
+    rows=list(csv.DictReader(f))
+assert len({row["Project Entry ID"] for row in rows})==2
+print("AGGREGATE_TWO_IMAGES", len(rows))
+''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis']]]
+    Files.createDirectory(projectFolder.resolve('ci-workflows'))
+    Files.writeString(projectFolder.resolve('ci-workflows/integration.json'), json.toJson(config))
+    def session = root.resolve('mcp/session.json')
+    waitFor('shared MCP descriptor') { Files.isRegularFile(session) }
+    client = new ProcessBuilder(interpreter, '-u', root.resolve('mcp/ci-analysis-mcp.py').toString(), '--session', session.toString()).start()
+    def input = client.outputStream.newWriter('UTF-8')
+    def output = client.inputStream.newReader('UTF-8')
+    int sequence = 0
+    def rpc = { String method, Map args ->
+        input.write(json.toJson([jsonrpc:'2.0',id:++sequence,method:method,params:args])+'\n'); input.flush()
+        def reply = json.fromJson(output.readLine(), Map)
+        assert !reply.error : reply
+        reply.result
+    }
+    assert rpc('initialize',[protocolVersion:'2025-11-25']).serverInfo.name == 'qupath-ci'
+    assert rpc('tools/list',[:]).tools*.name.contains('workflow_run')
+    def tool = { String name, Map args ->
+        def result = rpc('tools/call',[name:name,arguments:args])
+        assert !result.isError : result
+        json.fromJson(result.content[0].text, Object)
+    }
+    assert tool('workflow_context',[:]).images.size() == 2
+    assert tool('workflow_read',[name:'integration']).steps.size() == 4
+    assert tool('workflow_run',[name:'integration',image_ids:originals*.ID]).state == 'Running'
+    def finish = waitFor('workflow output') { def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null }
+    println json.toJson(finish)
+    assert finish.state == 'Finished' : finish
+    assert finish.steps.every { id, state -> state.state == 'Done' && state.fraction == 1 }
+    assert project.imageList.size() == 4
+    def archive = Path.of(finish.output).resolve('analysis/analysis.zip')
+    new java.util.zip.ZipFile(archive.toFile()).withCloseable { zip ->
+        assert new String(zip.getInputStream(zip.getEntry('text.txt')).readAllBytes()).contains('AGGREGATE_TWO_IMAGES')
+        assert zip.getEntry('input/annotations.csv')
+    }
+    println 'WORKFLOW_BATCH_AND_MCP_OK'
+    def fixture = ImageServers.buildServer(root.resolve('two-channels.ome.tif').toUri())
+    def fixtureEntry
+    try {
+        assert fixture.nChannels() == 2
+        fixtureEntry = project.addImage(fixture.getBuilder())
+        fixtureEntry.setImageName('Synthetic two-channel image')
+        def classifier = qupath.opencv.ml.pixel.PixelClassifiers.createThresholdClassifier(fixture.pixelCalibration, 0, 1000,
+            qupath.lib.objects.classes.PathClass.fromString('Background'), qupath.lib.objects.classes.PathClass.fromString('Signal'))
+        project.pixelClassifiers.put('Workflow threshold', classifier)
+    } finally { fixture.close() }
+    project.syncChanges()
+    def pipeline = [version:1, steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'unmix',kind:'UNMIX',x:225,y:90,settings:[method:'MANUAL',channels:[0,1],forwardAlpha:0.12,
+                reverseAlpha:0,alphaLimit:0,iterations:0,clipNegative:true]],
+        [id:'deconv',kind:'DECONVOLVE',x:430,y:90,settings:[outputFormat:'ome-tiff',iterations:2,device:'cpu']],
+        [id:'pixel',kind:'PIXELS',x:635,y:90,settings:[classifier:'Workflow threshold',detections:false,
+                minimumArea:0,minimumHole:0]]],
+        links:[[source:'images',target:'unmix'],[source:'unmix',target:'deconv'],[source:'deconv',target:'pixel']]]
+    assert tool('workflow_save',[name:'other-blocks',workflow:pipeline]).saved == 'other-blocks.json'
+    assert tool('workflow_run',[name:'other-blocks',image_ids:[fixtureEntry.ID]]).state == 'Running'
+    def tested = waitFor('optional block outputs') {
+        def report = tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    println json.toJson(tested)
+    assert tested.state == 'Finished' : tested
+    assert tested.steps.every { id, state -> state.state == 'Done' && state.fraction == 1 }
+    assert project.imageList.size() == 7
+    def savedImage = project.imageList.last().readImageData()
+    try { assert !savedImage.hierarchy.annotationObjects.isEmpty() }
+    finally { savedImage.server.close() }
+    println 'WORKFLOW_EXTRA_BLOCKS_OK'
+    onFx {
+        def analyze = gui.getMenu('Extensions>CI Analysis', false).items.find { it.text?.startsWith('Open Analysis') }
+        assert gui.openImageEntry(project.imageList[2])
+        analyze.fire()
+    }
+    waitFor('both providers available') {
+        def names = rpc('tools/list',[:]).tools*.name
+        names.containsAll(['workflow_run','get_context','list_scripts'])
+    }
+    assert tool('get_context',[:]).contract.contains('CI Analysis')
+    assert tool('list_scripts',[:]).scripts.isEmpty()
+    def savedScript = tool('write_script',[name:'shared-check.py',source:'print("SHARED_MCP_ANALYSIS_OK")'])
+    def working = tool('request_run',[request_id:savedScript.request_id,sources:['annotations']])
+    def analysis = waitFor('CI Analysis run through the shared MCP server') {
+        def response = tool('get_status',[request_id:working.request_id])
+        response.status != 'running' ? response : null
+    }
+    assert analysis.status == 'finished' : analysis
+    assert tool('get_results',[request_id:working.request_id]).text.contains('SHARED_MCP_ANALYSIS_OK')
+    println 'WORKFLOW_SHARED_MCP_OK'
+} finally {
+    if (client != null) client.destroy()
+    try { onFx { Window.windows.toList().reverseEach { it.hide() } } }
+    finally { Platform.exit() }
+}

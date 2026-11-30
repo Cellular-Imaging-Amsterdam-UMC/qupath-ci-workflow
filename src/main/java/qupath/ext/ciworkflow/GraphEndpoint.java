@@ -1,0 +1,109 @@
+package qupath.ext.ciworkflow;
+
+import java.io.*;
+import java.net.*;
+import java.nio.charset.StandardCharsets;
+import java.security.SecureRandom;
+import java.util.HexFormat;
+import java.util.function.Consumer;
+
+final class GraphEndpoint implements AutoCloseable {
+    private final ServerSocket server;
+    private final String base;
+    private final String origin;
+    private final byte[] html;
+    private final Consumer<String> command;
+    private volatile byte[] state = "{}".getBytes(StandardCharsets.UTF_8);
+    private volatile int rendered;
+
+    GraphEndpoint(byte[] html, Consumer<String> command) throws IOException {
+        this.html = html;
+        this.command = command;
+        var token = new byte[24];
+        new SecureRandom().nextBytes(token);
+        base = "/" + HexFormat.of().formatHex(token) + "/";
+        server = new ServerSocket();
+        server.bind(new InetSocketAddress(InetAddress.getByName("127.0.0.1"), 0), 12);
+        origin = "http://127.0.0.1:" + server.getLocalPort();
+        Thread.ofVirtual().name("ci-workflow-canvas").start(this::serve);
+    }
+
+    String page() { return origin + base; }
+    void update(String data) { state = data.getBytes(StandardCharsets.UTF_8); }
+    int rendered() { return rendered; }
+
+    private void serve() {
+        while (!server.isClosed()) {
+            try {
+                var socket = server.accept();
+                Thread.ofVirtual().start(() -> handle(socket));
+            } catch (IOException ignored) {
+                if (server.isClosed()) return;
+            }
+        }
+    }
+
+    private void handle(Socket socket) {
+        try (socket) {
+            socket.setSoTimeout(3000);
+            var in = new BufferedInputStream(socket.getInputStream());
+            var out = socket.getOutputStream();
+            var first = line(in).split(" ");
+            if (first.length != 3) return;
+            int length = 0;
+            String source = "", host = "";
+            for (int i = 0; i < 40; i++) {
+                String header = line(in);
+                if (header.isEmpty()) break;
+                int colon = header.indexOf(':');
+                if (colon < 1) return;
+                var key = header.substring(0, colon);
+                var val = header.substring(colon + 1).strip();
+                if (key.equalsIgnoreCase("Content-Length")) length = Integer.parseInt(val);
+                if (key.equalsIgnoreCase("Origin")) source = val;
+                if (key.equalsIgnoreCase("Host")) host = val;
+            }
+            if (!host.equals("127.0.0.1:" + server.getLocalPort())) return;
+            if (first[0].equals("GET") && first[1].equals(base)) {
+                response(out, "200 OK", "text/html", html);
+            } else if (first[0].equals("GET") && first[1].equals(base + "state")) {
+                response(out, "200 OK", "application/json", state);
+            } else if (first[0].equals("GET") && first[1].equals(base + "rendered")) {
+                response(out, "200 OK", "text/plain", Integer.toString(rendered).getBytes(StandardCharsets.UTF_8));
+            } else if (first[0].equals("POST") && source.equals(origin) && length > 0 && length <= 4096) {
+                byte[] body = in.readNBytes(length);
+                if (body.length != length) return;
+                var payload = new String(body, StandardCharsets.UTF_8);
+                if (first[1].equals(base + "command")) command.accept(payload);
+                else if (first[1].equals(base + "rendered")) rendered = Math.clamp(Integer.parseInt(payload), 0, 40);
+                else return;
+                response(out, "200 OK", "application/json", new byte[]{'{', '}'});
+            } else {
+                response(out, "404 Not Found", "text/plain", new byte[0]);
+            }
+        } catch (IOException | RuntimeException ignored) {
+            // Incomplete and malformed browser requests do not alter the graph.
+        }
+    }
+
+    private static String line(InputStream in) throws IOException {
+        var result = new ByteArrayOutputStream();
+        for (int i = 0; i < 8192; i++) {
+            int value = in.read();
+            if (value < 0) throw new EOFException();
+            if (value == '\n') return result.toString(StandardCharsets.US_ASCII).stripTrailing();
+            result.write(value);
+        }
+        throw new IOException("HTTP header too long.");
+    }
+
+    private static void response(OutputStream out, String status, String type, byte[] body) throws IOException {
+        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " +
+                body.length + "\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
+                "X-Content-Type-Options: nosniff\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
+        out.write(body);
+        out.flush();
+    }
+
+    @Override public void close() throws IOException { server.close(); }
+}

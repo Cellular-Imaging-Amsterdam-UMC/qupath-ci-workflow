@@ -1,0 +1,38 @@
+param([string]$Standalone = 'T:\QuPath\QuPath7-StandAlone-Full', [string]$Lessons, [switch]$Installed)
+$ErrorActionPreference = 'Stop'
+$root = (Resolve-Path -LiteralPath $Standalone).Path
+$checkout = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
+$tag = [guid]::NewGuid().ToString('N').Substring(0,8)
+$test = (New-Item -ItemType Directory -Force "$checkout/build/smoke-$tag").FullName
+$user = (New-Item -ItemType Directory -Force "$test/user/extensions").FullName
+$parent = Split-Path $checkout
+foreach ($folder in 'qupath-ci-workflow','qupath-ci-mcp-server','qupath-ci-analysis','qupath-ci-denoise','qupath-ci-dl-segmentation',
+                    'qupath-ci-deconvolve','qupath-ci-spectral-unmixing','qupath-ci-pixel-classifier') {
+    $jar = Get-ChildItem -LiteralPath "$parent/$folder/build/libs" -Filter "$folder-*.jar" -ErrorAction SilentlyContinue |
+        Sort-Object LastWriteTime -Descending | Select-Object -First 1
+    if ($null -ne $jar) { Copy-Item -LiteralPath $jar.FullName -Destination $user }
+}
+if (!$Lessons) { $Lessons = Join-Path $parent 'qp-lessons' }
+$env:CI_WORKFLOW_LESSONS = (Resolve-Path -LiteralPath $Lessons).Path
+$env:CI_WORKFLOW_TEST = $test
+$env:CI_WORKFLOW_USER_PATH = if ($Installed) { Join-Path $root 'QuPathExtensions' } else { Join-Path $test 'user' }
+$env:QUPATH_BASE = $root
+$p = "$root\PythonEnvs\qupathenv"
+$env:QUPATH_FULL_PYTHON = "$p\python.exe"
+$env:PATH = "$p;$p\Library\bin;$p\Scripts;$env:PATH"
+$env:CELLPOSE3_LEGACY_LOCAL_MODELS_PATH = "$root\models\cellpose3"
+$env:HF_HUB_OFFLINE = '1'
+$env:TRANSFORMERS_OFFLINE = '1'
+& $env:QUPATH_FULL_PYTHON (Join-Path $PSScriptRoot "fixture.py") "$test/two-channels.ome.tif"
+if ($LASTEXITCODE -ne 0) { throw "Could not create the test fixture." }
+$log = Join-Path $test 'Smoke.log'
+Write-Host $log
+$arguments = @('-q', "-Dqupath.prefs.name=io.github.qupath/ci-workflow-test-$tag", "-Dqupath.cimcp.directory=$test\mcp",
+    'script', (Join-Path $PSScriptRoot 'smoke.groovy'))
+& "$root\QuPath-v0.7.0-Windows\QuPath-0.7.0 (console).exe" @arguments *> $log
+$code = $LASTEXITCODE
+Get-Content -LiteralPath $log -Tail 35
+if ($code -ne 0) { exit $code }
+foreach ($marker in 'WORKFLOW_RETE_OK','WORKFLOW_BATCH_AND_MCP_OK','WORKFLOW_EXTRA_BLOCKS_OK','WORKFLOW_SHARED_MCP_OK') {
+    if (!(Select-String -LiteralPath $log -SimpleMatch $marker -Quiet)) { throw "Missing $marker in $log" }
+}

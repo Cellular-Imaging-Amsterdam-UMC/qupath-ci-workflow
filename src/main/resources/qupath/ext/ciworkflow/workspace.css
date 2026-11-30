@@ -1,0 +1,4 @@
+.workflow-title { -fx-font-size: 21px; -fx-font-weight: bold; }
+.workflow-caption { -fx-font-weight: bold; }
+.workflow-header,.workflow-sidebar,.workflow-footer { -fx-padding: 12; -fx-background-color: derive(-fx-base,-3%); }
+.workflow-run { -fx-background-color: #176d64; -fx-text-fill: white; -fx-font-weight: bold; }

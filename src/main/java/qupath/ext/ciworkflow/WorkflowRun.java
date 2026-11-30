@@ -1,0 +1,155 @@
+package qupath.ext.ciworkflow;
+
+import com.google.gson.*;
+import javafx.application.Platform;
+import qupath.lib.gui.QuPathGUI;
+import qupath.lib.images.ImageData;
+import qupath.lib.projects.Project;
+import qupath.lib.projects.ProjectImageEntry;
+
+import java.awt.image.BufferedImage;
+import java.lang.reflect.InvocationTargetException;
+import java.nio.file.Files;
+import java.nio.file.Path;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.function.*;
+
+final class WorkflowRun {
+    record Progress(String state, double fraction, String message, long etaSeconds) {}
+    private final QuPathGUI gui;
+    private final Project<BufferedImage> project;
+    private final Workflow workflow;
+    private final List<ProjectImageEntry<BufferedImage>> input;
+    private final Runnable changed;
+    private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final Map<String, Progress> states = new LinkedHashMap<>();
+    private final List<Workflow.Step> order;
+    private Path output;
+    private volatile String state = "Running";
+    private String message = "";
+    private long lastUpdate;
+
+    WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow,
+                List<ProjectImageEntry<BufferedImage>> input, Runnable changed) {
+        this.gui = gui; this.project = project; this.workflow = workflow;
+        this.input = List.copyOf(input); this.changed = changed;
+        order = workflow.order();
+        if (input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
+        for (var step : order) {
+            if (step.kind() != Workflow.Kind.INPUT) {
+                adapter(step.kind());
+                if (step.kind() != Workflow.Kind.DENOISE && step.settings().isEmpty())
+                    throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
+            }
+            states.put(step.id(), new Progress("Waiting", 0, "", -1));
+        }
+    }
+
+    void start() { Thread.ofVirtual().name("ci-workflow-run").start(this::execute); }
+    boolean running() { return "Running".equals(state); }
+    void cancel() { cancelled.set(true); }
+
+    synchronized JsonObject snapshot() {
+        var json = new JsonObject();
+        json.addProperty("state", state);
+        json.addProperty("message", message);
+        json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
+        if (output != null) json.addProperty("output", output.toString());
+        json.add("steps", Workflow.JSON.toJsonTree(states));
+        return json;
+    }
+
+    private void check() {
+        if (cancelled.get()) throw new CancellationException("Workflow stopped.");
+    }
+
+    private void execute() {
+        String current = null;
+        try {
+            var runs = Workflow.projectDirectory(project.getPath()).resolve("runs");
+            Files.createDirectories(runs);
+            if (!Files.isDirectory(runs, java.nio.file.LinkOption.NOFOLLOW_LINKS)
+                    || !runs.toRealPath().getParent().equals(runs.getParent()))
+                throw new java.io.IOException("The workflow runs directory must be local to the project.");
+            synchronized (this) {
+                output = Files.createTempDirectory(runs, "run-");
+                Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
+            }
+            var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
+            for (var step : order) {
+                check();
+                current = step.id();
+                if (step.kind() == Workflow.Kind.INPUT) {
+                    outputs.put(current, input);
+                    progress(current, "Done", 1, input.size() + " images", 0);
+                    continue;
+                }
+                var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+                for (var link : workflow.links())
+                    if (link.target().equals(current))
+                        outputs.get(link.source()).forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
+                if (selected.isEmpty()) throw new IllegalStateException("The preceding step returned no images.");
+                var id = current;
+                long start = System.nanoTime();
+                progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);
+                var folder = Files.createDirectory(output.resolve(step.id()));
+                var result = invoke(step, List.copyOf(selected.values()), folder, (fraction, detail) -> {
+                    var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
+                    var eta = selected.size() > 1 && fraction > 0 && fraction < 1
+                            ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
+                    progress(id, "Running", fraction, detail, eta);
+                });
+                outputs.put(id, result);
+                progress(id, "Done", 1, step.kind() == Workflow.Kind.ANALYSIS ? "Analysis archive saved" :
+                        result.size() + " images", 0);
+            }
+            finish("Finished", "Workflow completed.");
+        } catch (Exception | LinkageError error) {
+            Throwable cause = error instanceof InvocationTargetException && error.getCause() != null
+                    ? error.getCause() : error;
+            boolean stopped = cancelled.get() || cause instanceof CancellationException;
+            var text = cause.getMessage() == null ? cause.toString() : cause.getMessage();
+            if (current != null) progress(current, stopped ? "Stopped" : "Failed", 0, text, -1);
+            finish(stopped ? "Stopped" : "Failed", text);
+        }
+    }
+
+    private synchronized void progress(String id, String status, double fraction, String detail, long eta) {
+        var old = states.get(id);
+        states.put(id, new Progress(status, Math.min(1, Math.max(old.fraction(), fraction)), detail, eta));
+        long now = System.nanoTime();
+        if (!status.equals("Running") || now - lastUpdate >= 80_000_000L) {
+            lastUpdate = now;
+            Platform.runLater(changed);
+        }
+    }
+
+    private synchronized void finish(String next, String detail) {
+        message = detail;
+        state = next;
+        Platform.runLater(changed);
+    }
+
+    private static Class<?> adapter(Workflow.Kind kind) {
+        try {
+            return Class.forName(kind.adapter, true, WorkflowRun.class.getClassLoader());
+        } catch (ClassNotFoundException error) {
+            throw new IllegalStateException("Install the workflow-enabled " + kind.label + " extension.", error);
+        }
+    }
+
+    static JsonObject configure(QuPathGUI gui, Workflow.Step step, ImageData<BufferedImage> data) throws Exception {
+        return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, ImageData.class, JsonObject.class)
+                .invoke(null, gui, data, step.settings());
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<ProjectImageEntry<BufferedImage>> invoke(Workflow.Step step,
+            List<ProjectImageEntry<BufferedImage>> entries, Path folder, BiConsumer<Double, String> progress) throws Exception {
+        return List.copyOf((List<ProjectImageEntry<BufferedImage>>)adapter(step.kind()).getMethod("run", QuPathGUI.class,
+                Project.class, List.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
+                .invoke(null, gui, project, entries, step.settings(), folder, (BooleanSupplier)cancelled::get, progress));
+    }
+}

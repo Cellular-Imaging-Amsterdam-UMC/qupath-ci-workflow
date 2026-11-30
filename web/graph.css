@@ -1,0 +1,26 @@
+:root { color-scheme:dark; font-family:system-ui, sans-serif; color:#ebf4f1; background:#172423; }
+* { box-sizing:border-box; }
+body { margin:0; }
+#caption { margin:0;padding:10px 14px; border-bottom:1px solid #324642; background:#233532; color:#c2d8d0; font-size:12px; }
+#viewport { height:calc(100vh - 36px); overflow:auto; }
+#board { position:relative; min-width:100%; min-height:100%; background-color:#172423; background-image:radial-gradient(#3b5550 1px,transparent 1px);background-size:18px 18px; }
+canvas { position:absolute;left:0;top:0;pointer-events:none; }
+.node { position:absolute;width:180px; padding:9px 11px 10px; background:#263b36;border:1px solid #466960;border-radius:9px;box-shadow:0 4px 14px #0d1715a0; }
+.node.selected { border-color:#9edfc9; box-shadow:0 0 0 2px #6dbba54a; }
+.head { display:flex;align-items:center;gap:7px;cursor:move;touch-action:none;min-height:29px;font-size:13px; }
+.icon { width:25px;height:25px;display:flex;align-items:center;justify-content:center; flex-shrink:0;background:#176d64;border-radius:5px;color:white;font-size:17px; }
+.state { font-size:11px;color:#c0d7ce;margin:7px 0; min-height:14px; }
+.node[data-state=Failed] { border-color:#ed9188; } .node[data-state=Done] .state {color:#9ce5c8;}
+progress { display:block;width:100%;height:5px;border:0;accent-color:#53b99f;border-radius:6px; }
+.controls { margin-top:9px; }
+button { font:inherit; font-size:11px;color:#eff7f4;background:#31584e;border:1px solid #547a6d;border-radius:4px;padding:3px 7px;cursor:pointer; }
+button:focus-visible { outline:2px solid #9ce5c8;outline-offset:2px; }
+.socket { position:absolute; width:20px;height:20px;padding:0;top:61px;border-radius:50%;color:#9ee8ce;background:#203a34; }
+.socket.in {left:-10px;} .socket.out {right:-10px;}
+@media (prefers-color-scheme: light) { :root { color-scheme:light; } }
+:root.light { background:#e4ede9;color:#17342e; }
+.light #caption { background:#e4ede9;color:#284940;border-color:#afc5bc; }
+.light #board { background-color:#eff5f2;background-image:radial-gradient(#aebfb7 1px,transparent 1px); }
+.light .node {color:#18352e;background:#fff;border-color:#9ab9ad;box-shadow:0 4px 12px #345f4936;}
+.light .state {color:#3d6558;} .light .node[data-state=Done] .state {color:#168255;}
+.light .node.selected {border-color:#287b65;box-shadow:0 0 0 2px #287b6565;}
