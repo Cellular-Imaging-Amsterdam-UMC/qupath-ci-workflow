@@ -8,7 +8,9 @@ const kinds = {
   INPUT: ['Project images', 'images'], CALIBRATION: ['Calibration', 'ruler'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
   SEGMENTATION: ['CI DL Segmentation', 'cells'], PIXELS: ['CI Pixel Classifier', 'pixels'],
-  ANALYSIS: ['CI Analysis', 'analysis']
+  OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], ANALYSIS: ['CI Analysis', 'analysis'],
+  IMAGE_CHECK: ['Image Quality Check', 'check'], IMAGE_PREPARATION: ['Image Preparation', 'crop'],
+  EXPORT: ['Export', 'export']
 };
 const ports = {
   IMAGES: ['Images', '#4ab99d'], OBJECTS: ['Annotations & detections', '#aa97e6'], MEASUREMENTS: ['Measurements', '#75b9f1']
@@ -63,6 +65,10 @@ function pictogram(kind, size=18) {
     case 'channels': circle(9,10,4.5);circle(15,10,4.5);circle(12,15,4.5);break;
     case 'cells': circle(8,8,3);circle(16,14,4.5);circle(16,14,1.4,true);circle(7,17,2);break;
     case 'pixels': [6,11,16].forEach(x=>[6,11,16].forEach(y=>g.fillRect(x,y,2.5,2.5)));break;
+    case 'check': g.strokeRect(5,5,14,14);line(8,12,11,15,16,9);break;
+    case 'crop': line(4,8,16,8,16,20);line(8,4,8,16,20,16);break;
+    case 'objects': circle(8,8,3);g.strokeRect(13,5,6,6);line(6,18,9,13,12,18,6,18);circle(16.5,16.5,2.5,true);break;
+    case 'export': g.strokeRect(5,12,14,7);line(12,4,12,14);line(9,8,12,5,15,8);break;
     case 'analysis': line(5,5,5,19,19,19);g.fillRect(8,12,2.5,5);g.fillRect(12,8,2.5,9);g.fillRect(16,6,2.5,11);break;
     default: g.strokeRect(5,6,14,12);circle(15.4,9.3,1.3,true);line(6,16,10,12,15,17);break;
   }
@@ -170,7 +176,8 @@ function labelStatus(node) {
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
-  if (current?.state === 'Failed') return current.message;
+  if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
+  if (current?.state === 'Done' && ['IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') return model.imageCount ? model.imageCount+' selected' : 'Choose images';
@@ -280,7 +287,7 @@ function draw() {
     head.append(pictogram(mark,25),element('strong','',label));
     if (node.kind !== 'INPUT') {
       const actions=element('span','node-actions');
-      if(node.kind!=='ANALYSIS') actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
+      if(node.canBypass) actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
       actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
       head.append(actions);
     }

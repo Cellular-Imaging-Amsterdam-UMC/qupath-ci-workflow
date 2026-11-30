@@ -52,7 +52,7 @@ try {
         gui.stage.show()
         def all = gui.getMenu('Extensions', false)
         def groups = all.items.findAll { it instanceof javafx.scene.control.Menu && it.text?.startsWith('CI ') }
-        assert groups.size() == 9
+        assert groups.size() == 10
         assert groups.every { group ->
             group.items.findAll { !(it instanceof javafx.scene.control.SeparatorMenuItem) }.every { it.graphic != null }
         }
@@ -172,9 +172,10 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         assert !result.isError : result
         json.fromJson(result.content[0].text, Object)
     }
-    assert tool('ci_list_skills',[:])*.name.toSet().size() == 9
+    assert tool('ci_list_skills',[:])*.name.toSet().size() == 10
+    assert tool('ci_read_skill',[name:'qupath-ci-object-classifier']).content.contains('OBJECT_CLASSIFIER')
     def skills = rpc('resources/list',[:]).resources
-    assert skills.size() == 9
+    assert skills.size() == 10
     assert tool('ci_read_skill',[name:'qupath-ci-denoise']).content.contains('FluoResFM')
     assert rpc('resources/read',[uri:'qupath-ci-skill://qupath-ci-workflow/SKILL.md']).contents[0].text.contains('MEASUREMENTS')
     println 'WORKFLOW_SKILLS_OK'
@@ -376,6 +377,113 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     } finally { reloaded.server.close() }
     println 'WORKFLOW_CALIBRATION_OK'
     println 'WORKFLOW_EXTRA_BLOCKS_OK'
+
+    def transformedInputs = ['prep-source.ome.tif','saturated.ome.tif'].collect { file ->
+        def server = ImageServers.buildServer(root.resolve(file).toUri())
+        try {
+            def entry = project.addImage(server.getBuilder())
+            entry.setImageName(file)
+            entry
+        } finally { server.close() }
+    }
+    def sourceData = transformedInputs[0].readImageData()
+    try {
+        def plane = qupath.lib.regions.ImagePlane.getDefaultPlane()
+        def rois = qupath.lib.roi.ROIs
+        def objects = qupath.lib.objects.PathObjects
+        def roi = rois.createRectangleROI(8, 10, 24, 16, plane)
+        def annotation = objects.createAnnotationObject(roi, qupath.lib.objects.classes.PathClass.fromString('Crop target'))
+        annotation.setName('Reference rectangle')
+        annotation.measurementList.put('Example', 11)
+        sourceData.hierarchy.addObject(annotation)
+        [0.25d,0.75d].eachWithIndex { value, i ->
+            def detection = objects.createDetectionObject(rois.createRectangleROI(11 + i * 8, 12, 3, 3, plane))
+            detection.measurementList.put('Classifier signal', value)
+            sourceData.hierarchy.addObjectBelowParent(annotation, detection, false)
+        }
+        transformedInputs[0].saveImageData(sourceData)
+    } finally { sourceData.server.close() }
+    def nativeTypes = qupath.lib.classifiers.object.ObjectClassifiers
+    def typeFilter = qupath.lib.objects.PathObjectFilter.DETECTIONS
+    def targetClass = qupath.lib.images.servers.ImageChannel.getInstance('Test positive', 0xFF44AA)
+    def threshold = nativeTypes.createChannelClassifier(typeFilter, targetClass, 'Classifier signal', 0.5d)
+    def nativeFile = root.resolve('native-object.json')
+    nativeTypes.writeClassifier(nativeTypes.createCompositeClassifier([threshold]), nativeFile)
+    project.objectClassifiers.put('Native test classifier', nativeTypes.readClassifier(nativeFile))
+    def roundTrip = root.resolve('native-exported.json')
+    nativeTypes.writeClassifier(project.objectClassifiers.get('Native test classifier'), roundTrip)
+    assert nativeTypes.readClassifier(roundTrip).pathClasses*.toString() == ['Test positive']
+    project.syncChanges()
+
+    def qc = [calibration:true, channels:['Signal'], saturation:true, maxPercent:5, onFailure:'SKIP']
+    def exporter = [images:true, annotations:true, annotationMeasurements:true, detectionMeasurements:true]
+    def extraGraph = [version:1,steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'qc',kind:'IMAGE_CHECK',x:250,y:90,settings:qc],
+        [id:'prepare',kind:'IMAGE_PREPARATION',x:490,y:10,settings:[channels:['Signal'],projection:'MAX',crop:'ANNOTATIONS',
+                annotationClass:'Crop target']],
+        [id:'classify',kind:'OBJECT_CLASSIFIER',x:490,y:230,settings:[classifier:'Native test classifier',resetExisting:true,
+                requireMeasurements:true]],
+        [id:'export',kind:'EXPORT',x:730,y:230,settings:exporter],
+        [id:'export-prep',kind:'EXPORT',x:730,y:10,settings:[images:true]]],
+        links:[[source:'images',target:'qc'],[source:'qc',target:'prepare'],[source:'qc',target:'classify'],
+               [source:'classify',target:'export',port:'OBJECTS'],[source:'prepare',target:'export-prep']]]
+    def runExtra = { String name, Map definition, List entries ->
+        assert tool('workflow_save',[name:name,workflow:definition]).saved
+        tool('workflow_run',[name:name,image_ids:entries*.ID])
+        waitFor(name) {
+            def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null
+        }
+    }
+    def extra = runExtra('check-prepare-classify-export',extraGraph,transformedInputs)
+    println json.toJson(extra)
+    assert extra.state == 'Finished' : extra
+    def runPath = Path.of(extra.output)
+    def checkReport = json.fromJson(Files.readString(runPath.resolve('qc/image-check.json')), List)
+    assert checkReport*.decision == ['PASS','SKIP']
+    assert checkReport*.saturatedPercent*.get('Signal') == [0.0d,100.0d]
+    def prepareExport = json.fromJson(Files.readString(runPath.resolve('export-prep/summary.json')), Map)
+    assert prepareExport.state == 'Finished' && prepareExport.requested == 1
+    def pixels = ImageServers.buildServer(runPath.resolve('export-prep').resolve(prepareExport.images[0].files[0]).toUri())
+    try {
+        assert pixels.width == 24 && pixels.height == 16 && pixels.nZSlices() == 1 && pixels.nTimepoints() == 2
+        assert pixels.nChannels() == 1 && pixels.getChannel(0).name == 'Signal'
+        assert Math.abs(pixels.pixelCalibration.pixelWidthMicrons - .45) < 0.0001
+        for (int t=0; t<2; t++) {
+            def request = qupath.lib.regions.RegionRequest.createInstance(pixels.path, 1.0d, 0, 0, 2, 2, 0, t)
+            assert pixels.readRegion(request).raster.getSample(0,0,0) == [240,480][t]
+        }
+    } finally { pixels.close() }
+    def exportReport = json.fromJson(Files.readString(runPath.resolve('export/summary.json')), Map)
+    assert exportReport.images[0].detectionCount == 2
+    assert exportReport.images[0].files.collect { Path.of(it).fileName.toString() }.toSet() ==
+            ['image.ome.tif','annotations.geojson','annotation-measurements.csv','detection-measurements.csv'].toSet()
+    def detectionCsv = runPath.resolve('export').resolve(exportReport.images[0].files.find { it.endsWith('detection-measurements.csv') })
+    assert Files.readString(detectionCsv).contains('Classifier signal')
+    assert Files.readString(detectionCsv).contains('Test positive')
+    def runSummary = json.fromJson(Files.readString(runPath.resolve('export/workflow-run.json')), Map)
+    assert runSummary.state == 'Finished' && runSummary.stepTypes.classify == 'CI Object Classifier'
+    def outputData = transformedInputs[0].readImageData()
+    try {
+        assert outputData.server.nZSlices() == 2 && outputData.server.nChannels() == 2
+        assert outputData.hierarchy.detectionObjects.count { it.pathClass?.toString() == 'Test positive' } == 1
+    } finally { outputData.server.close() }
+    println 'WORKFLOW_OBJECT_CLASSIFIER_OK'
+
+    def checkGraph = [version:1,steps:[extraGraph.steps[0],extraGraph.steps[1],extraGraph.steps[4]],
+            links:[[source:'images',target:'qc'],[source:'qc',target:'export']]]
+    def skipped = runExtra('qc-skip-all',checkGraph,[transformedInputs[1]])
+    assert skipped.state == 'Finished' && skipped.steps['export'].state == 'Skipped'
+    checkGraph.steps[1] = checkGraph.steps[1] + [settings:qc + [onFailure:'STOP']]
+    def stopped = runExtra('qc-stop',checkGraph,[transformedInputs[1]])
+    assert stopped.state == 'Failed' && stopped.steps['export'].state == 'Not run'
+    assert stopped.message.contains('100.00% saturated')
+    checkGraph.steps[1] = checkGraph.steps[1] + [settings:qc + [onFailure:'CONTINUE',channels:['Missing channel']]]
+    checkGraph.steps[2] = checkGraph.steps[2] + [settings:[annotations:true]]
+    def continued = runExtra('qc-continue',checkGraph,[transformedInputs[0]])
+    assert continued.state == 'Finished' && continued.steps['export'].state == 'Done'
+    assert Files.readString(Path.of(continued.output).resolve('qc/image-check.json')).contains('Missing channel')
+    println 'WORKFLOW_CHECK_PREP_EXPORT_OK'
     def inspectSettings = { String className, String title, def sample, Map settings, String key ->
         def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
         def adapter = Class.forName(className, true, loader)
@@ -430,11 +538,26 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
                 pipeline.steps.find { it.id == 'deconv' }.settings,'iterations')
         inspectSettings('qupath.ext.cipixel.WorkflowPixels','CI Pixel Classifier · Load classifier · Workflow settings',exampleTwo,
                 pipeline.steps.find { it.id == 'pixel' }.settings,'classifier')
+        inspectSettings('qupath.ext.ciworkflow.WorkflowImageCheck','Image Quality Check',exampleTwo,qc,'onFailure')
+        inspectSettings('qupath.ext.ciworkflow.WorkflowImagePreparation','Image Preparation',exampleTwo,extraGraph.steps[2].settings,'projection')
+        inspectSettings('qupath.ext.ciobjects.WorkflowObjects','CI Object Classifier · Workflow settings',exampleTwo,extraGraph.steps[3].settings,'classifier')
+        inspectSettings('qupath.ext.cianalysis.ProjectExport','CI Analysis · Export',exampleTwo,exporter,'annotations')
     } finally {
         exampleOne.server.close()
         exampleTwo.server.close()
     }
     println 'WORKFLOW_NATIVE_SETTINGS_OK'
+    onFx {
+        def objectMenu = gui.getMenu('Extensions>CI Object Classifier', false)
+        assert objectMenu.items.size() == 4
+        objectMenu.items.first().fire()
+    }
+    def objectWindow = nativeWindow('CI Object Classifier')
+    onFx {
+        assert objectWindow.scene.root.lookup('#ci-objects-classifier').items.contains('Native test classifier')
+        assert objectWindow.scene.root.lookupAll('.button').any { it.text == 'Choose images…' && it.graphic != null }
+        objectWindow.hide()
+    }
     onFx {
         def analyze = gui.getMenu('Extensions>CI Analysis', false).items.find { it.text?.startsWith('Open Analysis') }
         assert gui.openImageEntry(project.imageList[2])

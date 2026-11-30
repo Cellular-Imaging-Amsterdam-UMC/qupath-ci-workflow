@@ -71,6 +71,10 @@ final class WorkflowRun {
 
     private void execute() {
         String current = null;
+        var exportFolders = new ArrayList<Path>();
+        var started = java.time.Instant.now();
+        String outcome = "Finished";
+        String summary = "Workflow completed.";
         try {
             var runs = Workflow.projectDirectory(project.getPath()).resolve("runs");
             Files.createDirectories(runs);
@@ -94,7 +98,11 @@ final class WorkflowRun {
                 for (var link : workflow.links())
                     if (link.target().equals(current))
                         outputs.get(link.source()).forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
-                if (selected.isEmpty()) throw new IllegalStateException("The preceding step returned no images.");
+                if (selected.isEmpty()) {
+                    outputs.put(current, List.of());
+                    progress(current, "Skipped", 1, "No images reached this step.", 0);
+                    continue;
+                }
                 if (step.bypass()) {
                     outputs.put(current, List.copyOf(selected.values()));
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
@@ -104,6 +112,7 @@ final class WorkflowRun {
                 long start = System.nanoTime();
                 progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);
                 var folder = Files.createDirectory(output.resolve(step.id()));
+                if (step.kind() == Workflow.Kind.EXPORT) exportFolders.add(folder);
                 var result = invoke(step, List.copyOf(selected.values()), folder, (fraction, detail) -> {
                     var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
                     var eta = selected.size() > 1 && fraction > 0 && fraction < 1
@@ -113,10 +122,15 @@ final class WorkflowRun {
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
-                progress(id, "Done", 1, step.kind() == Workflow.Kind.ANALYSIS ? "Analysis archive saved" :
-                        result.size() + " images", 0);
+                var detail = switch (step.kind()) {
+                    case ANALYSIS -> "Analysis archive saved";
+                    case EXPORT -> result.size() + " images exported";
+                    case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
+                    default -> result.size() + " images";
+                };
+                progress(id, "Done", 1, detail, 0);
             }
-            finish("Finished", "Workflow completed.");
+            check();
         } catch (Exception | LinkageError error) {
             var cause = underlying(error);
             boolean stopped = cancelled.get() || cause instanceof CancellationException;
@@ -127,7 +141,27 @@ final class WorkflowRun {
                     cause.printStackTrace(writer);
                 } catch (java.io.IOException ignored) {}
             }
-            stopAt(current, stopped, text);
+            outcome = stopped ? "Stopped" : "Failed";
+            summary = stopAt(current, stopped, text);
+        } finally {
+            for (var folder : exportFolders) {
+                try {
+                    var report = snapshot();
+                    report.addProperty("state", outcome);
+                    report.addProperty("message", summary);
+                    report.remove("output");
+                    report.addProperty("started", started.toString());
+                    report.addProperty("finished", java.time.Instant.now().toString());
+                    report.add("inputs", Workflow.JSON.toJsonTree(input.stream().map(entry ->
+                            Map.of("id", entry.getID(), "name", entry.getImageName())).toList()));
+                    report.add("stepTypes", Workflow.JSON.toJsonTree(order.stream().collect(java.util.stream.Collectors.toMap(
+                            Workflow.Step::id, step -> step.kind().label, (left, right) -> left, LinkedHashMap::new))));
+                    Files.writeString(folder.resolve("workflow-run.json"), Workflow.JSON.toJson(report));
+                } catch (java.io.IOException e) {
+                    org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).warn("Could not save workflow export summary", e);
+                }
+            }
+            finish(outcome, summary);
         }
     }
 
@@ -141,7 +175,7 @@ final class WorkflowRun {
         return error;
     }
 
-    private synchronized void stopAt(String current, boolean cancelled, String reason) {
+    private synchronized String stopAt(String current, boolean cancelled, String reason) {
         stoppedAt = current;
         var detail = reason.replaceAll("\\s+", " ").strip();
         if (detail.length() > 400) detail = detail.substring(0, 397) + "…";
@@ -151,8 +185,7 @@ final class WorkflowRun {
         }
         states.replaceAll((id, step) -> step.state().equals("Waiting")
                 ? new Progress("Not run", 0, "The workflow stopped before this step.", -1) : step);
-        finish(cancelled ? "Stopped" : "Failed", current == null ? detail :
-                workflow.step(current).kind().label + " (" + current + ") · " + detail);
+        return current == null ? detail : workflow.step(current).kind().label + " (" + current + ") · " + detail;
     }
 
     private synchronized void progress(String id, String status, double fraction, String detail, long eta) {

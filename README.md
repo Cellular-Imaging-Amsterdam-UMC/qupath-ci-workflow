@@ -31,13 +31,37 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | Step | Input | Output |
 | --- | --- | --- |
 | Project images | Project selection | Image set |
+| Image Quality Check | Image set | The accepted images and a per-image JSON report |
+| Image Preparation | Image set or annotated project entries | New OME-TIFF project entries |
 | Calibration | Image set | The same project entries with saved X/Y calibration and optional Z spacing and frame interval |
 | CI Denoise | Image set | Denoised project entries |
 | CI Deconvolve | Image set | Deconvolved project entries |
 | CI Spectral Unmixing | Image set with compatible fluorescence channels | Unmixed project entries and JSON reports |
 | CI DL Segmentation | Image set | Objects and measurements associated with the project entries |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same entries with saved classified objects |
+| CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
 | CI Analysis | Image set with measurements | One CI Analysis run archive |
+| Export | Image set or objects/measurements | OME-TIFF images, GeoJSON annotations, CSV tables and run summaries |
+
+**Image Quality Check** can require finite positive X/Y calibration in µm and
+exact channel names. Optional saturation checking estimates the fraction of
+native pixels at or above a specified intensity, per required channel (or all
+channels when no names are listed). It samples distributed patches across up
+to four Z planes and three time points. The integer pixel type maximum is the
+default. Set a ceiling for floating-point images or images such as 12-bit data
+stored in a 16-bit container. Set failures to continue, skip the image, or
+stop the run. A branch receiving no images is skipped.
+
+**Image Preparation** can select and reorder named channels, project Z
+independently for each time point, or create one rectangular crop per
+matching area annotation. The crop uses the annotation bounds on all Z planes
+and time points. New OME-TIFF entries contain the prepared pixels and their
+spatial calibration. The original objects and measurements stay with the
+source entry. A crop class is optional and matches the full class name.
+
+**CI Object Classifier** uses the selected QuPath project classifier with its
+native object and measurement requirements. **Export** uses the same exporter
+as CI Analysis and writes into the step's workflow run directory.
 
 CI Tools Compare is an interactive viewer. An image-producing CI Tools
 operation can later use the same workflow adapter contract. The graph runs

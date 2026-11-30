@@ -322,6 +322,7 @@ public final class WorkflowWindow {
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
             node.addProperty("configured", !step.settings().isEmpty());
+            node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("bypass", step.bypass());
             node.add("inputs", Workflow.JSON.toJsonTree(step.kind().inputs()));
             node.add("outputs", Workflow.JSON.toJsonTree(step.kind().outputs()));

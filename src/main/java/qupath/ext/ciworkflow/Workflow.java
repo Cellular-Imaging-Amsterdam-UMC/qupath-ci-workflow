@@ -12,29 +12,38 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
 
     enum Kind {
         INPUT("Project images", null),
+        IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
+        IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
         SEGMENTATION("CI DL Segmentation", "qupath.ext.cidl.WorkflowSegmentation"),
         CALIBRATION("Calibration", "qupath.ext.citools.WorkflowCalibration"),
         DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
-        ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis");
+        OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
+        ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
+        EXPORT("Export", "qupath.ext.cianalysis.ProjectExport");
         final String label;
         final String adapter;
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
         List<Port> inputs() {
-            return this == INPUT ? List.of() : this == ANALYSIS ? List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS)
-                    : List.of(Port.IMAGES);
-        }
-        List<Port> outputs() {
             return switch (this) {
-                case ANALYSIS -> List.of();
-                case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
-                case SEGMENTATION -> List.of(Port.OBJECTS, Port.MEASUREMENTS);
+                case INPUT -> List.of();
+                case ANALYSIS, EXPORT, OBJECT_CLASSIFIER -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
+                case IMAGE_PREPARATION -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
             };
         }
-        boolean preprocessing() { return this == DENOISE || this == DECONVOLVE || this == UNMIX; }
+        List<Port> outputs() {
+            return switch (this) {
+                case ANALYSIS, EXPORT -> List.of();
+                case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
+                case SEGMENTATION, OBJECT_CLASSIFIER -> List.of(Port.OBJECTS, Port.MEASUREMENTS);
+                default -> List.of(Port.IMAGES);
+            };
+        }
+        boolean preprocessing() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
+        boolean canBypass() { return this != INPUT && this != ANALYSIS && this != EXPORT; }
         @Override public String toString() { return label; }
     }
 
@@ -46,7 +55,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             Objects.requireNonNull(kind, "Step kind");
             if (id == null || !id.matches("[a-zA-Z0-9_-]{1,60}") || !Double.isFinite(x) || !Double.isFinite(y) || x < 0 || y < 0 || x > 8000 || y > 8000)
                 throw new IllegalArgumentException("Invalid workflow step.");
-            if (bypass && (kind == Kind.INPUT || kind == Kind.ANALYSIS))
+            if (bypass && !kind.canBypass())
                 throw new IllegalArgumentException("Only image processing steps can be bypassed.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
         }
@@ -122,7 +131,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     segmented.add(id);
                     if (!measurements(step)) output.remove(Port.MEASUREMENTS);
                 }
-                if (step.kind() == Kind.PIXELS) segmented.add(id);
+                if (step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER) segmented.add(id);
                 if (step.kind().preprocessing() && segmented.contains(id)) {
                     nodeIssues.add(new Issue("warning", "This step creates a new image after objects were generated. Run it earlier if you need those objects downstream."));
                 }
