@@ -56,8 +56,8 @@ stop the run. A branch receiving no images is skipped.
 independently for each time point, or create one rectangular crop per
 matching area annotation. The crop uses the annotation bounds on all Z planes
 and time points. New OME-TIFF entries contain the prepared pixels and their
-spatial calibration. The original objects and measurements stay with the
-source entry. A crop class is optional and matches the full class name.
+spatial calibration. The QuPath entries retain calibrated time values when
+available. The original objects and measurements stay with the source entry. A crop class is optional and matches the full class name.
 
 **CI Object Classifier** uses the selected QuPath project classifier with its
 native object and measurement requirements. **Export** uses the same exporter

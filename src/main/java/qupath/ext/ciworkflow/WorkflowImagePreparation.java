@@ -12,6 +12,8 @@ import qupath.lib.gui.QuPathGUI;
 import qupath.lib.images.ImageData;
 import qupath.lib.images.servers.ImageServerBuilder.ServerBuilder;
 import qupath.lib.images.servers.ImageServers;
+import qupath.lib.images.servers.ImageServerMetadata;
+import qupath.lib.images.servers.PixelCalibration;
 import qupath.lib.images.servers.TransformedServerBuilder;
 import qupath.lib.images.servers.ZProjectedImageServer.Projection;
 import qupath.lib.images.writers.ome.OMEPyramidWriter;
@@ -43,7 +45,7 @@ public final class WorkflowImagePreparation {
 
     private record CropRegion(ImageRegion region, String label) {}
     private record Prepared(String title, ServerBuilder<BufferedImage> server, ImageData.ImageType type,
-                            qupath.lib.color.ColorDeconvolutionStains stains) {}
+                            qupath.lib.color.ColorDeconvolutionStains stains, PixelCalibration calibration) {}
 
     public static JsonObject configure(QuPathGUI gui, Window owner, ImageData<BufferedImage> image, JsonObject config) {
         var settings = config.isEmpty() ? null : Workflow.JSON.fromJson(config, Settings.class);
@@ -109,7 +111,7 @@ public final class WorkflowImagePreparation {
                         generated.add(new Prepared(entry.getImageName() + " · " + region.label() + "Prepared", exported.getBuilder(),
                                 exported.isRGB() ? data.getImageType()
                                         : data.isFluorescence() ? ImageData.ImageType.FLUORESCENCE : ImageData.ImageType.OTHER,
-                                exported.isRGB() ? data.getColorDeconvolutionStains() : null));
+                                exported.isRGB() ? data.getColorDeconvolutionStains() : null, source.getPixelCalibration()));
                     }
                 }
             }
@@ -129,6 +131,15 @@ public final class WorkflowImagePreparation {
                     try (var server = data.getServer()) {
                         data.setImageType(item.type());
                         if (item.stains() != null) data.setColorDeconvolutionStains(item.stains());
+                        var calibration = item.calibration();
+                        if (server.nTimepoints() > 1 && calibration.nTimepoints() == server.nTimepoints()) {
+                            var times = java.util.stream.IntStream.range(0, server.nTimepoints())
+                                    .mapToDouble(calibration::getTimepoint).toArray();
+                            if (Arrays.stream(times).allMatch(Double::isFinite)) {
+                                data.updateServerMetadata(new ImageServerMetadata.Builder(server.getMetadata())
+                                        .timepoints(calibration.getTimeUnit(), times).build());
+                            }
+                        }
                         entry.saveImageData(data);
                     }
                 }

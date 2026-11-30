@@ -388,6 +388,8 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     }
     def sourceData = transformedInputs[0].readImageData()
     try {
+        sourceData.updateServerMetadata(new qupath.lib.images.servers.ImageServerMetadata.Builder(sourceData.server.metadata)
+                .timepoints(TimeUnit.SECONDS, 0.0d, 8.5d).build())
         def plane = qupath.lib.regions.ImagePlane.getDefaultPlane()
         def rois = qupath.lib.roi.ROIs
         def objects = qupath.lib.objects.PathObjects
@@ -444,6 +446,12 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert checkReport*.saturatedPercent*.get('Signal') == [0.0d,100.0d]
     def prepareExport = json.fromJson(Files.readString(runPath.resolve('export-prep/summary.json')), Map)
     assert prepareExport.state == 'Finished' && prepareExport.requested == 1
+    assert prepareExport.images[0].timeCalibration.timepoints == [0.0d,8.5d]
+    assert prepareExport.images[0].timeCalibration.unit == 'SECONDS'
+    def preparedProjectImage = project.imageList.find { it.ID == prepareExport.images[0].imageId }.readImageData()
+    try {
+        assert preparedProjectImage.server.pixelCalibration.getTimepoint(1) == 8.5d
+    } finally { preparedProjectImage.server.close() }
     def pixels = ImageServers.buildServer(runPath.resolve('export-prep').resolve(prepareExport.images[0].files[0]).toUri())
     try {
         assert pixels.width == 24 && pixels.height == 16 && pixels.nZSlices() == 1 && pixels.nTimepoints() == 2
