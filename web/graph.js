@@ -10,10 +10,10 @@ const kinds = {
   SEGMENTATION: ['CI DL Segmentation', 'cells'], PIXELS: ['CI Pixel Classifier', 'pixels'],
   OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], ANALYSIS: ['CI Analysis', 'analysis'],
   IMAGE_CHECK: ['Image Quality Check', 'check'], IMAGE_PREPARATION: ['Image Preparation', 'crop'],
-  EXPORT: ['Export', 'export']
+  EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report']
 };
 const ports = {
-  IMAGES: ['Images', '#4ab99d'], OBJECTS: ['Annotations & detections', '#aa97e6'], MEASUREMENTS: ['Measurements', '#75b9f1']
+  IMAGES: ['Images', '#4ab99d'], OBJECTS: ['Annotations & detections', '#aa97e6'], MEASUREMENTS: ['Measurements', '#75b9f1'], RESULTS: ['Results', '#e3b76c']
 };
 const sockets = Object.fromEntries(Object.entries(ports).map(([key, [label]]) => [key, new ClassicPreset.Socket(label)]));
 const width = 219;
@@ -69,6 +69,7 @@ function pictogram(kind, size=18) {
     case 'crop': line(4,8,16,8,16,20);line(8,4,8,16,20,16);break;
     case 'objects': circle(8,8,3);g.strokeRect(13,5,6,6);line(6,18,9,13,12,18,6,18);circle(16.5,16.5,2.5,true);break;
     case 'export': g.strokeRect(5,12,14,7);line(12,4,12,14);line(9,8,12,5,15,8);break;
+    case 'report': line(6,5,15,5,19,9,19,19,6,19,6,5);line(15,5,15,9,19,9);line(9,12,15,12);line(9,15,15,15);break;
     case 'analysis': line(5,5,5,19,19,19);g.fillRect(8,12,2.5,5);g.fillRect(12,8,2.5,9);g.fillRect(16,6,2.5,11);break;
     default: g.strokeRect(5,6,14,12);circle(15.4,9.3,1.3,true);line(6,16,10,12,15,17);break;
   }
@@ -177,7 +178,7 @@ function labelStatus(node) {
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
-  if (current?.state === 'Done' && ['IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER'].includes(node.kind)) return current.message;
+  if (current?.state === 'Done' && ['IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','SAVE_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') return model.imageCount ? model.imageCount+' selected' : 'Choose images';

@@ -58,7 +58,7 @@ public final class WorkflowWindow {
         var mcp = button("Local MCP…", () -> mcp("show", new Class<?>[]{QuPathGUI.class}, gui));
         var help = button("AI Help", () -> WorkflowHelp.show(gui, stage));
         run.setId("workflow-run");
-        run.setOnAction(event -> guard(() -> start(workflow, selectedImages())));
+        run.setOnAction(event -> guard(() -> start(workflow, name.getText(), selectedImages())));
         stop.setOnAction(event -> { if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
             var report = active.snapshot();
@@ -210,10 +210,11 @@ public final class WorkflowWindow {
         var step = workflow.step(id);
         if (step.kind() == Workflow.Kind.INPUT) { chooseImages(); return; }
         var entry = images.isEmpty() ? null : images.getFirst();
-        if (entry == null) throw new IllegalArgumentException("Select a project image to configure this step.");
+        if (entry == null && step.kind() != Workflow.Kind.SAVE_RESULTS)
+            throw new IllegalArgumentException("Select a project image to configure this step.");
         var project = project();
-        var data = entry.readImageData();
-        try (var server = data.getServer()) {
+        var data = step.kind() == Workflow.Kind.SAVE_RESULTS ? null : entry.readImageData();
+        try (var server = data == null ? null : data.getServer()) {
             var settings = WorkflowRun.configure(gui, stage, step, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step))
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
@@ -280,12 +281,12 @@ public final class WorkflowWindow {
 
     private boolean isRunning() { return active != null && active.running(); }
 
-    private void start(Workflow graph, List<ProjectImageEntry<BufferedImage>> entries) {
+    private void start(Workflow graph, String workflowName, List<ProjectImageEntry<BufferedImage>> entries) {
         if (isRunning()) throw new IllegalStateException("A workflow is already running.");
         var project = project();
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
             throw new IllegalStateException("Save the active image before starting the workflow.");
-        active = new WorkflowRun(gui, project, graph, entries, this::updateProgress);
+        active = new WorkflowRun(gui, project, graph, workflowName, entries, this::updateProgress);
         updateProgress();
         active.start();
     }
@@ -321,7 +322,7 @@ public final class WorkflowWindow {
             node.addProperty("kind", step.kind().name());
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
-            node.addProperty("configured", !step.settings().isEmpty());
+            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || !step.settings().isEmpty());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("bypass", step.bypass());
             node.add("inputs", Workflow.JSON.toJsonTree(step.kind().inputs()));
@@ -454,7 +455,7 @@ public final class WorkflowWindow {
                 var entries = project.getImageList().stream().filter(entry -> ids.contains(entry.getID())).toList();
                 if (entries.size() != ids.size()) throw new IllegalArgumentException("Unknown project image ID.");
                 if (dirty) throw new IllegalStateException("Save the workflow editor before running an MCP workflow.");
-                start(next, entries);
+                start(next, args.get("name").getAsString(), entries);
                 replace(next, args.get("name").getAsString());
                 yield active.snapshot();
             }

@@ -7,7 +7,7 @@ two-list selector. Move the images to process to the right-hand list.
 Drag a step from the right-hand palette onto the canvas, or click a palette
 item to add it. Drag a step by its header. Connect matching sockets by dragging
 or by selecting an output and then an input. The sockets distinguish images,
-annotations and detections, and measurements. Use **Settings** on the block
+annotations and detections, measurements, and script results. Use **Settings** on the block
 to open the full window of that extension in workflow mode. Its primary action
 saves the step configuration. The step header also allows bypassing a processing
 step or removing it after confirmation. Remove a connection with its × button.
@@ -20,7 +20,7 @@ image type except for old links from Segmentation to Analysis, which open as mea
 
 Run processes the complete input set at each step. Image sets flow along
 connections. A step with multiple incoming connections receives their union
-by project entry ID. Analysis is a report sink. On multiple images it runs
+by project entry ID. Analysis writes script results to its Results socket. On multiple images it runs
 one Python script with the combined annotation and/or detection tables. The
 tables include the project image name and ID. Single-image runs also support
 image overlays.
@@ -40,7 +40,8 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | CI DL Segmentation | Image set | Objects and measurements associated with the project entries |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same entries with saved classified objects |
 | CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
-| CI Analysis | Image set with measurements | One CI Analysis run archive |
+| CI Analysis | Image set with measurements | Script results and a CI Analysis run archive |
+| Save Results | Results from one or more CI Analysis steps | Text, tables, plots and images, plus an optional single PDF report |
 | Export | Image set or objects/measurements | OME-TIFF images, GeoJSON annotations, CSV tables and run summaries |
 
 **Image Quality Check** can require finite positive X/Y calibration in µm and
@@ -73,9 +74,20 @@ window with the same Text, Tables, Plots and Images tabs and export controls as 
 Closing CI Workflow closes the settings and results windows owned by it.
 The normal window size is saved in the active QuPath preferences profile.
 
+Connect **CI Analysis → Results** to **Save Results** to create shareable files.
+One Save Results step can collect several Analysis steps. Each source gets its
+own subfolder containing its complete console text and the original tables,
+plots, SVGs, and images, grouped by type. Enable **Also create a single PDF report**
+in the node settings to get a paginated report with all contributing analyses.
+For wide tables, the PDF repeats the row number in each column group. The PDF
+option uses ReportLab in the Python environment selected in CI Analysis. The
+loose files are written first and remain available if PDF rendering fails.
+
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
-Results are stored in `ci-workflows/runs/run-*/`. Stopping a run preserves
+New runs are stored under `workflow runs/<workflow name>/<date-time>/` in the project.
+The Save Results node writes into its step folder under `results/`.
+Stopping a run preserves
 the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
 
 ## Local MCP

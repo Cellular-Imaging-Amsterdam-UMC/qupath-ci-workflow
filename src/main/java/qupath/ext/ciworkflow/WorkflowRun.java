@@ -21,6 +21,7 @@ final class WorkflowRun {
     private final QuPathGUI gui;
     private final Project<BufferedImage> project;
     private final Workflow workflow;
+    private final String workflowName;
     private final List<ProjectImageEntry<BufferedImage>> input;
     private final Runnable changed;
     private final AtomicBoolean cancelled = new AtomicBoolean();
@@ -33,16 +34,17 @@ final class WorkflowRun {
     private String stoppedAt;
     private long lastUpdate;
 
-    WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow,
+    WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
                 List<ProjectImageEntry<BufferedImage>> input, Runnable changed) {
         this.gui = gui; this.project = project; this.workflow = workflow;
         this.input = List.copyOf(input); this.changed = changed;
+        this.workflowName = WorkflowRunDirectory.name(workflowName);
         order = workflow.order();
         if (input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
         for (var step : order) {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 adapter(step.kind());
-                if (step.kind() != Workflow.Kind.DENOISE && step.settings().isEmpty())
+                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.settings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
             }
             states.put(step.id(), new Progress("Waiting", 0, "", -1));
@@ -56,6 +58,7 @@ final class WorkflowRun {
     synchronized JsonObject snapshot() {
         var json = new JsonObject();
         json.addProperty("state", state);
+        json.addProperty("workflowName", workflowName);
         json.addProperty("message", message);
         if (stoppedAt != null) json.addProperty("step", stoppedAt);
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
@@ -76,13 +79,8 @@ final class WorkflowRun {
         String outcome = "Finished";
         String summary = "Workflow completed.";
         try {
-            var runs = Workflow.projectDirectory(project.getPath()).resolve("runs");
-            Files.createDirectories(runs);
-            if (!Files.isDirectory(runs, java.nio.file.LinkOption.NOFOLLOW_LINKS)
-                    || !runs.toRealPath().getParent().equals(runs.getParent()))
-                throw new java.io.IOException("The workflow runs directory must be local to the project.");
             synchronized (this) {
-                output = Files.createTempDirectory(runs, "run-");
+                output = WorkflowRunDirectory.create(project.getPath(), workflowName, started);
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
             }
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
@@ -92,6 +90,10 @@ final class WorkflowRun {
                 if (step.kind() == Workflow.Kind.INPUT) {
                     outputs.put(current, input);
                     progress(current, "Done", 1, input.size() + " images", 0);
+                    continue;
+                }
+                if (step.kind() == Workflow.Kind.SAVE_RESULTS) {
+                    saveResults(step, exportFolders);
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
@@ -165,6 +167,29 @@ final class WorkflowRun {
         }
     }
 
+    private void saveResults(Workflow.Step step, List<Path> summaryFolders) throws Exception {
+        var id = step.id();
+        var sources = new LinkedHashMap<String, Path>();
+        for (var link : workflow.links()) {
+            if (!link.target().equals(id) || link.port() != Workflow.Port.RESULTS) continue;
+            var archive = resultsArchive(link.source());
+            if (archive != null) sources.put(link.source(), archive);
+        }
+        if (sources.isEmpty()) {
+            progress(id, "Skipped", 1, "The connected analysis steps produced no results.", 0);
+            return;
+        }
+        var folder = Files.createDirectory(output.resolve(id));
+        summaryFolders.add(folder);
+        progress(id, "Running", 0, "Saving script results", -1);
+        adapter(step.kind()).getMethod("save", Map.class, JsonObject.class, Path.class, String.class,
+                BooleanSupplier.class, BiConsumer.class).invoke(null, sources, step.settings(), folder, workflowName,
+                (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
+                        progress(id, "Running", fraction, detail, -1));
+        progress(id, "Done", 1, sources.size() == 1 ? "Saved 1 analysis result set"
+                : "Saved " + sources.size() + " analysis result sets", 0);
+    }
+
     private static Throwable underlying(Throwable error) {
         while (error.getCause() != null && (error instanceof InvocationTargetException
                 || error instanceof java.util.concurrent.ExecutionException || error instanceof JsonParseException
@@ -222,7 +247,8 @@ final class WorkflowRun {
         try {
             return Class.forName(kind.adapter, true, WorkflowRun.class.getClassLoader());
         } catch (ClassNotFoundException error) {
-            throw new IllegalStateException("Install the workflow-enabled " + kind.label + " extension.", error);
+            var extension = kind == Workflow.Kind.SAVE_RESULTS ? "CI Analysis with Save Results" : kind.label;
+            throw new IllegalStateException("Install the workflow-enabled " + extension + " extension.", error);
         }
     }
 

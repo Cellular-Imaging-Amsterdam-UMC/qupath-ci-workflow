@@ -136,13 +136,20 @@ assert len({row["Object ID"] for row in rows}) == len(rows)
 print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
 from PIL import Image
 output=p.parent/"output"
-(output/"measurement.csv").write_text("Metric,Value"+chr(10)+"Rows,"+str(len(rows))+chr(10),encoding="utf-8")
+with (output/"measurement.csv").open("w",encoding="utf-8",newline="") as f:
+    writer=csv.writer(f)
+    writer.writerow(["Metric","Value","Background","Count","Group","Check","Final column"])
+    writer.writerow(["Rows",len(rows),2,3,"A",True,"RIGHTMOST_CELL"])
+    for i in range(125):
+        writer.writerow(["Region "+str(i+1),i,2,3,"A",True,"FINAL_ROW" if i==124 else "Sample"])
 Image.new("RGB",(24,18),(15,110,92)).save(output/"plot.png")
 Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
 (output/"plot.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18"><rect width="24" height="18" fill="green"/></svg>',encoding="utf-8")
+(output/"vector.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="240" height="140" viewBox="0 0 240 140"><rect x="10" y="10" width="220" height="120" fill="#177a66"/><circle cx="120" cy="70" r="36" fill="#f9db73"/></svg>',encoding="utf-8")
 (output/"results.json").write_text(json.dumps({"version":1,"items":[
     {"kind":"table","path":"measurement.csv","title":"Measurement table"},
     {"kind":"plot","path":"plot.png","title":"Analysis plot"},
+    {"kind":"plot","path":"vector.svg","title":"SVG-only plot"},
     {"kind":"image","path":"overlay.png","title":"Analysis image"}]}),encoding="utf-8")
 ''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis',port:'MEASUREMENTS']]]
     def secondSeg = json.fromJson(json.toJson(config.steps[2]), Map)
@@ -151,6 +158,8 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     config.steps.add(3, secondSeg)
     config.links.add([source:'denoise',target:'segment-2',port:'IMAGES'])
     config.links.add([source:'segment-2',target:'analysis',port:'MEASUREMENTS'])
+    config.steps.add([id:'save-results',kind:'SAVE_RESULTS',x:900,y:90,settings:[pdf:true]])
+    config.links.add([source:'analysis',target:'save-results',port:'RESULTS'])
     Files.createDirectory(projectFolder.resolve('ci-workflows'))
     Files.writeString(projectFolder.resolve('ci-workflows/integration.json'), json.toJson(config))
     def session = root.resolve('mcp/session.json')
@@ -180,7 +189,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert rpc('resources/read',[uri:'qupath-ci-skill://qupath-ci-workflow/SKILL.md']).contents[0].text.contains('MEASUREMENTS')
     println 'WORKFLOW_SKILLS_OK'
     assert tool('workflow_context',[:]).images.size() == 2
-    assert tool('workflow_read',[name:'integration']).steps.size() == 5
+    assert tool('workflow_read',[name:'integration']).steps.size() == 6
     assert tool('workflow_run',[name:'integration',image_ids:originals*.ID]).state == 'Running'
     def finish = waitFor('workflow output') { def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null }
     println json.toJson(finish)
@@ -193,6 +202,25 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         assert zip.getEntry('input/detections.csv')
     }
     println 'WORKFLOW_BATCH_AND_MCP_OK'
+    def runFolder = Path.of(finish.output)
+    assert runFolder.parent == projectFolder.resolve('workflow runs/integration')
+    assert runFolder.fileName.toString() ==~ /\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}(-\d+)?/
+    def savedFolder = runFolder.resolve('save-results/results')
+    def resultsReport = json.fromJson(Files.readString(savedFolder.resolve('results.json')), Map)
+    assert resultsReport.analyses*.step == ['analysis']
+    def savedAnalysis = resultsReport.analyses[0]
+    assert Files.readString(savedFolder.resolve(savedAnalysis.text)).startsWith('AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS')
+    assert savedAnalysis.items*.kind == ['table','plot','plot','image']
+    assert savedAnalysis.items.every { Files.size(savedFolder.resolve(it.path)) > 0 }
+    assert Files.isRegularFile(savedFolder.resolve(savedAnalysis.items[1].svg))
+    assert Files.isRegularFile(savedFolder.resolve(savedAnalysis.items[2].svg))
+    def pdf = savedFolder.resolve('report.pdf')
+    assert Files.size(pdf) > 5000
+    Files.newInputStream(pdf).withCloseable { stream ->
+        assert new String(stream.readNBytes(5), java.nio.charset.StandardCharsets.US_ASCII) == '%PDF-'
+    }
+    println 'SAVE_RESULTS_PDF=' + pdf
+    assert Files.isRegularFile(runFolder.resolve('save-results/workflow-run.json'))
     assert finish.results == ['analysis']
     sendCommand(['results','analysis'])
     def results = nativeWindow('Script Results')
@@ -217,7 +245,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
             pane.applyCss()
             pane.layout()
             def list = pane.lookup('#analysis-' + section.value + '-items')
-            list != null && list.items.size() == 1
+            list != null && list.items.size() == (section.key == 'Plots' ? 2 : 1)
         } }
     }
     // Verify that workspace close reaches both a modeless settings window and its result child.
@@ -254,15 +282,37 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     println 'WORKFLOW_RESULTS_AND_WINDOWS_OK'
     def silent = [version:1, steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
-        [id:'analysis',kind:'ANALYSIS',x:260,y:90,settings:[annotations:false,detections:true,python:'',script:'pass']]],
-        links:[[source:'images',target:'analysis',port:'IMAGES']]]
+        [id:'analysis',kind:'ANALYSIS',x:260,y:90,settings:[annotations:false,detections:true,python:'',script:'pass']],
+        [id:'save',kind:'SAVE_RESULTS',x:520,y:90,settings:[:]]],
+        links:[[source:'images',target:'analysis',port:'IMAGES'],[source:'analysis',target:'save',port:'RESULTS']]]
     assert tool('workflow_save',[name:'silent-analysis',workflow:silent]).saved
     tool('workflow_run',[name:'silent-analysis',image_ids:[project.imageList[2].ID]])
     def silentResult = waitFor('silent analysis') {
         def report = tool('workflow_status',[:]); report.state != 'Running' ? report : null
     }
     assert silentResult.state == 'Finished' && silentResult.results.isEmpty()
+    assert silentResult.steps.save.state == 'Skipped'
+    assert !Files.exists(Path.of(silentResult.output).resolve('save'))
     println 'WORKFLOW_EMPTY_RESULTS_OK'
+
+    def twoScripts = [version:1,steps:[
+        silent.steps[0], silent.steps[1] + [settings:silent.steps[1].settings + [script:'print("START-"+"x"*110000+"-END")']],
+        silent.steps[1] + [id:'independent', y:270, settings:silent.steps[1].settings + [script:'print("SECOND_ANALYSIS_OUTPUT")']],
+        silent.steps[2]],
+        links:silent.links + [[source:'images',target:'independent',port:'IMAGES'], [source:'independent',target:'save',port:'RESULTS']]]
+    assert tool('workflow_save',[name:'Two analyses',workflow:twoScripts]).saved
+    tool('workflow_run',[name:'Two analyses.json',image_ids:[project.imageList[2].ID]])
+    def twoResult = waitFor('both analysis results') {
+        def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    assert twoResult.state == 'Finished' : twoResult
+    def twoFolder = Path.of(twoResult.output).resolve('save/results')
+    assert twoFolder.parent.parent.parent.fileName.toString() == 'Two analyses'
+    def completeText = Files.readString(twoFolder.resolve('analysis/text.txt'))
+    assert completeText.startsWith('START-') && completeText.stripTrailing().endsWith('-END') && completeText.size() > 110000
+    assert Files.readString(twoFolder.resolve('independent/text.txt')).strip() == 'SECOND_ANALYSIS_OUTPUT'
+    assert !Files.exists(twoFolder.resolve('report.pdf'))
+    println 'WORKFLOW_SAVE_RESULTS_OK'
     assert finish.steps.segment.state == 'Done'
     def badSettings = json.fromJson(json.toJson(config), Map)
     badSettings.steps.find { it.id == 'segment' }.settings.measurements = false
@@ -550,6 +600,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         inspectSettings('qupath.ext.ciworkflow.WorkflowImagePreparation','Image Preparation',exampleTwo,extraGraph.steps[2].settings,'projection')
         inspectSettings('qupath.ext.ciobjects.WorkflowObjects','CI Object Classifier · Workflow settings',exampleTwo,extraGraph.steps[3].settings,'classifier')
         inspectSettings('qupath.ext.cianalysis.ProjectExport','CI Analysis · Export',exampleTwo,exporter,'annotations')
+        inspectSettings('qupath.ext.cianalysis.SaveResults','Save Results',exampleTwo,[pdf:true],'pdf')
     } finally {
         exampleOne.server.close()
         exampleTwo.server.close()

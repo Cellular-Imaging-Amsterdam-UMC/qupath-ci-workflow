@@ -7,7 +7,7 @@ import java.util.*;
 record Workflow(int version, List<Step> steps, List<Link> links) {
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
-    enum Port { IMAGES, OBJECTS, MEASUREMENTS }
+    enum Port { IMAGES, OBJECTS, MEASUREMENTS, RESULTS }
     record Issue(String level, String message) {}
 
     enum Kind {
@@ -22,13 +22,15 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
-        EXPORT("Export", "qupath.ext.cianalysis.ProjectExport");
+        EXPORT("Export", "qupath.ext.cianalysis.ProjectExport"),
+        SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults");
         final String label;
         final String adapter;
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
         List<Port> inputs() {
             return switch (this) {
                 case INPUT -> List.of();
+                case SAVE_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS, EXPORT, OBJECT_CLASSIFIER -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case IMAGE_PREPARATION -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
@@ -36,14 +38,15 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         }
         List<Port> outputs() {
             return switch (this) {
-                case ANALYSIS, EXPORT -> List.of();
+                case ANALYSIS -> List.of(Port.RESULTS);
+                case EXPORT, SAVE_RESULTS -> List.of();
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
                 case SEGMENTATION, OBJECT_CLASSIFIER -> List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
             };
         }
         boolean preprocessing() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
-        boolean canBypass() { return this != INPUT && this != ANALYSIS && this != EXPORT; }
+        boolean canBypass() { return this != INPUT && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
         @Override public String toString() { return label; }
     }
 
@@ -154,6 +157,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             case IMAGES -> "images";
             case OBJECTS -> "annotations and detections";
             case MEASUREMENTS -> "measurements";
+            case RESULTS -> "script results";
         };
     }
 
