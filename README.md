@@ -1,12 +1,22 @@
 # CI Workflow for QuPath 0.7
 
 Open **Extensions → CI Workflow → Open Workflow…** with a local project.
-Select one or more images. The example graph connects CI Denoise, CI DL
-Segmentation and CI Analysis. Add a step from the toolbar, connect an output
-socket to an input socket, or use the keyboard-accessible **Connect…** control.
-Drag a step by its header. Use **Settings…** to configure it with the
-corresponding extension's controls. Save the graph to `ci-workflows/<name>.json`
-beside the QuPath project.
+On the **Project images** block, choose one or more images in QuPath's
+two-list selector. Move the images to process to the right-hand list.
+
+Drag a step from the right-hand palette onto the canvas, or click a palette
+item to add it. Drag a step by its header. Connect matching sockets by dragging
+or by selecting an output and then an input. The sockets distinguish images,
+annotations and detections, and measurements. Use **Settings** on the block
+to open the full window of that extension in workflow mode. Its primary action
+saves the step configuration. The step header also allows bypassing a processing
+step or removing it after confirmation. Remove a connection with its × button.
+
+Red marks show missing inputs or unavailable outputs. Amber marks flag unusual
+ordering, such as exporting a new denoised image after creating objects. Enable
+segmentation shape and intensity measurements before linking the results to
+Analysis. Connections in existing workflow JSON without a port retain their
+image type. Save the graph to ci-workflows/<name>.json beside the QuPath project.
 
 Run processes the complete input set at each step. Image sets flow along
 connections. A step with multiple incoming connections receives their union
@@ -41,7 +51,8 @@ Install the separate [CI MCP Server](https://github.com/Cellular-Imaging-Amsterd
 extension. The workflow window activates its tools for the current local
 project. Its **Local MCP…** button opens the shared server controls and
 client setup command. Available tools list project image IDs, inspect and save
-workflow JSON, run a saved workflow, report progress and stop a run.
+workflow JSON, validate connections, run a saved workflow, report progress and stop a run.
+**AI Help** provides the setup command, a copyable prompt and the workflow skill.
 
 ## Build
 

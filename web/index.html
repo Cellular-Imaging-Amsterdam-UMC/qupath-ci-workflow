@@ -1,1 +1,14 @@
-<!doctype html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width"><meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'"><style>__STYLE__</style></head><body><p id="caption">Connect an output socket to an input socket.</p><main id="viewport" aria-label="Workflow graph"><div id="board"></div></main><div id="state" hidden></div><div id="command" hidden></div><script>__SCRIPT__</script></body></html>
+<!doctype html>
+<html lang="en">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width">
+<meta http-equiv="Content-Security-Policy" content="default-src 'none'; connect-src 'self'; script-src 'unsafe-inline'; style-src 'unsafe-inline'">
+<style>__STYLE__</style></head>
+<body>
+  <section id="canvas">
+    <header class="graph-header"><span id="caption" role="status">Drag between ports of the same type, or select an output and then an input.</span><span id="check"></span></header>
+    <main id="viewport" aria-label="Workflow graph"><div id="board"></div></main>
+    <footer class="legend"><span data-type="IMAGES">Images</span><span data-type="OBJECTS">Annotations &amp; detections</span><span data-type="MEASUREMENTS">Measurements</span></footer>
+  </section>
+  <aside aria-label="Available workflow steps"><h2>Workflow steps</h2><p>Drag a step onto the canvas or click to add it.</p><div id="palette"></div></aside>
+<script>__SCRIPT__</script>
+</body></html>

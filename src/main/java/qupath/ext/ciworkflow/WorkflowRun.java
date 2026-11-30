@@ -38,7 +38,7 @@ final class WorkflowRun {
         order = workflow.order();
         if (input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
         for (var step : order) {
-            if (step.kind() != Workflow.Kind.INPUT) {
+            if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 adapter(step.kind());
                 if (step.kind() != Workflow.Kind.DENOISE && step.settings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
@@ -91,6 +91,11 @@ final class WorkflowRun {
                     if (link.target().equals(current))
                         outputs.get(link.source()).forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
                 if (selected.isEmpty()) throw new IllegalStateException("The preceding step returned no images.");
+                if (step.bypass()) {
+                    outputs.put(current, List.copyOf(selected.values()));
+                    progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
+                    continue;
+                }
                 var id = current;
                 long start = System.nanoTime();
                 progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);

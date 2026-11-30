@@ -129,5 +129,25 @@
     },
     "description": "Validate and write a workflow JSON in the active project. Set replace to true to change an existing file.",
     "name": "workflow_save"
+  },
+  {
+    "inputSchema": {
+      "type": "object",
+      "required": [
+        "name"
+      ],
+      "additionalProperties": false,
+      "properties": {
+        "name": {
+          "type": "string"
+        }
+      }
+    },
+    "annotations": {
+      "readOnlyHint": true,
+      "openWorldHint": false
+    },
+    "name": "workflow_validate",
+    "description": "Check all data connections and step ordering in a saved project workflow."
   }
 ]

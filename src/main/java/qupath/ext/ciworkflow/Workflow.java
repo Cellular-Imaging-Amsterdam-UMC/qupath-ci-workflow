@@ -7,6 +7,9 @@ import java.util.*;
 record Workflow(int version, List<Step> steps, List<Link> links) {
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
 
+    enum Port { IMAGES, OBJECTS, MEASUREMENTS }
+    record Issue(String level, String message) {}
+
     enum Kind {
         INPUT("Project images", null),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
@@ -18,19 +21,40 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         final String label;
         final String adapter;
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
+        List<Port> inputs() {
+            return this == INPUT ? List.of() : this == ANALYSIS ? List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS)
+                    : List.of(Port.IMAGES);
+        }
+        List<Port> outputs() {
+            return switch (this) {
+                case ANALYSIS -> List.of();
+                case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
+                case SEGMENTATION -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
+                default -> List.of(Port.IMAGES);
+            };
+        }
+        boolean preprocessing() { return this == DENOISE || this == DECONVOLVE || this == UNMIX; }
         @Override public String toString() { return label; }
     }
 
-    record Step(String id, Kind kind, double x, double y, JsonObject settings) {
+    record Step(String id, Kind kind, double x, double y, JsonObject settings, boolean bypass) {
+        Step(String id, Kind kind, double x, double y, JsonObject settings) {
+            this(id, kind, x, y, settings, false);
+        }
         Step {
             Objects.requireNonNull(kind, "Step kind");
-            if (id == null || !id.matches("[a-zA-Z0-9_-]{1,60}") || !Double.isFinite(x) || !Double.isFinite(y))
+            if (id == null || !id.matches("[a-zA-Z0-9_-]{1,60}") || !Double.isFinite(x) || !Double.isFinite(y) || x < 0 || y < 0 || x > 8000 || y > 8000)
                 throw new IllegalArgumentException("Invalid workflow step.");
+            if (bypass && (kind == Kind.INPUT || kind == Kind.ANALYSIS))
+                throw new IllegalArgumentException("Only image processing steps can be bypassed.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
         }
     }
 
-    record Link(String source, String target) {}
+    record Link(String source, String target, Port port) {
+        Link(String source, String target) { this(source, target, Port.IMAGES); }
+        Link { port = port == null ? Port.IMAGES : port; }
+    }
 
     Workflow {
         if (version != 1 || steps == null || links == null || steps.size() > 40 || links.size() > 150)
@@ -46,17 +70,78 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         for (var link : links) {
             var from = lookup(steps, link.source());
             var to = lookup(steps, link.target());
-            if (from.kind() == Kind.ANALYSIS || to.kind() == Kind.INPUT)
-                throw new IllegalArgumentException("Connect an image output to a processing step.");
+            if (!from.kind().outputs().contains(link.port()) || !to.kind().inputs().contains(link.port()))
+                throw new IllegalArgumentException("Connect ports with the same data type.");
         }
         sort(steps, links);
     }
 
     List<Step> order() {
-        for (var step : steps)
-            if (step.kind() != Kind.INPUT && links.stream().noneMatch(link -> step.id().equals(link.target())))
-                throw new IllegalArgumentException("Connect the input for " + step.kind().label + " before running.");
+        issues().values().stream().flatMap(List::stream).filter(issue -> issue.level().equals("error"))
+                .findFirst().ifPresent(issue -> { throw new IllegalArgumentException(issue.message()); });
         return sort(steps, links);
+    }
+
+    Map<String, List<Issue>> issues() {
+        var result = new LinkedHashMap<String, List<Issue>>();
+        var segmented = new HashSet<String>();
+        var ports = new HashMap<String, EnumSet<Port>>();
+        for (var step : sort(steps, links)) {
+            var id = step.id();
+            var input = links.stream().filter(link -> link.target().equals(id)).toList();
+            var output = EnumSet.noneOf(Port.class);
+            var nodeIssues = new ArrayList<Issue>();
+            if (step.kind() != Kind.INPUT && input.isEmpty()) {
+                nodeIssues.add(new Issue("error", "Connect an input for " + step.kind().label + "."));
+            }
+            if (step.kind() == Kind.INPUT && links.stream().noneMatch(link -> link.source().equals(id))) {
+                nodeIssues.add(new Issue("error", "Connect the project images to a processing step."));
+            }
+            for (var link : input) {
+                if (!ports.get(link.source()).contains(link.port())) {
+                    nodeIssues.add(new Issue("error", "The preceding step does not supply " + display(link.port())
+                            + ". Enable that output or change the connection."));
+                }
+                var producer = step(link.source());
+                if (step.kind() == Kind.ANALYSIS && !producer.bypass() && producer.kind() == Kind.SEGMENTATION
+                        && !measurements(producer) && link.port() != Port.MEASUREMENTS) {
+                    nodeIssues.add(new Issue("error", "Enable shape and intensity measurements in segmentation before analysis."));
+                }
+                if (segmented.contains(link.source())) segmented.add(id);
+            }
+            if (step.bypass()) {
+                for (var link : input)
+                    if (ports.get(link.source()).contains(link.port())) output.add(link.port());
+            } else {
+                output.addAll(step.kind().outputs());
+                if (step.kind() == Kind.SEGMENTATION) {
+                    segmented.add(id);
+                    if (!measurements(step)) output.remove(Port.MEASUREMENTS);
+                }
+                if (step.kind() == Kind.PIXELS) segmented.add(id);
+                if (step.kind().preprocessing() && segmented.contains(id)) {
+                    nodeIssues.add(new Issue("warning", "This step creates a new image after objects were generated. Run it earlier if you need those objects downstream."));
+                }
+            }
+            ports.put(id, output);
+            result.put(id, List.copyOf(new LinkedHashSet<>(nodeIssues)));
+        }
+        return result;
+    }
+
+    private static boolean measurements(Step step) {
+        var engine = step.settings().get("engine");
+        if (engine != null && engine.isJsonPrimitive() && "SPOTIFLOW".equals(engine.getAsString())) return true;
+        var value = step.settings().get("measurements");
+        return value != null && value.isJsonPrimitive() && value.getAsBoolean();
+    }
+
+    private static String display(Port port) {
+        return switch (port) {
+            case IMAGES -> "images";
+            case OBJECTS -> "annotations and detections";
+            case MEASUREMENTS -> "measurements";
+        };
     }
 
     Step step(String id) { return lookup(steps, id); }
@@ -83,8 +168,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
 
     static Workflow example() {
         return new Workflow(1, List.of(
-                new Step("images", Kind.INPUT, 20, 90, null), new Step("denoise", Kind.DENOISE, 225, 90, null),
-                new Step("segment", Kind.SEGMENTATION, 430, 90, null), new Step("analysis", Kind.ANALYSIS, 635, 90, null)),
+                new Step("images", Kind.INPUT, 25, 85, null), new Step("denoise", Kind.DENOISE, 263, 85, null),
+                new Step("segment", Kind.SEGMENTATION, 501, 85, null), new Step("analysis", Kind.ANALYSIS, 739, 85, null)),
                 List.of(new Link("images", "denoise"), new Link("denoise", "segment"), new Link("segment", "analysis")));
     }
 

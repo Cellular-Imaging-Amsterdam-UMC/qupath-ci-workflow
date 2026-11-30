@@ -6,6 +6,8 @@ import com.google.gson.Gson
 import javafx.application.Platform
 import javafx.stage.Stage
 import javafx.stage.Window
+import javafx.scene.control.ButtonType
+import javafx.scene.control.Button
 import qupath.lib.gui.QuPathGUI
 import qupath.lib.gui.prefs.PathPrefs
 import qupath.lib.images.servers.ImageServers
@@ -61,6 +63,40 @@ try {
     }
     assert nodeCount
     println 'WORKFLOW_RETE_OK'
+    def baseUrl = onFx { graph.engine.location }
+    def nativeWindow = { String title ->
+        waitFor(title) { onFx { Window.windows.find { it instanceof Stage && it.showing && it.title == title } } }
+    }
+    def origin = URI.create(baseUrl)
+    def browser = java.net.http.HttpClient.newHttpClient()
+    def selectRequest = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl + 'command'))
+        .header('Origin', origin.scheme + '://' + origin.authority)
+        .header('Content-Type','text/plain')
+        .POST(java.net.http.HttpRequest.BodyPublishers.ofString('["configure","images"]')).build()
+    assert browser.send(selectRequest, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode() == 200
+    def picker = nativeWindow('Workflow images')
+    onFx {
+        picker.scene.root.applyCss()
+        picker.scene.root.layout()
+        assert picker.scene.root.lookupAll('.list-view').size() >= 2
+        picker.scene.root.lookupButton(ButtonType.CANCEL).fire()
+    }
+    def help = onFx { window.scene.root.lookupAll('.button').find { it.text == 'AI Help' } }
+    assert help?.graphic != null
+    onFx { help.fire() }
+    def ai = nativeWindow('CI Workflow · AI Help')
+    assert onFx { ai.scene.root.lookupAll('.button').any { it.text == 'Copy prompt' && it.graphic != null } }
+    onFx { ai.hide() }
+    println 'WORKFLOW_PICKER_AND_AI_HELP_OK'
+    def snapshot = { json.fromJson(URI.create(baseUrl + 'state').toURL().text, Map) }
+    def initial = snapshot()
+    assert initial.workflow.steps.find { it.kind == 'SEGMENTATION' }.outputs.containsAll(['IMAGES','OBJECTS','MEASUREMENTS'])
+    assert initial.workflow.steps.find { it.kind == 'ANALYSIS' }.issues.any { it.message.contains('measurements') }
+    onFx {
+        var scene = window.scene
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(scene.snapshot(null), null),
+                'PNG', root.resolve('Workflow.png').toFile())
+    }
     def data = originals[0].readImageData()
     def ch = [index:0,name:data.server.getChannel(0).name]
     data.server.close()
@@ -71,7 +107,7 @@ try {
              channels:[], device:'CPU', python:'', model:'NOISE2NOISE_FMD', strength:0, weights:'', context:'']],
         [id:'segment', kind:'SEGMENTATION', x:430, y:90, settings:[engine:'CELLPOSE', python:interpreter, model:'cyto3',
              device:'cpu', channels:[primary:ch], downsample:2, diameter:0, threshold:0, flowThreshold:0.4, minDistance:1,
-             spotRadius:2, expansion:0, mean:0, gaussian:0, annotations:false, excludeBorder:false, measurements:false,
+             spotRadius:2, expansion:0, mean:0, gaussian:0, annotations:false, excludeBorder:false, measurements:true,
              replaceSpots:false, cells:false, pixelSize:0]],
         [id:'analysis',kind:'ANALYSIS',x:635,y:90,settings:[annotations:true,detections:false,python:'',script:'''import csv,json,sys
 from pathlib import Path
@@ -84,7 +120,7 @@ with (p.parent/source["path"]).open(encoding="utf-8") as f:
     rows=list(csv.DictReader(f))
 assert len({row["Project Entry ID"] for row in rows})==2
 print("AGGREGATE_TWO_IMAGES", len(rows))
-''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis']]]
+''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis',port:'MEASUREMENTS']]]
     Files.createDirectory(projectFolder.resolve('ci-workflows'))
     Files.writeString(projectFolder.resolve('ci-workflows/integration.json'), json.toJson(config))
     def session = root.resolve('mcp/session.json')
@@ -106,6 +142,12 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
         assert !result.isError : result
         json.fromJson(result.content[0].text, Object)
     }
+    assert tool('ci_list_skills',[:])*.name.toSet().size() == 9
+    def skills = rpc('resources/list',[:]).resources
+    assert skills.size() == 9
+    assert tool('ci_read_skill',[name:'qupath-ci-denoise']).content.contains('FluoResFM')
+    assert rpc('resources/read',[uri:'qupath-ci-skill://qupath-ci-workflow/SKILL.md']).contents[0].text.contains('MEASUREMENTS')
+    println 'WORKFLOW_SKILLS_OK'
     assert tool('workflow_context',[:]).images.size() == 2
     assert tool('workflow_read',[name:'integration']).steps.size() == 4
     assert tool('workflow_run',[name:'integration',image_ids:originals*.ID]).state == 'Running'
@@ -120,6 +162,35 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
         assert zip.getEntry('input/annotations.csv')
     }
     println 'WORKFLOW_BATCH_AND_MCP_OK'
+    assert finish.steps.segment.state == 'Done'
+    def badSettings = json.fromJson(json.toJson(config), Map)
+    badSettings.steps.find { it.id == 'segment' }.settings.measurements = false
+    assert tool('workflow_save',[name:'missing-measurements',workflow:badSettings]).saved
+    assert tool('workflow_validate',[name:'missing-measurements']).analysis.any { it.level=='error' }
+    def invalid = rpc('tools/call',[name:'workflow_run',arguments:[name:'missing-measurements',image_ids:originals*.ID]])
+    assert invalid.isError && invalid.content[0].text.contains('measurements')
+    def bypass = [version:1, steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'bypass',kind:'DENOISE',x:282,y:90,settings:[:],bypass:true]],
+        links:[[source:'images',target:'bypass',port:'IMAGES']]]
+    assert tool('workflow_save',[name:'bypass',workflow:bypass]).saved
+    tool('workflow_run',[name:'bypass',image_ids:originals*.ID])
+    def bypassed = waitFor('bypassed step') {
+        def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    assert bypassed.state == 'Finished' && bypassed.steps.bypass.state == 'Bypassed'
+    assert project.imageList.size() == 4
+    def reversed = [version:1, steps:config.steps.findAll { it.id != 'analysis' },
+        links:[[source:'images',target:'segment',port:'IMAGES'],[source:'segment',target:'denoise',port:'IMAGES']]]
+    def graphClass = window.scene.root.center.class.classLoader
+    def modelClass = Class.forName('qupath.ext.ciworkflow.Workflow', true,
+        gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader)
+    def graphDefinition = json.fromJson(json.toJson(reversed), modelClass)
+    def issues = modelClass.getDeclaredMethod('issues')
+    assert issues.trySetAccessible()
+    def validation = json.fromJson(json.toJson(issues.invoke(graphDefinition)), Map)
+    assert validation.denoise.any { it.level == 'warning' }
+    println 'WORKFLOW_TYPED_PORTS_OK'
     def fixture = ImageServers.buildServer(root.resolve('two-channels.ome.tif').toUri())
     def fixtureEntry
     try {
@@ -152,6 +223,42 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     try { assert !savedImage.hierarchy.annotationObjects.isEmpty() }
     finally { savedImage.server.close() }
     println 'WORKFLOW_EXTRA_BLOCKS_OK'
+    def inspectSettings = { String className, String title, def sample, Map settings, String key ->
+        def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
+        def adapter = Class.forName(className, true, loader)
+        def method = adapter.getMethod('configure', QuPathGUI.class, qupath.lib.images.ImageData.class, com.google.gson.JsonObject.class)
+        def pending = new FutureTask({ method.invoke(null, gui, sample, json.toJsonTree(settings).asJsonObject) } as Callable)
+        Platform.runLater(pending)
+        println "Settings: " + title
+        def popup = nativeWindow(title)
+        def save = waitFor('save step') { onFx {
+            popup.scene.root.applyCss()
+            popup.scene.root.lookupAll('.button').find { it instanceof Button && it.text == 'Save step' && !it.disabled }
+        } }
+        assert onFx { save.graphic != null }
+        onFx { save.fire() }
+        def saved = pending.get(35, TimeUnit.SECONDS)
+        assert saved?.has(key)
+    }
+    def exampleOne = project.imageList[2].readImageData()
+    def exampleTwo = fixtureEntry.readImageData()
+    try {
+        inspectSettings('qupath.ext.cidenoise.WorkflowDenoise','CI Denoise',exampleOne,config.steps[1].settings,'strength')
+        inspectSettings('qupath.ext.cidl.WorkflowSegmentation','CI Deep Learning Segmentation · Prediction · Workflow settings',
+                exampleOne,config.steps[2].settings,'engine')
+        inspectSettings('qupath.ext.cianalysis.WorkflowAnalysis','CI Analysis · Workflow settings',exampleOne,
+                config.steps[3].settings,'script')
+        inspectSettings('qupath.ext.cispectralunmixing.WorkflowUnmixing','CI Spectral Unmixing',exampleTwo,
+                pipeline.steps[1].settings,'method')
+        inspectSettings('qupath.ext.cideconvolve.WorkflowDeconvolution','CI Deconvolve',exampleTwo,
+                pipeline.steps[2].settings,'iterations')
+        inspectSettings('qupath.ext.cipixel.WorkflowPixels','CI Pixel Classifier · Load classifier · Workflow settings',exampleTwo,
+                pipeline.steps[3].settings,'classifier')
+    } finally {
+        exampleOne.server.close()
+        exampleTwo.server.close()
+    }
+    println 'WORKFLOW_NATIVE_SETTINGS_OK'
     onFx {
         def analyze = gui.getMenu('Extensions>CI Analysis', false).items.find { it.text?.startsWith('Open Analysis') }
         assert gui.openImageEntry(project.imageList[2])
