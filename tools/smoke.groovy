@@ -256,7 +256,7 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
         def pixel = calibrated.server.pixelCalibration
         assert Math.abs(pixel.pixelWidthMicrons - 0.42) < 1e-6
         assert Math.abs(pixel.pixelHeightMicrons - 0.45) < 1e-6
-        assert Math.abs(pixel.zSpacingMicrons - 1.1) < 1e-6
+        assert Math.abs(pixel.getZSpacingMicrons() - 1.1) < 1e-6
     } finally { calibrated.server.close() }
     def tz = ImageServers.buildServer(root.resolve('calibration-tz.ome.tif').toUri())
     def timed
@@ -279,7 +279,7 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
     def reloaded = timed.readImageData()
     try {
         def timeCalibration = reloaded.server.pixelCalibration
-        assert Math.abs(timeCalibration.zSpacingMicrons - 1.6) < 1e-6
+        assert Math.abs(timeCalibration.getZSpacingMicrons() - 1.6) < 1e-6
         assert timeCalibration.timeUnit == TimeUnit.SECONDS
         assert Math.abs(timeCalibration.getTimepoint(1) - 2.5) < 1e-6
     } finally { reloaded.server.close() }
@@ -300,6 +300,7 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
             tabs.tabs.each { tab ->
                 tabs.selectionModel.select(tab)
                 popup.scene.root.applyCss()
+                popup.scene.root.layout()
                 assert popup.scene.root.lookupAll('.check-box').any {
                     it.text == 'Add shape and intensity measurements' && it.selected
                 } : tab.text
@@ -310,7 +311,13 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
             popup.scene.root.applyCss()
             popup.scene.root.lookupAll('.button').find { it instanceof Button && it.text == 'Save step' && !it.disabled }
         } }
-        assert onFx { save.graphic != null }
+        onFx {
+            popup.scene.root.applyCss()
+            popup.scene.root.layout()
+            assert save.graphic != null
+            def cancel = popup.scene.root.lookupAll('.button').find { it instanceof Button && it.text == 'Cancel' }
+            if (cancel != null) assert Math.abs(save.height - cancel.height) < 1.5
+        }
         onFx { save.fire() }
         def saved = pending.get(35, TimeUnit.SECONDS)
         assert saved?.has(key)
