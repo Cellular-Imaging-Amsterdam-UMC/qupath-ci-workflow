@@ -29,6 +29,7 @@ final class WorkflowRun {
     private Path output;
     private volatile String state = "Running";
     private String message = "";
+    private String stoppedAt;
     private long lastUpdate;
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow,
@@ -55,6 +56,7 @@ final class WorkflowRun {
         var json = new JsonObject();
         json.addProperty("state", state);
         json.addProperty("message", message);
+        if (stoppedAt != null) json.addProperty("step", stoppedAt);
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
         if (output != null) json.addProperty("output", output.toString());
         json.add("steps", Workflow.JSON.toJsonTree(states));
@@ -112,13 +114,41 @@ final class WorkflowRun {
             }
             finish("Finished", "Workflow completed.");
         } catch (Exception | LinkageError error) {
-            Throwable cause = error instanceof InvocationTargetException && error.getCause() != null
-                    ? error.getCause() : error;
+            var cause = underlying(error);
             boolean stopped = cancelled.get() || cause instanceof CancellationException;
             var text = cause.getMessage() == null ? cause.toString() : cause.getMessage();
-            if (current != null) progress(current, stopped ? "Stopped" : "Failed", 0, text, -1);
-            finish(stopped ? "Stopped" : "Failed", text);
+            if (!stopped && output != null) {
+                try (var out = Files.newBufferedWriter(output.resolve("error.txt"));
+                     var writer = new java.io.PrintWriter(out)) {
+                    cause.printStackTrace(writer);
+                } catch (java.io.IOException ignored) {}
+            }
+            stopAt(current, stopped, text);
         }
+    }
+
+    private static Throwable underlying(Throwable error) {
+        while (error.getCause() != null && (error instanceof InvocationTargetException
+                || error instanceof java.util.concurrent.ExecutionException || error instanceof JsonParseException
+                || error.getClass() == RuntimeException.class
+                   && java.util.Objects.toString(error.getMessage(), "").startsWith("Failed to invoke constructor "))) {
+            error = error.getCause();
+        }
+        return error;
+    }
+
+    private synchronized void stopAt(String current, boolean cancelled, String reason) {
+        stoppedAt = current;
+        var detail = reason.replaceAll("\\s+", " ").strip();
+        if (detail.length() > 400) detail = detail.substring(0, 397) + "…";
+        if (current != null) {
+            var old = states.get(current);
+            states.put(current, new Progress(cancelled ? "Stopped" : "Failed", old.fraction(), detail, -1));
+        }
+        states.replaceAll((id, step) -> step.state().equals("Waiting")
+                ? new Progress("Not run", 0, "The workflow stopped before this step.", -1) : step);
+        finish(cancelled ? "Stopped" : "Failed", current == null ? detail :
+                workflow.step(current).kind().label + " (" + current + ") · " + detail);
     }
 
     private synchronized void progress(String id, String status, double fraction, String detail, long eta) {

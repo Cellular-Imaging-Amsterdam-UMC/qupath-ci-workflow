@@ -9,7 +9,7 @@ body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) 216p
 .legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--socket);margin-right:6px}
 #viewport{overflow:auto;position:relative}
 #board{position:relative;min-width:100%;min-height:100%;background:radial-gradient(var(--dot) 1px,transparent 1px) 0 0/20px 20px,var(--page)}
-canvas{position:absolute;left:0;top:0;pointer-events:none}
+canvas.wires{position:absolute;left:0;top:0;z-index:0;pointer-events:none}
 aside{overflow:auto;background:var(--panel);border-left:1px solid var(--line);padding:14px 12px}
 aside h2{font-size:15px;margin:0 0 5px}
 aside p{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.4}
@@ -42,3 +42,12 @@ button:disabled{opacity:.55;cursor:default}
 progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accent-color:#47ae94;border:0}
 .unlink{position:absolute;transform:translate(-50%,-50%);width:17px;height:17px;background:var(--panel);border:1px solid var(--line);border-radius:100%;font-size:12px}
 @media(max-width:800px){body{grid-template-columns:minmax(0,1fr) 164px}.legend{gap:8px}.palette-card{gap:4px}.palette-card .grip{display:none}}
+
+#viewport,#board,#palette { user-select:none; -webkit-user-select:none; }
+.node {z-index:2}
+.unlink {z-index:1}
+.unlink[hidden] {display:none}
+.pictogram {display:inline-block;flex:none;vertical-align:middle;pointer-events:none}
+.settings {display:inline-flex;align-items:center;gap:5px;min-height:27px}
+.socket::after {content:"";display:block;width:6px;height:6px;background:var(--socket);border-radius:50%}
+.node[data-quality=error] .state {color:var(--err);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}

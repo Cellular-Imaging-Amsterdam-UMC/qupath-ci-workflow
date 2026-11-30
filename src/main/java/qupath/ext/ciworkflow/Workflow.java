@@ -14,6 +14,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         INPUT("Project images", null),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
         SEGMENTATION("CI DL Segmentation", "qupath.ext.cidl.WorkflowSegmentation"),
+        CALIBRATION("Calibration", "qupath.ext.citools.WorkflowCalibration"),
         DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
@@ -29,7 +30,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             return switch (this) {
                 case ANALYSIS -> List.of();
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
-                case SEGMENTATION -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
+                case SEGMENTATION -> List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
             };
         }
@@ -60,19 +61,21 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         if (version != 1 || steps == null || links == null || steps.size() > 40 || links.size() > 150)
             throw new IllegalArgumentException("Unsupported or oversized workflow.");
         steps = List.copyOf(steps);
-        links = List.copyOf(links);
+        // Earlier workflows used the image port to pass a segmented entry to Analysis.
+        // The same entry now travels through the measurements port.
+        if (new HashSet<>(links).size() != links.size())
+            throw new IllegalArgumentException("Duplicate workflow connection.");
+        var nodes = steps;
+        links = links.stream().map(link -> {
+            var source = lookup(nodes, link.source());
+            var target = lookup(nodes, link.target());
+            return link.port() == Port.IMAGES && source.kind() == Kind.SEGMENTATION && target.kind() == Kind.ANALYSIS
+                    ? new Link(link.source(), link.target(), Port.MEASUREMENTS) : link;
+        }).distinct().toList();
         var ids = new HashSet<String>();
         if (steps.stream().filter(step -> step.kind() == Kind.INPUT).count() != 1
                 || steps.stream().anyMatch(step -> !ids.add(step.id())))
             throw new IllegalArgumentException("The workflow needs one image input and unique steps.");
-        if (new HashSet<>(links).size() != links.size())
-            throw new IllegalArgumentException("Duplicate workflow connection.");
-        for (var link : links) {
-            var from = lookup(steps, link.source());
-            var to = lookup(steps, link.target());
-            if (!from.kind().outputs().contains(link.port()) || !to.kind().inputs().contains(link.port()))
-                throw new IllegalArgumentException("Connect ports with the same data type.");
-        }
         sort(steps, links);
     }
 
@@ -98,7 +101,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 nodeIssues.add(new Issue("error", "Connect the project images to a processing step."));
             }
             for (var link : input) {
-                if (!ports.get(link.source()).contains(link.port())) {
+                if (!step.kind().inputs().contains(link.port()) || !ports.get(link.source()).contains(link.port())) {
                     nodeIssues.add(new Issue("error", "The preceding step does not supply " + display(link.port())
                             + ". Enable that output or change the connection."));
                 }
@@ -111,7 +114,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             }
             if (step.bypass()) {
                 for (var link : input)
-                    if (ports.get(link.source()).contains(link.port())) output.add(link.port());
+                    if (ports.get(link.source()).contains(link.port()) && step.kind().outputs().contains(link.port()))
+                        output.add(link.port());
             } else {
                 output.addAll(step.kind().outputs());
                 if (step.kind() == Kind.SEGMENTATION) {
@@ -133,7 +137,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         var engine = step.settings().get("engine");
         if (engine != null && engine.isJsonPrimitive() && "SPOTIFLOW".equals(engine.getAsString())) return true;
         var value = step.settings().get("measurements");
-        return value != null && value.isJsonPrimitive() && value.getAsBoolean();
+        return value == null ? !step.settings().isEmpty() : value.isJsonPrimitive() && value.getAsBoolean();
     }
 
     private static String display(Port port) {
@@ -170,7 +174,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         return new Workflow(1, List.of(
                 new Step("images", Kind.INPUT, 25, 85, null), new Step("denoise", Kind.DENOISE, 263, 85, null),
                 new Step("segment", Kind.SEGMENTATION, 501, 85, null), new Step("analysis", Kind.ANALYSIS, 739, 85, null)),
-                List.of(new Link("images", "denoise"), new Link("denoise", "segment"), new Link("segment", "analysis")));
+                List.of(new Link("images", "denoise"), new Link("denoise", "segment"), new Link("segment", "analysis", Port.MEASUREMENTS)));
     }
 
     static Path projectDirectory(Path project) throws java.io.IOException {

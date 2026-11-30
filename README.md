@@ -16,7 +16,7 @@ Red marks show missing inputs or unavailable outputs. Amber marks flag unusual
 ordering, such as exporting a new denoised image after creating objects. Enable
 segmentation shape and intensity measurements before linking the results to
 Analysis. Connections in existing workflow JSON without a port retain their
-image type. Save the graph to ci-workflows/<name>.json beside the QuPath project.
+image type except for old links from Segmentation to Analysis, which open as measurement links. For subsequent image processing, branch from the preceding image-producing step. Save the graph to ci-workflows/<name>.json beside the QuPath project.
 
 Run processes the complete input set at each step. Image sets flow along
 connections. A step with multiple incoming connections receives their union
@@ -24,14 +24,18 @@ by project entry ID. Analysis is a report sink. On multiple images it runs
 one Python script with the combined annotation and/or detection tables. The
 tables include the project image name and ID. Single-image runs also support
 image overlays.
+Two segmentation steps can feed the same Analysis measurement port. QuPath saves
+both sets of objects to the project hierarchy. Analysis reads the entry once and
+adds the CI Workflow step identifier to workflow-generated rows.
 
 | Step | Input | Output |
 | --- | --- | --- |
 | Project images | Project selection | Image set |
+| Calibration | Image set | The same project entries with saved X/Y calibration and optional Z spacing and frame interval |
 | CI Denoise | Image set | Denoised project entries |
 | CI Deconvolve | Image set | Deconvolved project entries |
 | CI Spectral Unmixing | Image set with compatible fluorescence channels | Unmixed project entries and JSON reports |
-| CI DL Segmentation | Image set | The same entries with saved detections or annotations |
+| CI DL Segmentation | Image set | Objects and measurements associated with the project entries |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same entries with saved classified objects |
 | CI Analysis | Image set with measurements | One CI Analysis run archive |
 
@@ -43,7 +47,7 @@ available in their original workspaces.
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
 Results are stored in `ci-workflows/runs/run-*/`. Stopping a run preserves
-the outputs already saved. Save edits to the active image before running.
+the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
 
 ## Local MCP
 

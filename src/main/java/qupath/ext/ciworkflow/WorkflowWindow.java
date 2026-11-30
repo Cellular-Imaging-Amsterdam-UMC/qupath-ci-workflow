@@ -163,6 +163,8 @@ public final class WorkflowWindow {
     }
 
     private void connect(String from, String to, Workflow.Port port) {
+        if (!workflow.step(from).kind().outputs().contains(port) || !workflow.step(to).kind().inputs().contains(port))
+            throw new IllegalArgumentException("Connect ports with the same data type.");
         var list = new ArrayList<>(workflow.links());
         list.add(new Workflow.Link(from, to, port));
         changed(new Workflow(1, workflow.steps(), list), to);

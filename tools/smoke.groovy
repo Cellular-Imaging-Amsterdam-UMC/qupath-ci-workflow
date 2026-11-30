@@ -21,7 +21,7 @@ def onFx = { Closure action ->
     def task = new FutureTask(action as Callable); Platform.runLater(task); task.get(35, TimeUnit.SECONDS)
 }
 def waitFor = { String why, Closure check ->
-    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(80)
+    long deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(150)
     def found
     while (!(found = check()) && System.nanoTime() < deadline) Thread.sleep(150)
     assert found : "Timed out: $why"
@@ -62,6 +62,7 @@ try {
         URI.create(location + 'rendered').toURL().text.trim() == '4'
     }
     assert nodeCount
+    assert onFx { !window.icons.isEmpty() }
     println 'WORKFLOW_RETE_OK'
     def baseUrl = onFx { graph.engine.location }
     def nativeWindow = { String title ->
@@ -90,7 +91,7 @@ try {
     println 'WORKFLOW_PICKER_AND_AI_HELP_OK'
     def snapshot = { json.fromJson(URI.create(baseUrl + 'state').toURL().text, Map) }
     def initial = snapshot()
-    assert initial.workflow.steps.find { it.kind == 'SEGMENTATION' }.outputs.containsAll(['IMAGES','OBJECTS','MEASUREMENTS'])
+    assert initial.workflow.steps.find { it.kind == 'SEGMENTATION' }.outputs.toSet() == ['OBJECTS','MEASUREMENTS'].toSet()
     assert initial.workflow.steps.find { it.kind == 'ANALYSIS' }.issues.any { it.message.contains('measurements') }
     onFx {
         var scene = window.scene
@@ -109,18 +110,26 @@ try {
              device:'cpu', channels:[primary:ch], downsample:2, diameter:0, threshold:0, flowThreshold:0.4, minDistance:1,
              spotRadius:2, expansion:0, mean:0, gaussian:0, annotations:false, excludeBorder:false, measurements:true,
              replaceSpots:false, cells:false, pixelSize:0]],
-        [id:'analysis',kind:'ANALYSIS',x:635,y:90,settings:[annotations:true,detections:false,python:'',script:'''import csv,json,sys
+        [id:'analysis',kind:'ANALYSIS',x:635,y:90,settings:[annotations:false,detections:true,python:'',script:'''import csv,json,sys
 from pathlib import Path
 p=Path(sys.argv[1])
 request=json.loads(p.read_text(encoding="utf-8"))
 assert request["aggregate"]
 assert request["image_count"]==2
-source=request["sources"]["annotations"]
+source=request["sources"]["detections"]
 with (p.parent/source["path"]).open(encoding="utf-8") as f:
     rows=list(csv.DictReader(f))
 assert len({row["Project Entry ID"] for row in rows})==2
-print("AGGREGATE_TWO_IMAGES", len(rows))
+assert {row["CI Workflow step"] for row in rows} == {"segment", "segment-2"}
+assert len({row["Object ID"] for row in rows}) == len(rows)
+print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
 ''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis',port:'MEASUREMENTS']]]
+    def secondSeg = json.fromJson(json.toJson(config.steps[2]), Map)
+    secondSeg.id = 'segment-2'
+    secondSeg.y = 280
+    config.steps.add(3, secondSeg)
+    config.links.add([source:'denoise',target:'segment-2',port:'IMAGES'])
+    config.links.add([source:'segment-2',target:'analysis',port:'MEASUREMENTS'])
     Files.createDirectory(projectFolder.resolve('ci-workflows'))
     Files.writeString(projectFolder.resolve('ci-workflows/integration.json'), json.toJson(config))
     def session = root.resolve('mcp/session.json')
@@ -149,7 +158,7 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     assert rpc('resources/read',[uri:'qupath-ci-skill://qupath-ci-workflow/SKILL.md']).contents[0].text.contains('MEASUREMENTS')
     println 'WORKFLOW_SKILLS_OK'
     assert tool('workflow_context',[:]).images.size() == 2
-    assert tool('workflow_read',[name:'integration']).steps.size() == 4
+    assert tool('workflow_read',[name:'integration']).steps.size() == 5
     assert tool('workflow_run',[name:'integration',image_ids:originals*.ID]).state == 'Running'
     def finish = waitFor('workflow output') { def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null }
     println json.toJson(finish)
@@ -158,8 +167,8 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     assert project.imageList.size() == 4
     def archive = Path.of(finish.output).resolve('analysis/analysis.zip')
     new java.util.zip.ZipFile(archive.toFile()).withCloseable { zip ->
-        assert new String(zip.getInputStream(zip.getEntry('text.txt')).readAllBytes()).contains('AGGREGATE_TWO_IMAGES')
-        assert zip.getEntry('input/annotations.csv')
+        assert new String(zip.getInputStream(zip.getEntry('text.txt')).readAllBytes()).contains('AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS')
+        assert zip.getEntry('input/detections.csv')
     }
     println 'WORKFLOW_BATCH_AND_MCP_OK'
     assert finish.steps.segment.state == 'Done'
@@ -180,7 +189,7 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     }
     assert bypassed.state == 'Finished' && bypassed.steps.bypass.state == 'Bypassed'
     assert project.imageList.size() == 4
-    def reversed = [version:1, steps:config.steps.findAll { it.id != 'analysis' },
+    def reversed = [version:1, steps:config.steps.findAll { it.id in ['images','segment','denoise'] },
         links:[[source:'images',target:'segment',port:'IMAGES'],[source:'segment',target:'denoise',port:'IMAGES']]]
     def graphClass = window.scene.root.center.class.classLoader
     def modelClass = Class.forName('qupath.ext.ciworkflow.Workflow', true,
@@ -190,7 +199,26 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     assert issues.trySetAccessible()
     def validation = json.fromJson(json.toJson(issues.invoke(graphDefinition)), Map)
     assert validation.denoise.any { it.level == 'warning' }
+    assert validation.denoise.any { it.level == 'error' }
     println 'WORKFLOW_TYPED_PORTS_OK'
+    def failing = [version:1, steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'bad-calibration',kind:'CALIBRATION',x:260,y:90,settings:[x:-1,y:0.4]],
+        [id:'never',kind:'DENOISE',x:510,y:90,settings:[:]]],
+        links:[[source:'images',target:'bad-calibration'],[source:'bad-calibration',target:'never']]]
+    assert tool('workflow_save',[name:'failure',workflow:failing]).saved
+    tool('workflow_run',[name:'failure',image_ids:originals*.ID])
+    def failed = waitFor('stop on error') {
+       def report = tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    assert failed.state == 'Failed' && failed.step == 'bad-calibration'
+    assert failed.message.contains('positive finite')
+    assert failed.steps.never.state == 'Not run'
+    assert Files.isRegularFile(Path.of(failed.output).resolve('error.txt'))
+    waitFor('visible workflow failure text') { onFx {
+        window.scene.lookup('#workflow-status').text.contains('positive finite')
+    } }
+    println 'WORKFLOW_STOP_ON_ERROR_OK'
     def fixture = ImageServers.buildServer(root.resolve('two-channels.ome.tif').toUri())
     def fixtureEntry
     try {
@@ -204,12 +232,13 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     project.syncChanges()
     def pipeline = [version:1, steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'calibrate',kind:'CALIBRATION',x:240,y:250,settings:[x:0.42,y:0.45,z:1.1,frameSeconds:2]],
         [id:'unmix',kind:'UNMIX',x:225,y:90,settings:[method:'MANUAL',channels:[0,1],forwardAlpha:0.12,
                 reverseAlpha:0,alphaLimit:0,iterations:0,clipNegative:true]],
         [id:'deconv',kind:'DECONVOLVE',x:430,y:90,settings:[outputFormat:'ome-tiff',iterations:2,device:'cpu']],
         [id:'pixel',kind:'PIXELS',x:635,y:90,settings:[classifier:'Workflow threshold',detections:false,
                 minimumArea:0,minimumHole:0]]],
-        links:[[source:'images',target:'unmix'],[source:'unmix',target:'deconv'],[source:'deconv',target:'pixel']]]
+        links:[[source:'images',target:'calibrate'],[source:'calibrate',target:'unmix'],[source:'unmix',target:'deconv'],[source:'deconv',target:'pixel']]]
     assert tool('workflow_save',[name:'other-blocks',workflow:pipeline]).saved == 'other-blocks.json'
     assert tool('workflow_run',[name:'other-blocks',image_ids:[fixtureEntry.ID]]).state == 'Running'
     def tested = waitFor('optional block outputs') {
@@ -222,6 +251,39 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     def savedImage = project.imageList.last().readImageData()
     try { assert !savedImage.hierarchy.annotationObjects.isEmpty() }
     finally { savedImage.server.close() }
+    def calibrated = fixtureEntry.readImageData()
+    try {
+        def pixel = calibrated.server.pixelCalibration
+        assert Math.abs(pixel.pixelWidthMicrons - 0.42) < 1e-6
+        assert Math.abs(pixel.pixelHeightMicrons - 0.45) < 1e-6
+        assert Math.abs(pixel.zSpacingMicrons - 1.1) < 1e-6
+    } finally { calibrated.server.close() }
+    def tz = ImageServers.buildServer(root.resolve('calibration-tz.ome.tif').toUri())
+    def timed
+    try {
+        assert tz.nTimepoints() == 2 && tz.nZSlices() == 2
+        timed = project.addImage(tz.getBuilder())
+        timed.setImageName('Calibration T/Z image')
+    } finally { tz.close() }
+    project.syncChanges()
+    def calibrationOnly = [version:1,steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'calibration',kind:'CALIBRATION',x:260,y:90,settings:[x:0.32,y:0.45,z:1.6,frameSeconds:2.5]]],
+        links:[[source:'images',target:'calibration']]]
+    assert tool('workflow_save',[name:'calibration-tz',workflow:calibrationOnly]).saved
+    tool('workflow_run',[name:'calibration-tz',image_ids:[timed.ID]])
+    def calibratedTz = waitFor('persisted spatial and temporal calibration') {
+        def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    assert calibratedTz.state == 'Finished' : calibratedTz
+    def reloaded = timed.readImageData()
+    try {
+        def timeCalibration = reloaded.server.pixelCalibration
+        assert Math.abs(timeCalibration.zSpacingMicrons - 1.6) < 1e-6
+        assert timeCalibration.timeUnit == TimeUnit.SECONDS
+        assert Math.abs(timeCalibration.getTimepoint(1) - 2.5) < 1e-6
+    } finally { reloaded.server.close() }
+    println 'WORKFLOW_CALIBRATION_OK'
     println 'WORKFLOW_EXTRA_BLOCKS_OK'
     def inspectSettings = { String className, String title, def sample, Map settings, String key ->
         def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
@@ -231,6 +293,19 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
         Platform.runLater(pending)
         println "Settings: " + title
         def popup = nativeWindow(title)
+        if (className.endsWith('WorkflowSegmentation')) onFx {
+            popup.scene.root.applyCss()
+            def tabs = popup.scene.root.lookup('.tab-pane')
+            def initialTab = tabs.selectionModel.selectedItem
+            tabs.tabs.each { tab ->
+                tabs.selectionModel.select(tab)
+                popup.scene.root.applyCss()
+                assert popup.scene.root.lookupAll('.check-box').any {
+                    it.text == 'Add shape and intensity measurements' && it.selected
+                } : tab.text
+            }
+            tabs.selectionModel.select(initialTab)
+        }
         def save = waitFor('save step') { onFx {
             popup.scene.root.applyCss()
             popup.scene.root.lookupAll('.button').find { it instanceof Button && it.text == 'Save step' && !it.disabled }
@@ -243,17 +318,19 @@ print("AGGREGATE_TWO_IMAGES", len(rows))
     def exampleOne = project.imageList[2].readImageData()
     def exampleTwo = fixtureEntry.readImageData()
     try {
+        inspectSettings('qupath.ext.citools.WorkflowCalibration','CI Tools · Calibration · Workflow settings',exampleTwo,
+                pipeline.steps.find { it.id == 'calibrate' }.settings,'x')
         inspectSettings('qupath.ext.cidenoise.WorkflowDenoise','CI Denoise',exampleOne,config.steps[1].settings,'strength')
         inspectSettings('qupath.ext.cidl.WorkflowSegmentation','CI Deep Learning Segmentation · Prediction · Workflow settings',
                 exampleOne,config.steps[2].settings,'engine')
         inspectSettings('qupath.ext.cianalysis.WorkflowAnalysis','CI Analysis · Workflow settings',exampleOne,
-                config.steps[3].settings,'script')
+                config.steps.find { it.id == 'analysis' }.settings,'script')
         inspectSettings('qupath.ext.cispectralunmixing.WorkflowUnmixing','CI Spectral Unmixing',exampleTwo,
-                pipeline.steps[1].settings,'method')
+                pipeline.steps.find { it.id == 'unmix' }.settings,'method')
         inspectSettings('qupath.ext.cideconvolve.WorkflowDeconvolution','CI Deconvolve',exampleTwo,
-                pipeline.steps[2].settings,'iterations')
+                pipeline.steps.find { it.id == 'deconv' }.settings,'iterations')
         inspectSettings('qupath.ext.cipixel.WorkflowPixels','CI Pixel Classifier · Load classifier · Workflow settings',exampleTwo,
-                pipeline.steps[3].settings,'classifier')
+                pipeline.steps.find { it.id == 'pixel' }.settings,'classifier')
     } finally {
         exampleOne.server.close()
         exampleTwo.server.close()

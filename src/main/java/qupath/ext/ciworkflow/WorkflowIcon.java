@@ -19,7 +19,14 @@ final class WorkflowIcon {
         return view;
     }
 
-    static void apply(Stage stage) { stage.getIcons().setAll(ICONS); }
+    static void apply(Stage stage) {
+        stage.getIcons().setAll(ICONS);
+        if (qupath.lib.common.GeneralTools.isWindows()) {
+            stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_SHOWN, event -> javafx.application.Platform.runLater(() -> {
+                if (stage.isShowing()) WindowsCaptionIcon.apply(stage.getTitle(), ICONS.get(0), ICONS.get(1));
+            }));
+        }
+    }
 
     private static Image draw(int size) {
         var canvas = new Canvas(size, size);

@@ -9,6 +9,7 @@ dependencies {
     else {
         compileOnly("io.github.qupath:qupath-gui-fx:0.7.0")
         compileOnly("com.google.code.gson:gson:2.13.2")
+        compileOnly("net.java.dev.jna:jna:5.17.0")
         compileOnly("org.slf4j:slf4j-api:2.0.17")
         compileOnly("org.openjfx:javafx-web:25.0.2:linux")
         for (module in listOf("base", "graphics", "controls"))
