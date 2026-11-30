@@ -40,8 +40,8 @@ the outputs already saved. Save edits to the active image before running.
 Install the separate [CI MCP Server](https://github.com/Cellular-Imaging-Amsterdam-UMC/qupath-ci-mcp-server)
 extension. The workflow window activates its tools for the current local
 project. Its **Local MCP…** button opens the shared server controls and
-client setup command. Available tools list project image IDs, list and inspect
-saved workflows, run a saved workflow, report progress and stop a run.
+client setup command. Available tools list project image IDs, inspect and save
+workflow JSON, run a saved workflow, report progress and stop a run.
 
 ## Build
 
@@ -63,4 +63,6 @@ repositories.
 `tools/Test-Standalone.ps1` uses the sibling local checkouts and the
 `qp-lessons` TIFF fixtures. It opens an isolated QuPath profile, renders the
 Rete graph, runs a two-image denoise → segmentation → aggregate analysis
-workflow through MCP, and checks the resulting archive.
+workflow through MCP, and checks the resulting archive. It also verifies
+spectral unmixing, deconvolution, saved pixel classifiers and a CI Analysis
+script run using the same MCP server.
