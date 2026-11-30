@@ -52,7 +52,7 @@ public final class WorkflowWindow {
         name.setAccessibleText("Workflow name");
         name.setPrefColumnCount(15);
         name.setId("workflow-name");
-        var newButton = button("New", () -> { if (discard()) replace(Workflow.example(), "Workflow"); });
+        var newButton = button("New", () -> { if (!isRunning() && discard()) resetEditor(Workflow.example(), "Workflow"); });
         var load = button("Open…", this::chooseFile);
         var save = button("Save", this::save);
         var mcp = button("Local MCP…", () -> mcp("show", new Class<?>[]{QuPathGUI.class}, gui));
@@ -88,11 +88,13 @@ public final class WorkflowWindow {
         var scene = new Scene(root, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         stage.setScene(scene);
+        WorkflowWindowSize.remember(stage, gui.getStage());
         CiUi.decorate(root);
         stage.setOnCloseRequest(event -> {
             if (isRunning() || !discard()) event.consume();
         });
         stage.setOnHidden(event -> {
+            closeStepWindows();
             unregister();
             if (endpoint != null) {
                 guard(endpoint::close);
@@ -133,6 +135,19 @@ public final class WorkflowWindow {
         }
         render();
         graph.getEngine().load(endpoint.page());
+    }
+
+    private void closeStepWindows() {
+        for (var window : List.copyOf(javafx.stage.Window.getWindows())) {
+            if (window instanceof Stage child && child.getOwner() == stage && child.isShowing()) child.hide();
+        }
+    }
+
+    private void resetEditor(Workflow next, String label) {
+        closeStepWindows();
+        active = null;
+        replace(next, label);
+        updateProgress();
     }
 
     private void replace(Workflow next, String label) {
@@ -196,10 +211,12 @@ public final class WorkflowWindow {
         if (step.kind() == Workflow.Kind.INPUT) { chooseImages(); return; }
         var entry = images.isEmpty() ? null : images.getFirst();
         if (entry == null) throw new IllegalArgumentException("Select a project image to configure this step.");
+        var project = project();
         var data = entry.readImageData();
         try (var server = data.getServer()) {
-            var settings = WorkflowRun.configure(gui, step, data);
-            if (settings != null) updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
+            var settings = WorkflowRun.configure(gui, stage, step, data);
+            if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step))
+                updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
         }
     }
 
@@ -224,7 +241,7 @@ public final class WorkflowWindow {
         var dialog = new ChoiceDialog<>(files.getFirst(), files);
         dialog.initOwner(stage);
         dialog.setTitle("Open workflow");
-        dialog.showAndWait().ifPresent(file -> guard(() -> replace(Workflow.read(project().getPath(), file), file)));
+        dialog.showAndWait().ifPresent(file -> guard(() -> resetEditor(Workflow.read(project().getPath(), file), file)));
     }
 
     private boolean discard() {
@@ -343,10 +360,12 @@ public final class WorkflowWindow {
     }
 
     private void fromCanvas(String message) throws Exception {
+        if (!stage.isShowing()) return;
         var args = JsonParser.parseString(message).getAsJsonArray();
         switch (args.get(0).getAsString()) {
             case "select" -> refreshSteps(workflow.step(args.get(1).getAsString()).id());
             case "configure" -> configure(args.get(1).getAsString());
+            case "results" -> openResults(args.get(1).getAsString());
             case "add" -> add(Workflow.Kind.valueOf(args.get(1).getAsString()), position(args.get(2)), position(args.get(3)));
             case "wire" -> connect(args.get(1).getAsString(), args.get(2).getAsString(), Workflow.Port.valueOf(args.get(3).getAsString()));
             case "unwire" -> {
@@ -361,6 +380,13 @@ public final class WorkflowWindow {
                     new Workflow.Step(node.id(), node.kind(), position(args.get(2)), position(args.get(3)), node.settings(), node.bypass()));
             default -> throw new IllegalArgumentException("Unknown workflow editor action.");
         }
+    }
+
+    private void openResults(String id) throws ReflectiveOperationException {
+        if (workflow.step(id).kind() != Workflow.Kind.ANALYSIS || active == null) return;
+        var archive = active.resultsArchive(id);
+        if (archive == null) throw new IllegalStateException("This step has no script results.");
+        WorkflowRun.showResults(gui, stage, archive);
     }
 
     private static double position(JsonElement element) {

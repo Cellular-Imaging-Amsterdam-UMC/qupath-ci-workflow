@@ -13,7 +13,7 @@ public final class CIWorkflowExtension implements QuPathExtension {
         var icon = new javafx.scene.control.Label("↳");
         icon.setStyle("-fx-background-color: #176d64; -fx-text-fill: white; -fx-font-weight: bold; -fx-padding: 1 4; -fx-background-radius: 3;");
         menu.setGraphic(icon);
-        var action = new MenuItem("Open Workflow…");
+        var action = CiUi.item("Open Workflow…");
         action.setOnAction(event -> {
             if (window == null) window = new WorkflowWindow(qupath);
             window.show();

@@ -51,3 +51,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .settings {display:inline-flex;align-items:center;gap:5px;min-height:27px}
 .socket::after {content:"";display:block;width:6px;height:6px;background:var(--socket);border-radius:50%}
 .node[data-quality=error] .state {color:var(--err);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.analysis-footer {flex-direction:column;align-items:stretch;gap:6px}
+.result-actions {display:flex;gap:6px;justify-content:flex-end}
+.settings.results:not(:disabled) {border-color:#53a68e}

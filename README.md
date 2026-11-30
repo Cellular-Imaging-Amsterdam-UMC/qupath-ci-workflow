@@ -44,6 +44,11 @@ operation can later use the same workflow adapter contract. The graph runs
 prediction and application, while classifier and segmentation training remain
 available in their original workspaces.
 
+After an Analysis step produces text or artifacts, **Results** opens its **Script Results**
+window with the same Text, Tables, Plots and Images tabs and export controls as CI Analysis.
+Closing CI Workflow closes the settings and results windows owned by it.
+The normal window size is saved in the active QuPath preferences profile.
+
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
 Results are stored in `ci-workflows/runs/run-*/`. Stopping a run preserves

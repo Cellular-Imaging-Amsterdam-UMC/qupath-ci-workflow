@@ -26,6 +26,7 @@ final class WorkflowRun {
     private final AtomicBoolean cancelled = new AtomicBoolean();
     private final Map<String, Progress> states = new LinkedHashMap<>();
     private final List<Workflow.Step> order;
+    private final Map<String, Path> analysisResults = new LinkedHashMap<>();
     private Path output;
     private volatile String state = "Running";
     private String message = "";
@@ -60,6 +61,7 @@ final class WorkflowRun {
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
         if (output != null) json.addProperty("output", output.toString());
         json.add("steps", Workflow.JSON.toJsonTree(states));
+        json.add("results", Workflow.JSON.toJsonTree(analysisResults.keySet()));
         return json;
     }
 
@@ -109,6 +111,8 @@ final class WorkflowRun {
                     progress(id, "Running", fraction, detail, eta);
                 });
                 outputs.put(id, result);
+                if (step.kind() == Workflow.Kind.ANALYSIS)
+                    registerResults(id, folder.resolve("analysis.zip"));
                 progress(id, "Done", 1, step.kind() == Workflow.Kind.ANALYSIS ? "Analysis archive saved" :
                         result.size() + " images", 0);
             }
@@ -167,6 +171,20 @@ final class WorkflowRun {
         Platform.runLater(changed);
     }
 
+    private void registerResults(String step, Path archive) throws ReflectiveOperationException {
+        var analysis = adapter(Workflow.Kind.ANALYSIS);
+        if ((boolean) analysis.getMethod("resultsAvailable", Path.class).invoke(null, archive)) {
+            synchronized (this) { analysisResults.put(step, archive); }
+        }
+    }
+
+    synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
+
+    static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive) throws ReflectiveOperationException {
+        adapter(Workflow.Kind.ANALYSIS).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
+                .invoke(null, gui, owner, archive);
+    }
+
     private static Class<?> adapter(Workflow.Kind kind) {
         try {
             return Class.forName(kind.adapter, true, WorkflowRun.class.getClassLoader());
@@ -175,9 +193,9 @@ final class WorkflowRun {
         }
     }
 
-    static JsonObject configure(QuPathGUI gui, Workflow.Step step, ImageData<BufferedImage> data) throws Exception {
-        return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, ImageData.class, JsonObject.class)
-                .invoke(null, gui, data, step.settings());
+    static JsonObject configure(QuPathGUI gui, javafx.stage.Window owner, Workflow.Step step, ImageData<BufferedImage> data) throws Exception {
+        return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, javafx.stage.Window.class, ImageData.class, JsonObject.class)
+                .invoke(null, gui, owner, data, step.settings());
     }
 
     @SuppressWarnings("unchecked")

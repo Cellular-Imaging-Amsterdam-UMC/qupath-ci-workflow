@@ -72,9 +72,9 @@ function pictogram(kind, size=18) {
 function button(mark, label, action, cls) {
   const node = element('button', cls);
   if (mark && mark !== 'port') {
-    const kind = mark === 'Settings' ? 'settings' : mark === 'Choose images' ? 'images' : mark;
+    const kind = mark === 'Settings' ? 'settings' : mark === 'Choose images' ? 'images' : mark === 'Results' ? 'analysis' : mark;
     node.append(pictogram(kind));
-    if (mark === 'Settings' || mark === 'Choose images') node.append(element('span','',mark));
+    if (mark === 'Settings' || mark === 'Choose images' || mark === 'Results') node.append(element('span','',mark));
   }
   node.type = 'button';
   node.title = label;
@@ -188,6 +188,12 @@ function update(card,node) {
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [current?.message, ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
   for (const control of card.querySelectorAll('button')) control.disabled = model.run?.state === 'Running';
+  const results = card.querySelector('.results');
+  if (results) {
+    const available = model.run?.results?.includes(node.id) === true;
+    results.disabled = !available;
+    results.title = available ? 'Open the script results' : 'Run the analysis step to see its script results';
+  }
 }
 function updateStatus() {
   const errors = nodes.flatMap(node=>node.issues).filter(issue=>issue.level==='error').length;
@@ -294,7 +300,13 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    foot.append(state,settings);
+    if (node.kind === 'ANALYSIS') {
+      const actions = element('div','result-actions');
+      actions.append(settings, button('Results','Open script results · '+label,
+              ()=>command('results',node.id),'settings results'));
+      foot.classList.add('analysis-footer');
+      foot.append(state, actions);
+    } else foot.append(state,settings);
     const meter=element('progress');
     meter.max=100;
     meter.setAttribute('aria-label',label+' progress');

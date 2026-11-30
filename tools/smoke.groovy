@@ -50,6 +50,13 @@ try {
     onFx {
         gui.setProject(project)
         gui.stage.show()
+        def all = gui.getMenu('Extensions', false)
+        def groups = all.items.findAll { it instanceof javafx.scene.control.Menu && it.text?.startsWith('CI ') }
+        assert groups.size() == 9
+        assert groups.every { group ->
+            group.items.findAll { !(it instanceof javafx.scene.control.SeparatorMenuItem) }.every { it.graphic != null }
+        }
+        println 'WORKFLOW_MENU_ICONS_OK'
         def menu = gui.getMenu('Extensions>CI Workflow', false)
         assert menu?.items?.first()
         menu.items.first().fire()
@@ -68,19 +75,23 @@ try {
     def nativeWindow = { String title ->
         waitFor(title) { onFx { Window.windows.find { it instanceof Stage && it.showing && it.title == title } } }
     }
-    def origin = URI.create(baseUrl)
     def browser = java.net.http.HttpClient.newHttpClient()
-    def selectRequest = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl + 'command'))
-        .header('Origin', origin.scheme + '://' + origin.authority)
-        .header('Content-Type','text/plain')
-        .POST(java.net.http.HttpRequest.BodyPublishers.ofString('["configure","images"]')).build()
-    assert browser.send(selectRequest, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode() == 200
+    def sendCommand = { List command ->
+        def host = URI.create(baseUrl)
+        def request = java.net.http.HttpRequest.newBuilder(URI.create(baseUrl + 'command'))
+            .header('Origin', host.scheme + '://' + host.authority)
+            .header('Content-Type','text/plain')
+            .POST(java.net.http.HttpRequest.BodyPublishers.ofString(json.toJson(command))).build()
+        assert browser.send(request, java.net.http.HttpResponse.BodyHandlers.ofString()).statusCode() == 200
+    }
+    sendCommand(['configure','images'])
     def picker = nativeWindow('Workflow images')
     onFx {
         picker.scene.root.applyCss()
         picker.scene.root.layout()
         assert picker.scene.root.lookupAll('.list-view').size() >= 2
-        picker.scene.root.lookupButton(ButtonType.CANCEL).fire()
+        picker.scene.root.content.targetItems.setAll(originals)
+        picker.scene.root.lookupButton(ButtonType.APPLY).fire()
     }
     def help = onFx { window.scene.root.lookupAll('.button').find { it.text == 'AI Help' } }
     assert help?.graphic != null
@@ -123,6 +134,16 @@ assert len({row["Project Entry ID"] for row in rows})==2
 assert {row["CI Workflow step"] for row in rows} == {"segment", "segment-2"}
 assert len({row["Object ID"] for row in rows}) == len(rows)
 print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
+from PIL import Image
+output=p.parent/"output"
+(output/"measurement.csv").write_text("Metric,Value"+chr(10)+"Rows,"+str(len(rows))+chr(10),encoding="utf-8")
+Image.new("RGB",(24,18),(15,110,92)).save(output/"plot.png")
+Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
+(output/"plot.svg").write_text('<svg xmlns="http://www.w3.org/2000/svg" width="24" height="18"><rect width="24" height="18" fill="green"/></svg>',encoding="utf-8")
+(output/"results.json").write_text(json.dumps({"version":1,"items":[
+    {"kind":"table","path":"measurement.csv","title":"Measurement table"},
+    {"kind":"plot","path":"plot.png","title":"Analysis plot"},
+    {"kind":"image","path":"overlay.png","title":"Analysis image"}]}),encoding="utf-8")
 ''']]],links:[[source:'images',target:'denoise'],[source:'denoise',target:'segment'],[source:'segment',target:'analysis',port:'MEASUREMENTS']]]
     def secondSeg = json.fromJson(json.toJson(config.steps[2]), Map)
     secondSeg.id = 'segment-2'
@@ -171,6 +192,76 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
         assert zip.getEntry('input/detections.csv')
     }
     println 'WORKFLOW_BATCH_AND_MCP_OK'
+    assert finish.results == ['analysis']
+    sendCommand(['results','analysis'])
+    def results = nativeWindow('Script Results')
+    def outputTabs = waitFor('archived tabs and exports') {
+        onFx {
+            def pane = results.scene.root
+            pane.applyCss()
+            pane.layout()
+            def tabs = pane.lookup('#analysis-output-tabs')
+            tabs != null && pane.lookup('#analysis-log').text.contains('AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS')
+                && !pane.lookup('#analysis-save-run').disabled ? tabs : null
+        }
+    }
+    onFx {
+        assert results.owner == window
+        assert outputTabs.tabs*.text == ['Text','Tables','Plots','Images']
+    }
+    for (def section : ['Tables':'tables','Plots':'plots','Images':'images']) {
+        onFx { outputTabs.selectionModel.select(outputTabs.tabs.find { it.text == section.key }) }
+        waitFor('exportable ' + section.key) { onFx {
+            def pane = results.scene.root
+            pane.applyCss()
+            pane.layout()
+            def list = pane.lookup('#analysis-' + section.value + '-items')
+            list != null && list.items.size() == 1
+        } }
+    }
+    // Verify that workspace close reaches both a modeless settings window and its result child.
+    sendCommand(['configure','analysis'])
+    def settingsWindow = nativeWindow('CI Analysis · Workflow settings')
+    assert onFx { settingsWindow.owner == window && settingsWindow.modality == javafx.stage.Modality.NONE }
+    onFx {
+        window.setWidth(1040)
+        window.setHeight(620)
+    }
+    waitFor('workflow resize') { onFx { Math.abs(window.width - 1040) < 2 && Math.abs(window.height - 620) < 2 } }
+    onFx { window.close() }
+    waitFor('step dialogs close with Workflow') { onFx { !settingsWindow.showing && !results.showing && !window.showing } }
+    onFx {
+        def width = PathPrefs.createPersistentPreference('ciWorkflow.windowWidth', -1.0)
+        def height = PathPrefs.createPersistentPreference('ciWorkflow.windowHeight', -1.0)
+        assert Math.abs(width.get() - 1040) < 2 && Math.abs(height.get() - 620) < 2
+        def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
+        def size = Class.forName('qupath.ext.ciworkflow.WorkflowWindowSize', true, loader)
+        def remember = size.getDeclaredMethod('remember', Stage.class, Window.class)
+        assert remember.trySetAccessible()
+        var fresh = new Stage()
+        fresh.setMinWidth(720)
+        fresh.setMinHeight(520)
+        remember.invoke(null, fresh, gui.stage)
+        assert Math.abs(fresh.width - 1040) < 2 && Math.abs(fresh.height - 620) < 2
+        gui.getMenu('Extensions>CI Workflow', false).items.first().fire()
+    }
+    baseUrl = waitFor('reopened workflow graph') { onFx {
+        def url = graph.engine.location
+        url?.startsWith('http://127.0.0.1:') ? url : null
+    } }
+    waitFor('reopened workflow publishes the previous result') { snapshot().run?.results == ['analysis'] }
+    println 'WORKFLOW_RESULTS_AND_WINDOWS_OK'
+    def silent = [version:1, steps:[
+        [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
+        [id:'analysis',kind:'ANALYSIS',x:260,y:90,settings:[annotations:false,detections:true,python:'',script:'pass']]],
+        links:[[source:'images',target:'analysis',port:'IMAGES']]]
+    assert tool('workflow_save',[name:'silent-analysis',workflow:silent]).saved
+    tool('workflow_run',[name:'silent-analysis',image_ids:[project.imageList[2].ID]])
+    def silentResult = waitFor('silent analysis') {
+        def report = tool('workflow_status',[:]); report.state != 'Running' ? report : null
+    }
+    assert silentResult.state == 'Finished' && silentResult.results.isEmpty()
+    println 'WORKFLOW_EMPTY_RESULTS_OK'
     assert finish.steps.segment.state == 'Done'
     def badSettings = json.fromJson(json.toJson(config), Map)
     badSettings.steps.find { it.id == 'segment' }.settings.measurements = false
@@ -288,11 +379,12 @@ print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
     def inspectSettings = { String className, String title, def sample, Map settings, String key ->
         def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
         def adapter = Class.forName(className, true, loader)
-        def method = adapter.getMethod('configure', QuPathGUI.class, qupath.lib.images.ImageData.class, com.google.gson.JsonObject.class)
-        def pending = new FutureTask({ method.invoke(null, gui, sample, json.toJsonTree(settings).asJsonObject) } as Callable)
+        def method = adapter.getMethod('configure', QuPathGUI.class, Window.class, qupath.lib.images.ImageData.class, com.google.gson.JsonObject.class)
+        def pending = new FutureTask({ method.invoke(null, gui, window, sample, json.toJsonTree(settings).asJsonObject) } as Callable)
         Platform.runLater(pending)
         println "Settings: " + title
         def popup = nativeWindow(title)
+        assert onFx { popup.owner == window }
         if (className.endsWith('WorkflowSegmentation')) onFx {
             popup.scene.root.applyCss()
             def tabs = popup.scene.root.lookup('.tab-pane')
