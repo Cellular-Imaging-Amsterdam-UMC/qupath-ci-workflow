@@ -16,7 +16,7 @@ import qupath.lib.images.servers.ImageServerMetadata;
 import qupath.lib.images.servers.PixelCalibration;
 import qupath.lib.images.servers.TransformedServerBuilder;
 import qupath.lib.images.servers.ZProjectedImageServer.Projection;
-import qupath.lib.images.writers.ome.OMEPyramidWriter;
+import qupath.lib.images.writers.ome.zarr.PyramidalOMEZarrWriter;
 import qupath.lib.projects.Project;
 import qupath.lib.projects.ProjectImageEntry;
 import qupath.lib.regions.ImageRegion;
@@ -59,7 +59,7 @@ public final class WorkflowImagePreparation {
         var annotation = new TextField(settings == null ? "" : settings.annotationClass());
         annotation.setPromptText("All area annotations");
         annotation.disableProperty().bind(crop.getSelectionModel().selectedIndexProperty().isEqualTo(0));
-        var details = new Label("Crops use the rectangular annotation bounds across all Z and time positions. Prepared pixels are saved as new OME-TIFF project images.");
+        var details = new Label("Crops use the rectangular annotation bounds across all Z and time positions. Prepared pixels are saved as new OME-Zarr project images.");
         details.setWrapText(true);
         return WorkflowImageSettings.show(owner, "Image Preparation", new VBox(9,
                 new Label("Channels in output order (leave empty to keep all)"), channels,
@@ -100,10 +100,11 @@ public final class WorkflowImagePreparation {
                     if (settings.projection() != ProjectionOption.NONE && source.nZSlices() > 1)
                         builder.zProject(Projection.valueOf(settings.projection().name()));
                     var transformed = builder.build();
-                    var path = folder.resolve(String.format(Locale.ROOT, "%04d-%04d-prepared.ome.tif", i + 1, n + 1));
+                    var path = folder.resolve(String.format(Locale.ROOT, "%04d-%04d-prepared.ome.zarr", i + 1, n + 1));
                     try {
-                        OMEPyramidWriter.writeImage(transformed, path.toString(),
-                                OMEPyramidWriter.CompressionType.LZW, null, true, true);
+                        new PyramidalOMEZarrWriter.Builder(transformed).tileSize(256)
+                                .onProgress(fraction -> WorkflowImageSettings.check(cancelled))
+                                .build(path.toString()).writeImage();
                     } finally {
                         if (transformed != source) transformed.close();
                     }
@@ -120,7 +121,7 @@ public final class WorkflowImagePreparation {
 
         var add = new FutureTask<>(() -> {
             WorkflowImageSettings.check(cancelled);
-            if (gui.getProject() != project) throw new IllegalStateException("The active project changed.");
+            if (gui != null && gui.getProject() != project) throw new IllegalStateException("The active project changed.");
             var output = new ArrayList<ProjectImageEntry<BufferedImage>>();
             try {
                 for (var item : generated) {
@@ -144,7 +145,7 @@ public final class WorkflowImagePreparation {
                     }
                 }
                 project.syncChanges();
-                gui.refreshProject();
+                if (gui != null) gui.refreshProject();
                 return List.copyOf(output);
             } catch (Exception e) {
                 project.removeAllImages(output, false);
@@ -153,7 +154,7 @@ public final class WorkflowImagePreparation {
                 throw e;
             }
         });
-        Platform.runLater(add);
+        if (gui == null) add.run(); else Platform.runLater(add);
         return add.get();
     }
 

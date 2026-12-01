@@ -23,7 +23,7 @@ final class WorkflowRunDirectory {
 
     static Path create(Path project, String name, Instant started) throws IOException {
         var root = (Files.isDirectory(project) ? project : project.getParent()).toRealPath();
-        var workflow = directory(directory(root, "workflow runs"), name);
+        var workflow = directory(directory(root, name), "runs");
         var stamp = TIMESTAMP.format(started.atZone(ZoneId.systemDefault()));
         for (int attempt = 1; ; attempt++) {
             var candidate = workflow.resolve(attempt == 1 ? stamp : stamp + "-" + attempt);

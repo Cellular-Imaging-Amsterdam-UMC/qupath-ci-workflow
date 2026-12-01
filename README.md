@@ -4,6 +4,10 @@ Open **Extensions → CI Workflow → Open Workflow…** with a local project.
 On the **Project images** block, choose one or more images in QuPath's
 two-list selector. Move the images to process to the right-hand list.
 
+**Recent** lists workflows opened, saved or run in the current project. Its history
+is stored per QuPath user profile. Closing a workflow with edits offers Save,
+Discard and Cancel.
+
 Drag a step from the right-hand palette onto the canvas, or click a palette
 item to add it. Drag a step by its header. Connect matching sockets by dragging
 or by selecting an output and then an input. The sockets distinguish images,
@@ -32,7 +36,7 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | --- | --- | --- |
 | Project images | Project selection | Image set |
 | Image Quality Check | Image set | The accepted images and a per-image JSON report |
-| Image Preparation | Image set or annotated project entries | New OME-TIFF project entries |
+| Image Preparation | Image set or annotated project entries | New OME-Zarr project entries |
 | Calibration | Image set | The same project entries with saved X/Y calibration and optional Z spacing and frame interval |
 | CI Denoise | Image set | Denoised project entries |
 | CI Deconvolve | Image set | Deconvolved project entries |
@@ -42,7 +46,7 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
 | CI Analysis | Image set with measurements | Script results and a CI Analysis run archive |
 | Save Results | Results from one or more CI Analysis steps | Text, tables, plots and images, plus an optional single PDF report |
-| Export | Image set or objects/measurements | OME-TIFF images, GeoJSON annotations, CSV tables and run summaries |
+| Export | Image set or objects/measurements | OME-Zarr images and instance-label masks, CSV tables and run summaries |
 
 **Image Quality Check** can require finite positive X/Y calibration in µm and
 exact channel names. Optional saturation checking estimates the fraction of
@@ -56,13 +60,21 @@ stop the run. A branch receiving no images is skipped.
 **Image Preparation** can select and reorder named channels, project Z
 independently for each time point, or create one rectangular crop per
 matching area annotation. The crop uses the annotation bounds on all Z planes
-and time points. New OME-TIFF entries contain the prepared pixels and their
+and time points. New OME-Zarr entries contain the prepared pixels and their
 spatial calibration. The QuPath entries retain calibrated time values when
 available. The original objects and measurements stay with the source entry. A crop class is optional and matches the full class name.
 
 **CI Object Classifier** uses the selected QuPath project classifier with its
 native object and measurement requirements. **Export** uses the same exporter
-as CI Analysis and writes into the step's workflow run directory.
+as CI Analysis and writes into the step's workflow run directory. In workflows,
+new image outputs use OME-Zarr. Calibration, image checks and classifiers that
+update objects keep the existing project image references.
+
+Workflow **Export** offers independent choices for images, annotation labels,
+detection labels, annotation CSV and detection CSV. Selected labels use
+integer instance IDs with an ID-to-QuPath-object CSV index. They are stored in
+the image's OME-Zarr labels group when pixels are exported, or as separate
+label stores for a labels-only export.
 
 CI Tools Compare is an interactive viewer. An image-producing CI Tools
 operation can later use the same workflow adapter contract. The graph runs
@@ -77,18 +89,41 @@ The normal window size is saved in the active QuPath preferences profile.
 Connect **CI Analysis → Results** to **Save Results** to create shareable files.
 One Save Results step can collect several Analysis steps. Each source gets its
 own subfolder containing its complete console text and the original tables,
-plots, SVGs, and images, grouped by type. Enable **Also create a single PDF report**
-in the node settings to get a paginated report with all contributing analyses.
+plots, SVGs, and images, grouped by type. Select which loose files to keep and,
+separately, which sections to include in a combined PDF in the node settings.
 For wide tables, the PDF repeats the row number in each column group. The PDF
 option uses ReportLab in the Python environment selected in CI Analysis. The
 loose files are written first and remain available if PDF rendering fails.
 
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
-New runs are stored under `workflow runs/<workflow name>/<date-time>/` in the project.
+New runs are stored under `<project>/<workflow name>/runs/<date-time>/`.
 The Save Results node writes into its step folder under `results/`.
 Stopping a run preserves
 the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
+
+## Headless workflow
+
+The same engine can run on a local OME-Zarr input directory without starting
+JavaFX. Use QuPath 0.7, JDK 25, the workflow-aware CI extension JARs and the
+Python/model environment required by the configured steps. The project
+directory must be empty or new.
+
+```sh
+java -Djava.awt.headless=true --enable-native-access=ALL-UNNAMED \
+  -cp '/opt/QuPath/app/*:/opt/ci-extensions/*' \
+  qupath.ext.ciworkflow.HeadlessWorkflow graph.json /work/project input.ome.zarr
+```
+
+On Windows use a semicolon between the classpath entries. Pass further input
+stores as additional arguments. The runner writes run-summary.json in the run
+directory and returns a nonzero exit code for a failed workflow. Set
+QUPATH_FULL_PYTHON for the worker interpreter. Model files referenced by
+relative path are resolved beside the graph where present. Native JSON
+classifiers can be supplied under classifiers/pixel_classifiers or
+classifiers/object_classifiers beside the graph. A future Bilayers/BIOMERO
+wrapper can unpack the graph and its assets, provision the runtime and invoke
+this entry point.
 
 ## Local MCP
 

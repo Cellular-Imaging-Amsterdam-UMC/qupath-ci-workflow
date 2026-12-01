@@ -203,7 +203,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     }
     println 'WORKFLOW_BATCH_AND_MCP_OK'
     def runFolder = Path.of(finish.output)
-    assert runFolder.parent == projectFolder.resolve('workflow runs/integration')
+    assert runFolder.parent == projectFolder.resolve('integration/runs')
     assert runFolder.fileName.toString() ==~ /\d{4}-\d{2}-\d{2}_\d{2}-\d{2}-\d{2}-\d{3}(-\d+)?/
     def savedFolder = runFolder.resolve('save-results/results')
     def resultsReport = json.fromJson(Files.readString(savedFolder.resolve('results.json')), Map)
@@ -307,7 +307,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     }
     assert twoResult.state == 'Finished' : twoResult
     def twoFolder = Path.of(twoResult.output).resolve('save/results')
-    assert twoFolder.parent.parent.parent.fileName.toString() == 'Two analyses'
+    assert twoFolder.parent.parent.parent.parent.fileName.toString() == 'Two analyses'
     def completeText = Files.readString(twoFolder.resolve('analysis/text.txt'))
     assert completeText.startsWith('START-') && completeText.stripTrailing().endsWith('-END') && completeText.size() > 110000
     assert Files.readString(twoFolder.resolve('independent/text.txt')).strip() == 'SECOND_ANALYSIS_OUTPUT'
@@ -468,7 +468,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     project.syncChanges()
 
     def qc = [calibration:true, channels:['Signal'], saturation:true, maxPercent:5, onFailure:'SKIP']
-    def exporter = [images:true, annotations:true, annotationMeasurements:true, detectionMeasurements:true]
+    def exporter = [images:true, annotations:true, detectionLabels:true, annotationMeasurements:true, detectionMeasurements:true]
     def extraGraph = [version:1,steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
         [id:'qc',kind:'IMAGE_CHECK',x:250,y:90,settings:qc],
@@ -515,7 +515,14 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     def exportReport = json.fromJson(Files.readString(runPath.resolve('export/summary.json')), Map)
     assert exportReport.images[0].detectionCount == 2
     assert exportReport.images[0].files.collect { Path.of(it).fileName.toString() }.toSet() ==
-            ['image.ome.tif','annotations.geojson','annotation-measurements.csv','detection-measurements.csv'].toSet()
+            ['image.ome.zarr','annotations','detections','annotations-label-index.csv','detections-label-index.csv',
+             'annotation-measurements.csv','detection-measurements.csv'].toSet()
+    def exportedDir = runPath.resolve('export').resolve(exportReport.images[0].files[0]).parent
+    def labelAttrs = json.fromJson(Files.readString(exportedDir.resolve('image.ome.zarr/labels/.zattrs')), Map)
+    assert labelAttrs.labels == ['annotations','detections']
+    def detAttrs = json.fromJson(Files.readString(exportedDir.resolve('image.ome.zarr/labels/detections/.zattrs')), Map)
+    assert detAttrs['image-label'].source.image == '../../'
+    assert Files.readAllLines(exportedDir.resolve('detections-label-index.csv')).size() == 3
     def detectionCsv = runPath.resolve('export').resolve(exportReport.images[0].files.find { it.endsWith('detection-measurements.csv') })
     assert Files.readString(detectionCsv).contains('Classifier signal')
     assert Files.readString(detectionCsv).contains('Test positive')
@@ -600,7 +607,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         inspectSettings('qupath.ext.ciworkflow.WorkflowImagePreparation','Image Preparation',exampleTwo,extraGraph.steps[2].settings,'projection')
         inspectSettings('qupath.ext.ciobjects.WorkflowObjects','CI Object Classifier · Workflow settings',exampleTwo,extraGraph.steps[3].settings,'classifier')
         inspectSettings('qupath.ext.cianalysis.ProjectExport','CI Analysis · Export',exampleTwo,exporter,'annotations')
-        inspectSettings('qupath.ext.cianalysis.SaveResults','Save Results',exampleTwo,[pdf:true],'pdf')
+        inspectSettings('qupath.ext.cianalysis.SaveResults','Save Results',exampleTwo,[pdf:true,pdfTables:true,pdfPlots:false],'pdf')
     } finally {
         exampleOne.server.close()
         exampleTwo.server.close()
@@ -637,6 +644,27 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert analysis.status == 'finished' : analysis
     assert tool('get_results',[request_id:working.request_id]).text.contains('SHARED_MCP_ANALYSIS_OK')
     println 'WORKFLOW_SHARED_MCP_OK'
+    onFx { window.scene.lookup('#workflow-name').text = 'Save before closing' }
+    Platform.runLater {
+        javafx.event.Event.fireEvent(window, new javafx.stage.WindowEvent(window, javafx.stage.WindowEvent.WINDOW_CLOSE_REQUEST))
+    }
+    def unsaved = nativeWindow('Unsaved workflow')
+    onFx {
+        def box = unsaved.scene.root
+        assert box.buttonTypes*.text.toSet() == ['Save','Discard','Cancel'].toSet()
+        box.lookupButton(box.buttonTypes.find { it.text == 'Save' }).fire()
+    }
+    waitFor('saved when closing') {
+        Files.isRegularFile(projectFolder.resolve('ci-workflows/Save before closing.json')) && onFx { !window.showing }
+    }
+    onFx { gui.getMenu('Extensions>CI Workflow', false).items.first().fire() }
+    onFx {
+        def recent = window.scene.lookup('#workflow-recent')
+        recent.show()
+        assert recent.items.first().text == 'Save before closing.json'
+        recent.hide()
+    }
+    println 'WORKFLOW_RECENT_AND_CLOSE_SAVE_OK'
 } finally {
     if (client != null) client.destroy()
     try { onFx { Window.windows.toList().reverseEach { it.hide() } } }

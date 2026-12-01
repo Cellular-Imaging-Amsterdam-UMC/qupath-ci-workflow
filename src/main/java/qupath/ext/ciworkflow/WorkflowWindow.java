@@ -34,6 +34,7 @@ public final class WorkflowWindow {
     private final Button run = CiUi.button("Run workflow");
     private final Button stop = CiUi.button("Stop");
     private final Button results = CiUi.button("Open results");
+    private final MenuButton recent = new MenuButton("Recent");
     private Workflow workflow = Workflow.example();
     private WorkflowRun active;
     private GraphEndpoint endpoint;
@@ -52,6 +53,9 @@ public final class WorkflowWindow {
         name.setAccessibleText("Workflow name");
         name.setPrefColumnCount(15);
         name.setId("workflow-name");
+        name.textProperty().addListener((obs, previous, current) -> dirty = true);
+        recent.setId("workflow-recent");
+        recent.setOnShowing(event -> guard(this::refreshRecent));
         var newButton = button("New", () -> { if (!isRunning() && discard()) resetEditor(Workflow.example(), "Workflow"); });
         var load = button("Open…", this::chooseFile);
         var save = button("Save", this::save);
@@ -76,7 +80,7 @@ public final class WorkflowWindow {
         HBox.setHgrow(spacer, Priority.ALWAYS);
         var identity = new HBox(9, WorkflowIcon.view(28), heading, spacer, help, mcp);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        var controls = new HBox(8, name, newButton, load, save);
+        var controls = new HBox(8, name, newButton, load, recent, save);
         var header = new VBox(9, identity, controls);
         header.getStyleClass().add("workflow-header");
         var actions = new HBox(8, results, stop, run);
@@ -225,7 +229,9 @@ public final class WorkflowWindow {
         if (isRunning()) throw new IllegalStateException("Finish or stop the run before saving the editor.");
         workflow.save(project().getPath(), name.getText().strip());
         dirty = false;
-        status.setText("Saved " + Workflow.file(project().getPath(), name.getText().strip()).getFileName());
+        var file = Workflow.file(project().getPath(), name.getText().strip()).getFileName().toString();
+        WorkflowRecent.remember(project().getPath(), file);
+        status.setText("Saved " + file);
     }
 
     private List<String> saved() throws IOException {
@@ -242,14 +248,44 @@ public final class WorkflowWindow {
         var dialog = new ChoiceDialog<>(files.getFirst(), files);
         dialog.initOwner(stage);
         dialog.setTitle("Open workflow");
-        dialog.showAndWait().ifPresent(file -> guard(() -> resetEditor(Workflow.read(project().getPath(), file), file)));
+        dialog.showAndWait().ifPresent(file -> guard(() -> open(file)));
+    }
+
+    private void refreshRecent() throws IOException {
+        recent.getItems().clear();
+        var current = gui.getProject();
+        if (current != null) {
+            var files = new HashSet<>(saved());
+            for (var file : WorkflowRecent.read(current.getPath())) {
+                if (!files.contains(file)) continue;
+                var item = CiUi.item(file);
+                item.setOnAction(event -> guard(() -> { if (!isRunning() && discard()) open(file); }));
+                recent.getItems().add(item);
+            }
+        }
+        if (recent.getItems().isEmpty()) {
+            var empty = new MenuItem("No recent workflows");
+            empty.setDisable(true);
+            recent.getItems().add(empty);
+        }
+    }
+
+    private void open(String file) throws IOException {
+        resetEditor(Workflow.read(project().getPath(), file), file);
+        WorkflowRecent.remember(project().getPath(), file);
     }
 
     private boolean discard() {
         if (!dirty) return true;
-        var dialog = new Alert(Alert.AlertType.CONFIRMATION, "Discard the changes to this workflow?", ButtonType.OK, ButtonType.CANCEL);
+        var save = new ButtonType("Save", ButtonBar.ButtonData.YES);
+        var discard = new ButtonType("Discard", ButtonBar.ButtonData.NO);
+        var dialog = new Alert(Alert.AlertType.CONFIRMATION, "Save changes to the current workflow?", save, discard, ButtonType.CANCEL);
         dialog.initOwner(stage);
-        return dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK;
+        dialog.setTitle("Unsaved workflow");
+        CiUi.decorate(dialog.getDialogPane());
+        var chosen = dialog.showAndWait().orElse(ButtonType.CANCEL);
+        if (chosen == save) guard(this::save);
+        return chosen == discard || chosen == save && !dirty;
     }
 
     private Project<BufferedImage> project() {
@@ -457,6 +493,7 @@ public final class WorkflowWindow {
                 if (dirty) throw new IllegalStateException("Save the workflow editor before running an MCP workflow.");
                 start(next, args.get("name").getAsString(), entries);
                 replace(next, args.get("name").getAsString());
+                WorkflowRecent.remember(project.getPath(), Workflow.file(project.getPath(), args.get("name").getAsString()).getFileName().toString());
                 yield active.snapshot();
             }
             case "workflow_status" -> active == null ? Workflow.JSON.toJsonTree(Map.of("state", "Idle")) : active.snapshot();

@@ -1,4 +1,5 @@
 import { NodeEditor, ClassicPreset } from 'rete';
+import stepIcons from './step-icons.json';
 
 const board = document.querySelector('#board');
 const viewport = document.querySelector('#viewport');
@@ -42,6 +43,14 @@ function element(tag, cls, text) {
 }
 
 function pictogram(kind, size=18) {
+  if (Object.hasOwn(stepIcons, kind)) {
+    const icon=element('img','pictogram');
+    icon.src='data:image/svg+xml,'+encodeURIComponent(stepIcons[kind]);
+    icon.width=size; icon.height=size;
+    icon.alt='';
+    icon.setAttribute('aria-hidden','true');
+    return icon;
+  }
   const art=element('canvas','pictogram');
   const dpr=Math.min(window.devicePixelRatio||1,2);
   art.width=size*dpr; art.height=size*dpr;
@@ -59,18 +68,10 @@ function pictogram(kind, size=18) {
     case 'unlink': line(7,8,5,10,5,14,8,17);line(17,7,19,9,19,13,16,16);line(9,10,15,14);line(15,10,9,14);break;
     case 'bypass': line(5,17,8,17,15,8,19,8);circle(5,17,1.7,true);circle(19,8,1.7,true);line(6,8,9,8);line(15,17,18,17);break;
     case 'settings': line(5,7,19,7);line(5,12,19,12);line(5,17,19,17);circle(9,7,2,true);circle(15,12,2,true);circle(11,17,2,true);break;
-    case 'ruler': g.strokeRect(5,8,14,8);[8,11,14,17].forEach((x,i)=>line(x,8,x,10+i%2*2));break;
-    case 'waves': line(4,9,8,6,12,10,16,8,20,9);line(4,15,8,12,12,16,16,14,20,15);break;
-    case 'lens': circle(12,12,6.5);circle(12,12,3);line(4,12,6,12);line(18,12,20,12);break;
-    case 'channels': circle(9,10,4.5);circle(15,10,4.5);circle(12,15,4.5);break;
-    case 'cells': circle(8,8,3);circle(16,14,4.5);circle(16,14,1.4,true);circle(7,17,2);break;
-    case 'pixels': [6,11,16].forEach(x=>[6,11,16].forEach(y=>g.fillRect(x,y,2.5,2.5)));break;
     case 'check': g.strokeRect(5,5,14,14);line(8,12,11,15,16,9);break;
     case 'crop': line(4,8,16,8,16,20);line(8,4,8,16,20,16);break;
-    case 'objects': circle(8,8,3);g.strokeRect(13,5,6,6);line(6,18,9,13,12,18,6,18);circle(16.5,16.5,2.5,true);break;
     case 'export': g.strokeRect(5,12,14,7);line(12,4,12,14);line(9,8,12,5,15,8);break;
     case 'report': line(6,5,15,5,19,9,19,19,6,19,6,5);line(15,5,15,9,19,9);line(9,12,15,12);line(9,15,15,15);break;
-    case 'analysis': line(5,5,5,19,19,19);g.fillRect(8,12,2.5,5);g.fillRect(12,8,2.5,9);g.fillRect(16,6,2.5,11);break;
     default: g.strokeRect(5,6,14,12);circle(15.4,9.3,1.3,true);line(6,16,10,12,15,17);break;
   }
   return art;

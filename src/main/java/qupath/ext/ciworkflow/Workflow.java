@@ -211,8 +211,11 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
     }
 
     static Workflow read(Path project, String name) throws java.io.IOException {
-        var path = file(project, name);
-        if (Files.size(path) > 1024 * 1024) throw new java.io.IOException("Workflow JSON is too large.");
+        return read(file(project, name));
+    }
+
+    static Workflow read(Path path) throws java.io.IOException {
+        if (!Files.isRegularFile(path) || Files.size(path) > 1024 * 1024) throw new java.io.IOException("Workflow JSON is too large.");
         return Objects.requireNonNull(JSON.fromJson(Files.readString(path), Workflow.class), "Empty workflow JSON.");
     }
 

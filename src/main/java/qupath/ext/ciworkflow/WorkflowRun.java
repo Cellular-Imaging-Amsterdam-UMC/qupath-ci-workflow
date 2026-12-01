@@ -219,14 +219,24 @@ final class WorkflowRun {
         long now = System.nanoTime();
         if (!status.equals("Running") || now - lastUpdate >= 80_000_000L) {
             lastUpdate = now;
-            Platform.runLater(changed);
+            notifyChanged();
         }
     }
 
     private synchronized void finish(String next, String detail) {
         message = detail;
         state = next;
-        Platform.runLater(changed);
+        notifyChanged();
+    }
+
+    private void notifyChanged() {
+        if (gui == null) changed.run(); else Platform.runLater(changed);
+    }
+
+    JsonObject executeHeadless() {
+        if (gui != null) throw new IllegalStateException("Use the desktop runner for an interactive workflow.");
+        execute();
+        return snapshot();
     }
 
     private void registerResults(String step, Path archive) throws ReflectiveOperationException {
