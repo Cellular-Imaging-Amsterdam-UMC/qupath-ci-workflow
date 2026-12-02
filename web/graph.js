@@ -6,7 +6,7 @@ const viewport = document.querySelector('#viewport');
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
-  INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'],
+  INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'], HCS_PLATE_QUALITY: ['HCS Plate Quality', 'check'],
   CALIBRATION: ['Calibration', 'ruler'], IMAGE_CHECK: ['Image Quality Check', 'check'],
   IMAGE_PREPARATION: ['Image Preparation', 'crop'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
@@ -282,7 +282,7 @@ function labelStatus(node) {
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
-  if (current?.state === 'Done' && ['INPUT','HCS_PLATE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
+  if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') {
@@ -314,7 +314,9 @@ function update(card,node) {
   if (results) {
     const available = model.run?.results?.includes(node.id) === true;
     results.disabled = node.missing || !available;
-    results.title = available ? 'Open the script results' : 'Run the analysis step to see its script results';
+    const quality = node.kind === 'HCS_PLATE_QUALITY';
+    results.title = available ? (quality ? 'Open the plate quality report' : 'Open the script results')
+      : (quality ? 'Run the step to create a quality report' : 'Run the analysis step to see its script results');
   }
 }
 function updateStatus() {
@@ -422,9 +424,9 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'ANALYSIS') {
+    if (node.kind === 'ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY') {
       const actions = element('div','result-actions');
-      actions.append(settings, button('Results','Open script results · '+label,
+      actions.append(settings, button('Results','Open results · '+label,
               ()=>command('results',node.id),'settings results'));
       foot.classList.add('analysis-footer');
       foot.append(state, actions);

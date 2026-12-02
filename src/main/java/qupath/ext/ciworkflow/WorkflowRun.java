@@ -35,6 +35,7 @@ final class WorkflowRun {
     private final Map<String, Progress> states = new LinkedHashMap<>();
     private final List<Workflow.Step> order;
     private final Map<String, Path> analysisResults = new LinkedHashMap<>();
+    private final Map<String, Path> qualityResults = new LinkedHashMap<>();
     private Path output;
     private volatile String state = "Running";
     private String message = "";
@@ -53,7 +54,8 @@ final class WorkflowRun {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
                 adapter(step.kind());
-                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.adapterSettings().isEmpty())
+                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS
+                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.adapterSettings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
                 var problem = settingsProblem(step);
                 if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);
@@ -75,7 +77,9 @@ final class WorkflowRun {
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
         if (output != null) json.addProperty("output", output.toString());
         json.add("steps", Workflow.JSON.toJsonTree(states));
-        json.add("results", Workflow.JSON.toJsonTree(analysisResults.keySet()));
+        var results = new LinkedHashSet<>(analysisResults.keySet());
+        results.addAll(qualityResults.keySet());
+        json.add("results", Workflow.JSON.toJsonTree(results));
         if (outputCleanup != null) json.add("outputCleanup", Workflow.JSON.toJsonTree(outputCleanup));
         return json;
     }
@@ -142,11 +146,14 @@ final class WorkflowRun {
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+                var qualityObjects = new LinkedHashSet<String>();
                 for (var link : workflow.links()) {
                     if (!link.target().equals(current)) continue;
                     var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
                             ? hcsObjects.get(link.source()) : outputs.get(link.source());
                     routed.forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
+                    if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY && link.port() == Workflow.Port.OBJECTS)
+                        routed.forEach(entry -> qualityObjects.add(entry.getID()));
                 }
                 if (selected.isEmpty()) {
                     outputs.put(current, List.of());
@@ -166,7 +173,12 @@ final class WorkflowRun {
                 boolean temporary = step.kind().producesProjectImages() && !step.keepOutputInProject();
                 var earlierImageIds = temporary ? project.getImageList().stream().map(ProjectImageEntry::getID)
                         .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
-                var result = invoke(step, List.copyOf(selected.values()), folder, (fraction, detail) -> {
+                var settings = step.adapterSettings();
+                if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
+                    settings = settings.deepCopy();
+                    settings.add("objectInputIds", Workflow.JSON.toJsonTree(qualityObjects));
+                }
+                var result = invoke(step, List.copyOf(selected.values()), folder, settings, (fraction, detail) -> {
                     var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
                     var eta = selected.size() > 1 && fraction > 0 && fraction < 1
                             ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
@@ -179,8 +191,13 @@ final class WorkflowRun {
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
+                if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
+                    var path = folder.resolve("plate-quality.html");
+                    if (Files.isRegularFile(path)) synchronized (this) { qualityResults.put(id, path); }
+                }
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
+                    case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";
                     case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
@@ -340,6 +357,14 @@ final class WorkflowRun {
 
     synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
 
+    synchronized Path qualityReport(String step) { return qualityResults.get(step); }
+
+    static void showQualityResults(QuPathGUI gui, javafx.stage.Window owner, Path report) throws ReflectiveOperationException {
+        adapter(Workflow.Kind.HCS_PLATE_QUALITY)
+                .getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
+                .invoke(null, gui, owner, report);
+    }
+
     static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive) throws ReflectiveOperationException {
         adapter(Workflow.Kind.ANALYSIS).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
                 .invoke(null, gui, owner, archive);
@@ -420,11 +445,17 @@ final class WorkflowRun {
                         (BooleanSupplier) cancelled::get, report);
     }
 
-    @SuppressWarnings("unchecked")
     private List<ProjectImageEntry<BufferedImage>> invoke(Workflow.Step step,
             List<ProjectImageEntry<BufferedImage>> entries, Path folder, BiConsumer<Double, String> progress) throws Exception {
+        return invoke(step, entries, folder, step.adapterSettings(), progress);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<ProjectImageEntry<BufferedImage>> invoke(Workflow.Step step,
+            List<ProjectImageEntry<BufferedImage>> entries, Path folder, JsonObject settings,
+            BiConsumer<Double, String> progress) throws Exception {
         return List.copyOf((List<ProjectImageEntry<BufferedImage>>)adapter(step.kind()).getMethod("run", QuPathGUI.class,
                 Project.class, List.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
-                .invoke(null, gui, project, entries, step.adapterSettings(), folder, (BooleanSupplier)cancelled::get, progress));
+                .invoke(null, gui, project, entries, settings, folder, (BooleanSupplier)cancelled::get, progress));
     }
 }

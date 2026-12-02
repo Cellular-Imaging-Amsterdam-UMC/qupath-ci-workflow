@@ -14,6 +14,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
     enum Kind {
         INPUT("Project images", null),
         HCS_PLATE("HCS Plate", "qupath.ext.cihcs.WorkflowHcsPlate"),
+        HCS_PLATE_QUALITY("HCS Plate Quality", "qupath.ext.cihcs.WorkflowHcsPlateQuality"),
         IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
         IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
@@ -39,7 +40,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case SAVE_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS, EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
-                case IMAGE_PREPARATION -> List.of(Port.IMAGES, Port.OBJECTS);
+                case IMAGE_PREPARATION, HCS_PLATE_QUALITY -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
             };
         }
@@ -59,7 +60,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
         String extensionMenu() {
             return switch (this) {
-                case HCS_PLATE -> "CI HCS";
+                case HCS_PLATE, HCS_PLATE_QUALITY -> "CI HCS";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";

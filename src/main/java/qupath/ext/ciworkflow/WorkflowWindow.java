@@ -240,7 +240,7 @@ public final class WorkflowWindow {
         var project = project();
         qupath.lib.images.ImageData<BufferedImage> data = null;
         if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.GROOVY
-                && step.kind() != Workflow.Kind.HCS_PLATE) {
+                && step.kind() != Workflow.Kind.HCS_PLATE && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
             var hcs = upstreamHcs(step.id());
             if (hcs != null) data = WorkflowRun.hcsExample(hcs);
             else if (entry != null) data = entry.readImageData();
@@ -445,7 +445,7 @@ public final class WorkflowWindow {
             node.addProperty("missing", !available.contains(step.kind()));
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
-            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || !step.adapterSettings().isEmpty());
+            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY || !step.adapterSettings().isEmpty());
             if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()
@@ -546,7 +546,15 @@ public final class WorkflowWindow {
     }
 
     private void openResults(String id) throws ReflectiveOperationException {
-        if (workflow.step(id).kind() != Workflow.Kind.ANALYSIS || active == null) return;
+        if (active == null) return;
+        var kind = workflow.step(id).kind();
+        if (kind == Workflow.Kind.HCS_PLATE_QUALITY) {
+            var report = active.qualityReport(id);
+            if (report == null) throw new IllegalStateException("This step has no quality report.");
+            WorkflowRun.showQualityResults(gui, stage, report);
+            return;
+        }
+        if (kind != Workflow.Kind.ANALYSIS) return;
         var archive = active.resultsArchive(id);
         if (archive == null) throw new IllegalStateException("This step has no script results.");
         WorkflowRun.showResults(gui, stage, archive);

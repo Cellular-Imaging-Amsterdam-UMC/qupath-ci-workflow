@@ -157,6 +157,8 @@ this entry point.
 
 Install CI HCS OME-Zarr to use HCS Plate as a source. The step editor selects wells and their contents on a plate map or from a matrix or list CSV. Connect its Images output to processing steps. With CI HCS OME-Zarr 0.1.2 or newer, Import QuPath cells also adds an Objects output for the fields with saved cell objects. For a plate-only graph, remove the Project images source. Start the run in the QuPath dialog after checking the well selection. A local headless run can use the saved plate path with no image arguments when the graph uses HCS Plate alone.
 
+Use **HCS Plate Quality** to check focus, intensity and clipping before segmentation. Connect **Annotations & detections** for cell counts and morphology. **Results** opens the well heatmap, row and column plots and the text summary. The step forwards the incoming HCS fields and stores field, well and gradient CSV tables.
+
 ## Local MCP
 
 Install the separate [CI MCP Server](https://github.com/Cellular-Imaging-Amsterdam-UMC/qupath-ci-mcp-server)
