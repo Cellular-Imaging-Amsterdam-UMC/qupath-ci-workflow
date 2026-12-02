@@ -98,6 +98,7 @@ final class WorkflowRun {
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
             }
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
+            var hcsObjects = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             for (var step : order) {
                 check();
                 current = step.id();
@@ -120,11 +121,20 @@ final class WorkflowRun {
                     var id = current;
                     var folder = Files.createDirectory(output.resolve(id));
                     progress(id, "Running", 0, "Reading selected wells", -1);
-                    var fields = invoke(step, List.of(), folder,
-                            (fraction, detail) -> progress(id, "Running", fraction, detail, -1));
+                    BiConsumer<Double, String> notify = (fraction, detail) -> progress(id, "Running", fraction, detail, -1);
+                    List<ProjectImageEntry<BufferedImage>> fields;
+                    if (step.importsHcsCells()) {
+                        var source = invokeHcsSource(step, folder, notify);
+                        fields = source.get("IMAGES");
+                        hcsObjects.put(id, source.get("OBJECTS"));
+                    } else {
+                        fields = invoke(step, List.of(), folder, notify);
+                    }
                     outputs.put(id, fields);
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
-                    progress(id, "Done", 1, fields.size() + " fields selected", 0);
+                    var detail = fields.size() + " fields selected";
+                    if (step.importsHcsCells()) detail += " · " + hcsObjects.get(id).size() + " with cells";
+                    progress(id, "Done", 1, detail, 0);
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.SAVE_RESULTS) {
@@ -132,9 +142,12 @@ final class WorkflowRun {
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
-                for (var link : workflow.links())
-                    if (link.target().equals(current))
-                        outputs.get(link.source()).forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
+                for (var link : workflow.links()) {
+                    if (!link.target().equals(current)) continue;
+                    var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
+                            ? hcsObjects.get(link.source()) : outputs.get(link.source());
+                    routed.forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
+                }
                 if (selected.isEmpty()) {
                     outputs.put(current, List.of());
                     progress(current, "Skipped", 1, "No images reached this step.", 0);
@@ -361,7 +374,12 @@ final class WorkflowRun {
     static String settingsProblem(Workflow.Step step) {
         if (step.bypass() || step.kind().adapter == null) return null;
         try {
-            var check = adapter(step.kind()).getMethod("validateRunSettings", JsonObject.class);
+            var type = adapter(step.kind());
+            if (step.importsHcsCells()) {
+                try { hcsSourceMethod(type); }
+                catch (NoSuchMethodException error) { return "Install CI HCS OME-Zarr 0.1.2 or newer for cell import."; }
+            }
+            var check = type.getMethod("validateRunSettings", JsonObject.class);
             check.invoke(null, step.adapterSettings());
             return null;
         } catch (NoSuchMethodException ignored) {
@@ -386,6 +404,19 @@ final class WorkflowRun {
             settings.addProperty("scriptName", step.id() + ".groovy");
         return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, javafx.stage.Window.class, ImageData.class, JsonObject.class)
                 .invoke(null, gui, owner, data, settings);
+    }
+
+    private static java.lang.reflect.Method hcsSourceMethod(Class<?> type) throws NoSuchMethodException {
+        return type.getMethod("runSource", QuPathGUI.class, Project.class, JsonObject.class, Path.class,
+                String.class, BooleanSupplier.class, BiConsumer.class);
+    }
+
+    @SuppressWarnings("unchecked")
+    private Map<String, List<ProjectImageEntry<BufferedImage>>> invokeHcsSource(
+            Workflow.Step step, Path folder, BiConsumer<Double, String> report) throws Exception {
+        return (Map<String, List<ProjectImageEntry<BufferedImage>>>) hcsSourceMethod(adapter(step.kind()))
+                .invoke(null, gui, project, step.adapterSettings(), folder, step.id(),
+                        (BooleanSupplier) cancelled::get, report);
     }
 
     @SuppressWarnings("unchecked")

@@ -47,7 +47,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             return switch (this) {
                 case ANALYSIS -> List.of(Port.RESULTS);
                 case EXPORT, SAVE_RESULTS -> List.of();
-                case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
+                case PIXELS, HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
@@ -88,6 +88,15 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             var copy = settings.deepCopy();
             copy.remove(KEEP_OUTPUT);
             return copy;
+        }
+
+        boolean importsHcsCells() {
+            return kind == Kind.HCS_PLATE && settings.get("importCells") instanceof JsonPrimitive value
+                    && value.isBoolean() && value.getAsBoolean();
+        }
+
+        List<Port> outputs() {
+            return kind == Kind.HCS_PLATE && !importsHcsCells() ? List.of(Port.IMAGES) : kind.outputs();
         }
 
         boolean keepOutputInProject() {
@@ -179,12 +188,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             for (var link : input) {
                 var producer = step(link.source());
                 if (!step.kind().inputs().contains(link.port()) || !ports.get(link.source()).contains(link.port())) {
-                    var message = step.kind().inputs().contains(Port.MEASUREMENTS) && link.port() == Port.MEASUREMENTS
-                            && !producer.bypass() && producer.kind() == Kind.SEGMENTATION && !measurements(producer)
-                            ? "Enable shape and intensity measurements in segmentation to use its Measurements output."
-                            : producer.kind().label + " does not supply " + display(link.port())
-                                    + " to " + step.kind().label + ". Check the output and the connection.";
-                    nodeIssues.add(new Issue("error", message));
+                    nodeIssues.add(new Issue("error", connectionProblem(step, producer, link.port())));
                 }
                 if (segmented.contains(link.source())) segmented.add(id);
             }
@@ -193,7 +197,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     if (ports.get(link.source()).contains(link.port()) && step.kind().outputs().contains(link.port()))
                         output.add(link.port());
             } else {
-                output.addAll(step.kind().outputs());
+                output.addAll(step.outputs());
                 try {
                     switch (step.kind()) {
                         case GROOVY -> WorkflowGroovy.settings(step.settings());
@@ -209,7 +213,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     segmented.add(id);
                     if (!measurements(step)) output.remove(Port.MEASUREMENTS);
                 }
-                if (step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER
+                if (step.importsHcsCells() || step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.SPATIAL_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
                 if (step.kind().producesProjectImages() && segmented.contains(id)) {
@@ -220,6 +224,16 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             result.put(id, List.copyOf(new LinkedHashSet<>(nodeIssues)));
         }
         return result;
+    }
+
+    private static String connectionProblem(Step target, Step source, Port port) {
+        if (port == Port.MEASUREMENTS && target.kind().inputs().contains(port)
+                && !source.bypass() && source.kind() == Kind.SEGMENTATION && !measurements(source))
+            return "Enable shape and intensity measurements in segmentation to use its Measurements output.";
+        if (port == Port.OBJECTS && source.kind() == Kind.HCS_PLATE && !source.importsHcsCells())
+            return "Enable Import QuPath cells in HCS Plate settings to use its Objects output.";
+        return source.kind().label + " does not supply " + display(port)
+                + " to " + target.kind().label + ". Check the output and the connection.";
     }
 
     private static boolean measurements(Step step) {

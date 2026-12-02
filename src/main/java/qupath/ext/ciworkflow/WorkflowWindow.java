@@ -203,7 +203,7 @@ public final class WorkflowWindow {
     }
 
     private void connect(String from, String to, Workflow.Port port) {
-        if (!workflow.step(from).kind().outputs().contains(port) || !workflow.step(to).kind().inputs().contains(port))
+        if (!workflow.step(from).outputs().contains(port) || !workflow.step(to).kind().inputs().contains(port))
             throw new IllegalArgumentException("Connect ports with the same data type.");
         var list = new ArrayList<>(workflow.links());
         list.add(new Workflow.Link(from, to, port));
@@ -459,7 +459,7 @@ public final class WorkflowWindow {
                 node.add("deleteAnnotations", step.settings().get("deleteAnnotations"));
             }
             node.add("inputs", Workflow.JSON.toJsonTree(step.kind().inputs()));
-            node.add("outputs", Workflow.JSON.toJsonTree(step.kind().outputs()));
+            node.add("outputs", Workflow.JSON.toJsonTree(step.outputs()));
             node.add("issues", Workflow.JSON.toJsonTree(problems.getOrDefault(step.id(), List.of())));
             nodes.add(node);
         }
