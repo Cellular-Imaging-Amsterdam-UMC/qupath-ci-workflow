@@ -59,7 +59,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
         String extensionMenu() {
             return switch (this) {
-                case HCS_PLATE -> "CI HCS OME-Zarr";
+                case HCS_PLATE -> "CI HCS";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";

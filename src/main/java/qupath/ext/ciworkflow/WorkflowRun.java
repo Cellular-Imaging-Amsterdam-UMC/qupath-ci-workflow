@@ -356,7 +356,8 @@ final class WorkflowRun {
     static boolean available(Workflow.Kind kind, QuPathGUI gui) {
         if (kind.adapter == null) return true;
         var extension = kind.extensionMenu();
-        if (gui != null && extension != null && gui.getMenu("Extensions>" + extension, false) == null)
+        if (gui != null && extension != null && gui.getMenu("Extensions>" + extension, false) == null
+                && (kind != Workflow.Kind.HCS_PLATE || gui.getMenu("Extensions>CI HCS OME-Zarr", false) == null))
             return false;
         try {
             Class.forName(kind.adapter, false, WorkflowRun.class.getClassLoader());
@@ -377,7 +378,7 @@ final class WorkflowRun {
             var type = adapter(step.kind());
             if (step.importsHcsCells()) {
                 try { hcsSourceMethod(type); }
-                catch (NoSuchMethodException error) { return "Install CI HCS OME-Zarr 0.1.2 or newer for cell import."; }
+                catch (NoSuchMethodException error) { return "Install CI HCS 0.1.2 or newer for cell import."; }
             }
             var check = type.getMethod("validateRunSettings", JsonObject.class);
             check.invoke(null, step.adapterSettings());
