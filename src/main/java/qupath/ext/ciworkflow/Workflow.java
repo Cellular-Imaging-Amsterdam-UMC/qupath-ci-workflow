@@ -30,7 +30,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         GROOVY("QuPath Script", "qupath.ext.ciworkflow.WorkflowGroovy"),
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
         EXPORT("Export", "qupath.ext.cianalysis.ProjectExport"),
-        SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults");
+        SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults"),
+        OMERO_RESULTS("Send Results to OMERO", "qupath.ext.ciomero.WorkflowOmeroResults");
         final String label;
         final String adapter;
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
@@ -38,6 +39,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             return switch (this) {
                 case INPUT, HCS_PLATE -> List.of();
                 case SAVE_RESULTS -> List.of(Port.RESULTS);
+                case OMERO_RESULTS -> List.of(Port.RESULTS, Port.IMAGES, Port.OBJECTS);
                 case ANALYSIS, EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case IMAGE_PREPARATION, HCS_PLATE_QUALITY -> List.of(Port.IMAGES, Port.OBJECTS);
@@ -47,7 +49,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         List<Port> outputs() {
             return switch (this) {
                 case ANALYSIS -> List.of(Port.RESULTS);
-                case EXPORT, SAVE_RESULTS -> List.of();
+                case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case PIXELS, HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
@@ -57,13 +59,14 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         }
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
-        boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
+        boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
         String extensionMenu() {
             return switch (this) {
                 case HCS_PLATE, HCS_PLATE_QUALITY -> "CI HCS";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
+                case OMERO_RESULTS -> "CI OMERO";
                 case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER -> label;
                 default -> null;
             };

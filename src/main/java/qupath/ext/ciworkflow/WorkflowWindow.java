@@ -239,7 +239,7 @@ public final class WorkflowWindow {
         var entry = images.isEmpty() ? null : images.getFirst();
         var project = project();
         qupath.lib.images.ImageData<BufferedImage> data = null;
-        if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.GROOVY
+        if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS && step.kind() != Workflow.Kind.GROOVY
                 && step.kind() != Workflow.Kind.HCS_PLATE && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
             var hcs = upstreamHcs(step.id());
             if (hcs != null) data = WorkflowRun.hcsExample(hcs);

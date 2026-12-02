@@ -25,6 +25,7 @@ Use `INPUT` for existing project images or `HCS_PLATE` for a local HCS screen. B
 - ANALYSIS uses a descriptive Python filename in `settings.scriptName` (for example `channel-1-cell-counts.py`) alongside the Python source in `settings.script`. Read the installed CI Analysis skill for the script contract and plot formats.
 - EXPORT writes optional OME-Zarr images (images), annotation instance labels (annotations), detection instance labels (detectionLabels), annotation CSV (annotationMeasurements), and detection CSV (detectionMeasurements). Label indices link mask IDs to QuPath object IDs.
 - SAVE_RESULTS accepts one or more RESULTS links from ANALYSIS steps. Optional text, tables, plots and images flags select loose files, defaulting to all four. Tables are saved as CSV, including TSV input tables. Set pdf to true for a combined PDF and use pdfText, pdfTables, pdfPlots and pdfImages to control its sections independently. New runs use <project>/ci-workflows/<workflow name>/runs/<date-time>.
+- OMERO_RESULTS publishes analysis files or routed images and objects to OMERO. Read `qupath-ci-omero` for destinations, OME-Zarr registration and ROI identity before configuring it.
 
 Save with `workflow_save`. Check `selected_image_ids` in `workflow_context` before starting a run.
 Use `workflow_run` only for one intended project image. If multiple images are selected or requested,

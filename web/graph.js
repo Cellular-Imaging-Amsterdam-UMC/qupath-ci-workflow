@@ -14,7 +14,7 @@ const kinds = {
   MEASURE_OBJECTS: ['Measure Objects', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
   FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], SPATIAL_MEASUREMENTS: ['Spatial Measurements', 'spatial'],
   GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'],
-  EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report']
+  EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send Results to OMERO', 'export']
 };
 const ports = {
   IMAGES: ['Images', '#4ab99d'], OBJECTS: ['Annotations & detections', '#aa97e6'], MEASUREMENTS: ['Measurements', '#75b9f1'], RESULTS: ['Results', '#e3b76c']
@@ -282,7 +282,7 @@ function labelStatus(node) {
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
-  if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
+  if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS','OMERO_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') {

@@ -145,6 +145,10 @@ final class WorkflowRun {
                     saveResults(step, exportFolders);
                     continue;
                 }
+                if (step.kind() == Workflow.Kind.OMERO_RESULTS) {
+                    publishOmero(step, outputs, hcsObjects, exportFolders);
+                    continue;
+                }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
                 var qualityObjects = new LinkedHashSet<String>();
                 for (var link : workflow.links()) {
@@ -299,6 +303,33 @@ final class WorkflowRun {
                 : "Saved " + sources.size() + " analysis result sets", 0);
     }
 
+    private void publishOmero(Workflow.Step step, Map<String, List<ProjectImageEntry<BufferedImage>>> images,
+                              Map<String, List<ProjectImageEntry<BufferedImage>>> hcsObjects, List<Path> summaryFolders) throws Exception {
+        var archives = new LinkedHashMap<String, Path>();
+        var fields = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+        var id = step.id();
+        for (var link : workflow.links()) {
+            if (!link.target().equals(id)) continue;
+            if (link.port() == Workflow.Port.RESULTS) {
+                var archive = resultsArchive(link.source());
+                if (archive != null) archives.put(link.source(), archive);
+            } else {
+                var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
+                        ? hcsObjects.get(link.source()) : images.getOrDefault(link.source(), List.of());
+                routed.forEach(entry -> fields.putIfAbsent(entry.getID(), entry));
+            }
+        }
+        var folder = Files.createDirectory(output.resolve(id));
+        summaryFolders.add(folder);
+        progress(id, "Running", 0, "Preparing OMERO results", -1);
+        var message = (String) adapter(step.kind()).getMethod("publish", QuPathGUI.class, Project.class, List.class,
+                Map.class, JsonObject.class, Path.class, String.class, BooleanSupplier.class, BiConsumer.class)
+                .invoke(null, gui, project, List.copyOf(fields.values()), archives, step.adapterSettings(), folder, workflowName,
+                        (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
+                                progress(id, "Running", fraction, detail, -1));
+        progress(id, "Done", 1, message, 0);
+    }
+
     private static Throwable underlying(Throwable error) {
         while (error.getCause() != null && (error instanceof InvocationTargetException
                 || error instanceof java.util.concurrent.ExecutionException || error instanceof JsonParseException
@@ -385,9 +416,10 @@ final class WorkflowRun {
                 && (kind != Workflow.Kind.HCS_PLATE || gui.getMenu("Extensions>CI HCS OME-Zarr", false) == null))
             return false;
         try {
-            Class.forName(kind.adapter, false, WorkflowRun.class.getClassLoader());
+            var type = Class.forName(kind.adapter, false, WorkflowRun.class.getClassLoader());
+            if (kind == Workflow.Kind.OMERO_RESULTS) return Boolean.TRUE.equals(type.getMethod("available").invoke(null));
             return true;
-        } catch (ClassNotFoundException | LinkageError error) {
+        } catch (ReflectiveOperationException | LinkageError error) {
             return false;
         }
     }
