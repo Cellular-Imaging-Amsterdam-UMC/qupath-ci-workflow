@@ -1,7 +1,7 @@
 [
   {
     "name": "workflow_context",
-    "description": "List saved workflows and image IDs in the current QuPath project.",
+    "description": "List saved workflows, project and currently selected image IDs, workflow step kinds and ports.",
     "inputSchema": {
       "type": "object",
       "properties": {},
@@ -49,7 +49,7 @@
   },
   {
     "name": "workflow_run",
-    "description": "Run a saved workflow on project image IDs, one complete image set per step.",
+    "description": "Run a saved workflow on one project image. If several images are selected, tell the user to click Run workflow in QuPath. Input settings can delete objects and steps can save image changes.",
     "inputSchema": {
       "type": "object",
       "properties": {
@@ -61,7 +61,8 @@
           "items": {
             "type": "string"
           },
-          "minItems": 1
+          "minItems": 1,
+          "maxItems": 1
         }
       },
       "required": [
@@ -127,7 +128,7 @@
         "workflow"
       ]
     },
-    "description": "Validate and write a workflow JSON in the active project. Set replace to true to change an existing file.",
+    "description": "Write workflow JSON in the active project, including GROOVY steps with settings.scriptName and settings.script. Set replace to true to change an existing file.",
     "name": "workflow_save"
   },
   {
@@ -148,6 +149,6 @@
       "openWorldHint": false
     },
     "name": "workflow_validate",
-    "description": "Check all data connections and step ordering in a saved project workflow."
+    "description": "Check data connections, step ordering and QuPath Script fields in a saved project workflow."
   }
 ]

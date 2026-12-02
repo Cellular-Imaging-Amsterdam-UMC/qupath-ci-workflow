@@ -60,6 +60,7 @@ public final class WorkflowImageCheck {
         action.getSelectionModel().select(settings.onFailure().ordinal());
         var details = new Label("Saturation is estimated from raw pixel samples. Set the ceiling yourself for floating-point images or data stored at a higher bit depth.");
         details.setWrapText(true);
+        details.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         return WorkflowImageSettings.show(owner, "Image Quality Check", new VBox(9, calibration,
                 new Label("Required channels (one name per line)"), channels, saturation,
                 new Label("Maximum saturated pixels per checked channel (%)"), max,

@@ -3,13 +3,24 @@
 Open **Extensions → CI Workflow → Open Workflow…** with a local project.
 On the **Project images** block, choose one or more images in QuPath's
 two-list selector. Move the images to process to the right-hand list.
+Enable **Delete all detections**, **Delete all annotations**, or both to
+clear those objects at the beginning of each run. **Save step** updates the
+input step in the editor. **Save** stores the options with the workflow.
+They apply to the selected images whenever the workflow runs. Save any
+selected open images with pending edits before running it.
 
-**Recent** lists workflows opened, saved or run in the current project. Its history
+Local MCP can start a workflow on one project image. Use **Run workflow**
+in QuPath for a selection of multiple images.
+
+New workflows are **Untitled** until the first **Save** asks for a filename.
+Use **Save As…** to save under another name. **Recent** lists workflows opened,
+saved or run in the current project. Its history
 is stored per QuPath user profile. Closing a workflow with edits offers Save,
 Discard and Cancel.
 
 Drag a step from the right-hand palette onto the canvas, or click a palette
-item to add it. Drag a step by its header. Connect matching sockets by dragging
+item to add it. Drag a step by its header, or click **Auto Arrange** to place
+steps in dependency order across the available canvas width. Connect matching sockets by dragging
 or by selecting an output and then an input. The sockets distinguish images,
 annotations and detections, measurements, and script results. Use **Settings** on the block
 to open the full window of that extension in workflow mode. Its primary action
@@ -44,9 +55,20 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | CI DL Segmentation | Image set | Objects and measurements associated with the project entries |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same entries with saved classified objects |
 | CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
+| Measure Objects | Images, objects, or measurements | Native shape and channel intensity measurements on existing objects |
+| Spatial Measurements | Images, objects, or measurements | 2D distances to annotation boundaries or to other detections |
+| Filter and Label Objects | Images, objects, or measurements | Existing objects labelled or removed using class, value and location rules |
+| QuPath Script | Images, objects, or measurements | The same project entries after native Groovy updates |
 | CI Analysis | Image set with measurements | Script results and a CI Analysis run archive |
 | Save Results | Results from one or more CI Analysis steps | Text, tables, plots and images, plus an optional single PDF report |
 | Export | Image set or objects/measurements | OME-Zarr images and instance-label masks, CSV tables and run summaries |
+
+Use **QuPath Script** to edit the routed images' objects and measurements.
+Paste a script into **Settings** or import a `.groovy` file. The workflow
+runs it once per image with QuPath's native scripting context and saves the
+image data after success. The step's run folder includes the source and
+`script.log`. The Local MCP tools expose the step as `GROOVY` and provide
+its contract through `ci_read_skill` with `qupath-ci-groovy`.
 
 **Image Quality Check** can require finite positive X/Y calibration in µm and
 exact channel names. Optional saturation checking estimates the fraction of
@@ -88,8 +110,8 @@ The normal window size is saved in the active QuPath preferences profile.
 
 Connect **CI Analysis → Results** to **Save Results** to create shareable files.
 One Save Results step can collect several Analysis steps. Each source gets its
-own subfolder containing its complete console text and the original tables,
-plots, SVGs, and images, grouped by type. Select which loose files to keep and,
+own subfolder containing its complete console text, CSV tables, plots, SVGs,
+and images, grouped by type. Select which loose files to keep and,
 separately, which sections to include in a combined PDF in the node settings.
 For wide tables, the PDF repeats the row number in each column group. The PDF
 option uses ReportLab in the Python environment selected in CI Analysis. The
@@ -97,7 +119,13 @@ loose files are written first and remain available if PDF rendering fails.
 
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
-New runs are stored under `<project>/<workflow name>/runs/<date-time>/`.
+New runs are stored under `<project>/ci-workflows/<workflow name>/runs/<date-time>/`.
+**Keep images in project** is enabled by default on Image Preparation, CI
+Denoise, CI Deconvolve, and CI Spectral Unmixing. Clear the checkbox to
+remove that step's new project entries after a successful run. Downstream
+steps can use those entries during the run, and the image files stay in
+the run folder. Failed or stopped runs retain their entries. An open
+temporary image with unsaved edits is retained and reported.
 The Save Results node writes into its step folder under `results/`.
 Stopping a run preserves
 the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.

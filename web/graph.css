@@ -1,23 +1,24 @@
 :root{color-scheme:dark;--page:#161e1e;--panel:#202b2a;--card:#263432;--line:#405753;--text:#ecf6f2;--muted:#b3ccc3;--dot:#3c504c;--green:#176d64;--err:#ff9e98;--warn:#ffc77e;font:13px system-ui,sans-serif}
 :root.light{color-scheme:light;--page:#edf4f1;--panel:#f7faf8;--card:#fff;--line:#a2bcb3;--text:#17392f;--muted:#49685f;--dot:#b9cfc7;--err:#af302a;--warn:#865000}
 *{box-sizing:border-box}
-body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) 216px;color:var(--text);background:var(--page)}
+body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,27vw,350px);color:var(--text);background:var(--page)}
 #canvas{display:grid;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0}
 .graph-header,.legend{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
 #check{white-space:nowrap;font-weight:700;color:var(--muted)}#check[data-quality=error]{color:var(--err)}#check[data-quality=warning]{color:var(--warn)}
-.legend{justify-content:flex-start;border-top:1px solid var(--line);border-bottom:0}
+.legend{justify-content:flex-start;flex-wrap:wrap;row-gap:5px;border-top:1px solid var(--line);border-bottom:0}
 .legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--socket);margin-right:6px}
 #viewport{overflow:auto;position:relative}
 #board{position:relative;min-width:100%;min-height:100%;background:radial-gradient(var(--dot) 1px,transparent 1px) 0 0/20px 20px,var(--page)}
 canvas.wires{position:absolute;left:0;top:0;z-index:0;pointer-events:none}
-aside{overflow:auto;background:var(--panel);border-left:1px solid var(--line);padding:14px 12px}
+aside{min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--panel);border-left:1px solid var(--line);padding:12px}
 aside h2{font-size:15px;margin:0 0 5px}
-aside p{margin:0 0 14px;color:var(--muted);font-size:12px;line-height:1.4}
-#palette{display:grid;gap:8px}
+aside p{margin:0 0 10px;color:var(--muted);font-size:12px;line-height:1.4}
+#palette{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
 button{font:inherit;color:var(--text);border:1px solid var(--line);background:var(--card);border-radius:6px;cursor:pointer}
 button:focus-visible{outline:2px solid #49aa91;outline-offset:2px}
 button:disabled{opacity:.55;cursor:default}
-.palette-card{display:flex;align-items:center;gap:8px;padding:7px;width:100%;text-align:left;cursor:grab}
+.palette-card{display:flex;align-items:center;gap:6px;min-height:40px;padding:5px 6px;width:100%;min-width:0;text-align:left;font-size:12px;line-height:1.2;cursor:grab}
+.palette-card span{min-width:0;overflow-wrap:break-word}
 .palette-card .grip{margin-left:auto;color:var(--muted)}
 .icon{background:var(--green);border-radius:6px;color:#fff;display:inline-grid;width:25px;height:25px;flex:0 0 25px;place-items:center;font-size:17px}
 .node{position:absolute;left:0;top:0;width:219px;background:var(--card);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 18px #10282039}
@@ -32,16 +33,19 @@ button:disabled{opacity:.55;cursor:default}
 .remove:hover,.unlink:hover{color:var(--err)}
 .port{position:absolute;display:flex;align-items:center;gap:4px;font-size:10px;color:var(--muted);z-index:2}
 .port.input{left:-9px}.port.output{right:-9px}
-[data-type=IMAGES]{--socket:#4ab99d}[data-type=OBJECTS]{--socket:#aa97e6}[data-type=MEASUREMENTS]{--socket:#75b9f1}
+[data-type=IMAGES]{--socket:#4ab99d}[data-type=OBJECTS]{--socket:#aa97e6}[data-type=MEASUREMENTS]{--socket:#75b9f1}[data-type=RESULTS]{--socket:#e3b76c}
 .socket{display:grid;place-items:center;border-radius:100%;width:17px;height:17px;padding:0;color:var(--socket);background:var(--panel);border-color:var(--socket);line-height:1;font-size:9px;touch-action:none}
 #board[data-wiring=IMAGES] .input[data-type=IMAGES] .socket,
 #board[data-wiring=OBJECTS] .input[data-type=OBJECTS] .socket,
-#board[data-wiring=MEASUREMENTS] .input[data-type=MEASUREMENTS] .socket{box-shadow:0 0 0 3px var(--socket)}
+#board[data-wiring=MEASUREMENTS] .input[data-type=MEASUREMENTS] .socket,
+#board[data-wiring=RESULTS] .input[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 .node-footer{display:flex;align-items:center;gap:5px;justify-content:space-between;padding:4px 8px 8px;font-size:11px}
-.state{color:var(--muted);min-width:0}.settings{font-size:11px;padding:3px 6px;white-space:nowrap}
+.output-retention{display:flex;align-items:center;gap:5px;margin:0 8px 7px;font-size:11px;color:var(--muted)}
+.output-retention input{margin:0;accent-color:#47ae94}
+.state{color:var(--muted);min-width:0;overflow-wrap:anywhere}.settings{font-size:11px;padding:3px 6px;white-space:nowrap}
 progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accent-color:#47ae94;border:0}
 .unlink{position:absolute;transform:translate(-50%,-50%);width:17px;height:17px;background:var(--panel);border:1px solid var(--line);border-radius:100%;font-size:12px}
-@media(max-width:800px){body{grid-template-columns:minmax(0,1fr) 164px}.legend{gap:8px}.palette-card{gap:4px}.palette-card .grip{display:none}}
+@media(max-width:800px){.legend{gap:8px}aside{padding-inline:10px}}
 
 #viewport,#board,#palette { user-select:none; -webkit-user-select:none; }
 .node {z-index:2}
@@ -50,7 +54,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .pictogram {display:inline-block;flex:none;vertical-align:middle;pointer-events:none}
 .settings {display:inline-flex;align-items:center;gap:5px;min-height:27px}
 .socket::after {content:"";display:block;width:6px;height:6px;background:var(--socket);border-radius:50%}
-.node[data-quality=error] .state {color:var(--err);display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden}
+.node[data-quality=error] .state {color:var(--err)}
 .analysis-footer {flex-direction:column;align-items:stretch;gap:6px}
 .result-actions {display:flex;gap:6px;justify-content:flex-end}
 .settings.results:not(:disabled) {border-color:#53a68e}

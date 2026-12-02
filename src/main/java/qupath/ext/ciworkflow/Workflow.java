@@ -6,6 +6,7 @@ import java.util.*;
 
 record Workflow(int version, List<Step> steps, List<Link> links) {
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
+    static final String KEEP_OUTPUT = "keepOutputInProject";
 
     enum Port { IMAGES, OBJECTS, MEASUREMENTS, RESULTS }
     record Issue(String level, String message) {}
@@ -21,6 +22,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
+        MEASURE_OBJECTS("Measure Objects", "qupath.ext.ciworkflow.WorkflowMeasureObjects"),
+        SPATIAL_MEASUREMENTS("Spatial Measurements", "qupath.ext.ciworkflow.WorkflowSpatialMeasurements"),
+        FILTER_OBJECTS("Filter and Label Objects", "qupath.ext.ciworkflow.WorkflowFilterObjects"),
+        GROOVY("QuPath Script", "qupath.ext.ciworkflow.WorkflowGroovy"),
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
         EXPORT("Export", "qupath.ext.cianalysis.ProjectExport"),
         SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults");
@@ -31,7 +36,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             return switch (this) {
                 case INPUT -> List.of();
                 case SAVE_RESULTS -> List.of(Port.RESULTS);
-                case ANALYSIS, EXPORT, OBJECT_CLASSIFIER -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
+                case ANALYSIS, EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
+                        List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case IMAGE_PREPARATION -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
             };
@@ -41,12 +47,23 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case ANALYSIS -> List.of(Port.RESULTS);
                 case EXPORT, SAVE_RESULTS -> List.of();
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS);
-                case SEGMENTATION, OBJECT_CLASSIFIER -> List.of(Port.OBJECTS, Port.MEASUREMENTS);
+                case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
+                        List.of(Port.OBJECTS, Port.MEASUREMENTS);
+                case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
             };
         }
-        boolean preprocessing() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
+        boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean canBypass() { return this != INPUT && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
+        String extensionMenu() {
+            return switch (this) {
+                case CALIBRATION -> "CI Tools";
+                case SEGMENTATION -> "CI Deep Learning Segmentation";
+                case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
+                case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER -> label;
+                default -> null;
+            };
+        }
         @Override public String toString() { return label; }
     }
 
@@ -61,6 +78,18 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             if (bypass && !kind.canBypass())
                 throw new IllegalArgumentException("Only image processing steps can be bypassed.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
+        }
+
+        JsonObject adapterSettings() {
+            if (!settings.has(KEEP_OUTPUT)) return settings;
+            var copy = settings.deepCopy();
+            copy.remove(KEEP_OUTPUT);
+            return copy;
+        }
+
+        boolean keepOutputInProject() {
+            var value = settings.get(KEEP_OUTPUT);
+            return value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean() || value.getAsBoolean();
         }
     }
 
@@ -97,7 +126,19 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         return sort(steps, links);
     }
 
+    List<String> layoutOrder() {
+        var input = steps.stream().filter(step -> step.kind() == Kind.INPUT).findFirst().orElseThrow();
+        var ordered = new ArrayList<Step>();
+        ordered.add(input);
+        steps.stream().filter(step -> step != input).forEach(ordered::add);
+        return sort(ordered, links).stream().map(Step::id).toList();
+    }
+
     Map<String, List<Issue>> issues() {
+        return issues(kind -> true);
+    }
+
+    Map<String, List<Issue>> issues(java.util.function.Predicate<Kind> available) {
         var result = new LinkedHashMap<String, List<Issue>>();
         var segmented = new HashSet<String>();
         var ports = new HashMap<String, EnumSet<Port>>();
@@ -106,21 +147,39 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             var input = links.stream().filter(link -> link.target().equals(id)).toList();
             var output = EnumSet.noneOf(Port.class);
             var nodeIssues = new ArrayList<Issue>();
+            if (!available.test(step.kind())) {
+                nodeIssues.add(new Issue(step.bypass() ? "warning" : "error",
+                        WorkflowRun.missingExtension(step.kind())));
+            }
             if (step.kind() != Kind.INPUT && input.isEmpty()) {
                 nodeIssues.add(new Issue("error", "Connect an input for " + step.kind().label + "."));
             }
             if (step.kind() == Kind.INPUT && links.stream().noneMatch(link -> link.source().equals(id))) {
                 nodeIssues.add(new Issue("error", "Connect the project images to a processing step."));
             }
-            for (var link : input) {
-                if (!step.kind().inputs().contains(link.port()) || !ports.get(link.source()).contains(link.port())) {
-                    nodeIssues.add(new Issue("error", "The preceding step does not supply " + display(link.port())
-                            + ". Enable that output or change the connection."));
+            if (step.kind() == Kind.INPUT) {
+                try {
+                    WorkflowImageObjects.Options.read(step.settings());
+                } catch (IllegalArgumentException error) {
+                    nodeIssues.add(new Issue("error", error.getMessage()));
                 }
+            }
+            if (step.settings().has(KEEP_OUTPUT)) {
+                var retention = step.settings().get(KEEP_OUTPUT);
+                if (!step.kind().producesProjectImages())
+                    nodeIssues.add(new Issue("error", "Only steps that create project images can set " + KEEP_OUTPUT + "."));
+                else if (!retention.isJsonPrimitive() || !retention.getAsJsonPrimitive().isBoolean())
+                    nodeIssues.add(new Issue("error", KEEP_OUTPUT + " must be true or false."));
+            }
+            for (var link : input) {
                 var producer = step(link.source());
-                if (step.kind() == Kind.ANALYSIS && !producer.bypass() && producer.kind() == Kind.SEGMENTATION
-                        && !measurements(producer) && link.port() != Port.MEASUREMENTS) {
-                    nodeIssues.add(new Issue("error", "Enable shape and intensity measurements in segmentation before analysis."));
+                if (!step.kind().inputs().contains(link.port()) || !ports.get(link.source()).contains(link.port())) {
+                    var message = step.kind().inputs().contains(Port.MEASUREMENTS) && link.port() == Port.MEASUREMENTS
+                            && !producer.bypass() && producer.kind() == Kind.SEGMENTATION && !measurements(producer)
+                            ? "Enable shape and intensity measurements in segmentation to use its Measurements output."
+                            : producer.kind().label + " does not supply " + display(link.port())
+                                    + " to " + step.kind().label + ". Check the output and the connection.";
+                    nodeIssues.add(new Issue("error", message));
                 }
                 if (segmented.contains(link.source())) segmented.add(id);
             }
@@ -130,12 +189,25 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                         output.add(link.port());
             } else {
                 output.addAll(step.kind().outputs());
+                try {
+                    switch (step.kind()) {
+                        case GROOVY -> WorkflowGroovy.settings(step.settings());
+                        case MEASURE_OBJECTS -> WorkflowMeasureObjects.settings(step.settings());
+                        case SPATIAL_MEASUREMENTS -> WorkflowSpatialMeasurements.settings(step.settings());
+                        case FILTER_OBJECTS -> WorkflowFilterObjects.validate(step.settings());
+                        default -> {}
+                    }
+                } catch (IllegalArgumentException error) {
+                    nodeIssues.add(new Issue("error", error.getMessage()));
+                }
                 if (step.kind() == Kind.SEGMENTATION) {
                     segmented.add(id);
                     if (!measurements(step)) output.remove(Port.MEASUREMENTS);
                 }
-                if (step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER) segmented.add(id);
-                if (step.kind().preprocessing() && segmented.contains(id)) {
+                if (step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER
+                        || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.SPATIAL_MEASUREMENTS
+                        || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
+                if (step.kind().producesProjectImages() && segmented.contains(id)) {
                     nodeIssues.add(new Issue("warning", "This step creates a new image after objects were generated. Run it earlier if you need those objects downstream."));
                 }
             }

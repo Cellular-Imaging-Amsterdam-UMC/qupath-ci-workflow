@@ -18,6 +18,13 @@ import java.util.function.*;
 
 final class WorkflowRun {
     record Progress(String state, double fraction, String message, long etaSeconds) {}
+    private record OutputCleanup(int removed, int retainedWithEdits) {
+        String summary() {
+            var detail = removed == 1 ? "Removed 1 temporary project image." : "Removed " + removed + " temporary project images.";
+            if (retainedWithEdits > 0) detail += " Kept " + retainedWithEdits + " open with unsaved edits.";
+            return detail;
+        }
+    }
     private final QuPathGUI gui;
     private final Project<BufferedImage> project;
     private final Workflow workflow;
@@ -32,6 +39,7 @@ final class WorkflowRun {
     private volatile String state = "Running";
     private String message = "";
     private String stoppedAt;
+    private OutputCleanup outputCleanup;
     private long lastUpdate;
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
@@ -43,9 +51,12 @@ final class WorkflowRun {
         if (input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
         for (var step : order) {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
+                if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
                 adapter(step.kind());
-                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.settings().isEmpty())
+                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.adapterSettings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
+                var problem = settingsProblem(step);
+                if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);
             }
             states.put(step.id(), new Progress("Waiting", 0, "", -1));
         }
@@ -65,6 +76,7 @@ final class WorkflowRun {
         if (output != null) json.addProperty("output", output.toString());
         json.add("steps", Workflow.JSON.toJsonTree(states));
         json.add("results", Workflow.JSON.toJsonTree(analysisResults.keySet()));
+        if (outputCleanup != null) json.add("outputCleanup", Workflow.JSON.toJsonTree(outputCleanup));
         return json;
     }
 
@@ -75,6 +87,7 @@ final class WorkflowRun {
     private void execute() {
         String current = null;
         var exportFolders = new ArrayList<Path>();
+        var temporaryOutputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
         var started = java.time.Instant.now();
         String outcome = "Finished";
         String summary = "Workflow completed.";
@@ -88,8 +101,17 @@ final class WorkflowRun {
                 check();
                 current = step.id();
                 if (step.kind() == Workflow.Kind.INPUT) {
+                    var cleanup = WorkflowImageObjects.Options.read(step.settings());
+                    var detail = input.size() + (input.size() == 1 ? " image" : " images");
+                    if (cleanup.enabled()) {
+                        var id = current;
+                        progress(id, "Running", 0, "Clearing objects on the selected images", -1);
+                        var removed = WorkflowImageObjects.remove(gui, project, input, cleanup, cancelled::get,
+                                (fraction, message) -> progress(id, "Running", fraction, message, -1));
+                        detail = removed.summary();
+                    }
                     outputs.put(current, input);
-                    progress(current, "Done", 1, input.size() + " images", 0);
+                    progress(current, "Done", 1, detail, 0);
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.SAVE_RESULTS) {
@@ -115,17 +137,25 @@ final class WorkflowRun {
                 progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);
                 var folder = Files.createDirectory(output.resolve(step.id()));
                 if (step.kind() == Workflow.Kind.EXPORT) exportFolders.add(folder);
+                boolean temporary = step.kind().producesProjectImages() && !step.keepOutputInProject();
+                var earlierImageIds = temporary ? project.getImageList().stream().map(ProjectImageEntry::getID)
+                        .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
                 var result = invoke(step, List.copyOf(selected.values()), folder, (fraction, detail) -> {
                     var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
                     var eta = selected.size() > 1 && fraction > 0 && fraction < 1
                             ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
                     progress(id, "Running", fraction, detail, eta);
                 });
+                if (temporary) {
+                    for (var entry : result)
+                        if (!earlierImageIds.contains(entry.getID())) temporaryOutputs.put(entry.getID(), entry);
+                }
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
+                    case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";
                     case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
                     default -> result.size() + " images";
@@ -133,6 +163,13 @@ final class WorkflowRun {
                 progress(id, "Done", 1, detail, 0);
             }
             check();
+            if (!temporaryOutputs.isEmpty()) {
+                current = null;
+                var cleanup = gui == null ? removeTemporaryOutputs(temporaryOutputs) :
+                        WorkflowImageObjects.applyOnFx(() -> removeTemporaryOutputs(temporaryOutputs));
+                synchronized (this) { outputCleanup = cleanup; }
+                summary += " " + cleanup.summary();
+            }
         } catch (Exception | LinkageError error) {
             var cause = underlying(error);
             boolean stopped = cancelled.get() || cause instanceof CancellationException;
@@ -165,6 +202,35 @@ final class WorkflowRun {
             }
             finish(outcome, summary);
         }
+    }
+
+    private OutputCleanup removeTemporaryOutputs(Map<String, ProjectImageEntry<BufferedImage>> outputs) throws Exception {
+        check();
+        if (gui != null && gui.getProject() != project)
+            throw new CancellationException("The active project changed before output cleanup.");
+        var remove = new LinkedHashMap<>(outputs);
+        remove.values().retainAll(project.getImageList());
+        int retained = 0;
+        if (gui != null) {
+            var viewers = List.copyOf(gui.getViewerManager().getAllViewers());
+            for (var viewer : viewers) {
+                var data = viewer.getImageData();
+                var entry = data == null ? null : project.getEntry(data);
+                if (entry != null && data.isChanged() && remove.remove(entry.getID()) != null) retained++;
+            }
+            for (var viewer : viewers) {
+                var data = viewer.getImageData();
+                var entry = data == null ? null : project.getEntry(data);
+                if (entry != null && remove.containsKey(entry.getID())) viewer.setImageData(null);
+            }
+        }
+        if (!remove.isEmpty()) {
+            // Drop the project entries while retaining the run's image files and saved image data.
+            project.removeAllImages(remove.values(), false);
+            project.syncChanges();
+            if (gui != null) gui.refreshProject();
+        }
+        return new OutputCleanup(remove.size(), retained);
     }
 
     private void saveResults(Workflow.Step step, List<Path> summaryFolders) throws Exception {
@@ -256,15 +322,51 @@ final class WorkflowRun {
     private static Class<?> adapter(Workflow.Kind kind) {
         try {
             return Class.forName(kind.adapter, true, WorkflowRun.class.getClassLoader());
-        } catch (ClassNotFoundException error) {
-            var extension = kind == Workflow.Kind.SAVE_RESULTS ? "CI Analysis with Save Results" : kind.label;
-            throw new IllegalStateException("Install the workflow-enabled " + extension + " extension.", error);
+        } catch (ClassNotFoundException | LinkageError error) {
+            throw new IllegalStateException(missingExtension(kind), error);
+        }
+    }
+
+    static boolean available(Workflow.Kind kind, QuPathGUI gui) {
+        if (kind.adapter == null) return true;
+        var extension = kind.extensionMenu();
+        if (gui != null && extension != null && gui.getMenu("Extensions>" + extension, false) == null)
+            return false;
+        try {
+            Class.forName(kind.adapter, false, WorkflowRun.class.getClassLoader());
+            return true;
+        } catch (ClassNotFoundException | LinkageError error) {
+            return false;
+        }
+    }
+
+    static String missingExtension(Workflow.Kind kind) {
+        var extension = kind.extensionMenu() == null ? kind.label : kind.extensionMenu();
+        return "Missing extension: " + extension + ". Install a version with " + kind.label + " workflow support.";
+    }
+
+    static String settingsProblem(Workflow.Step step) {
+        if (step.bypass() || step.kind().adapter == null) return null;
+        try {
+            var check = adapter(step.kind()).getMethod("validateRunSettings", JsonObject.class);
+            check.invoke(null, step.adapterSettings());
+            return null;
+        } catch (NoSuchMethodException ignored) {
+            return null;
+        } catch (ReflectiveOperationException | IllegalStateException error) {
+            var cause = underlying(error);
+            return cause.getMessage() == null ? cause.toString() : cause.getMessage();
         }
     }
 
     static JsonObject configure(QuPathGUI gui, javafx.stage.Window owner, Workflow.Step step, ImageData<BufferedImage> data) throws Exception {
+        var settings = step.adapterSettings().deepCopy();
+        if (step.kind() == Workflow.Kind.ANALYSIS && settings.has("script") && !settings.has("scriptName"))
+            settings.addProperty("scriptName", step.id() + ".py");
+        if (step.kind() == Workflow.Kind.GROOVY && !settings.has("scriptName"))
+            settings.addProperty("scriptName", step.id() + ".groovy");
         return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, javafx.stage.Window.class, ImageData.class, JsonObject.class)
-                .invoke(null, gui, owner, data, step.settings());
+                .invoke(null, gui, owner, data, settings);
     }
 
     @SuppressWarnings("unchecked")
@@ -272,6 +374,6 @@ final class WorkflowRun {
             List<ProjectImageEntry<BufferedImage>> entries, Path folder, BiConsumer<Double, String> progress) throws Exception {
         return List.copyOf((List<ProjectImageEntry<BufferedImage>>)adapter(step.kind()).getMethod("run", QuPathGUI.class,
                 Project.class, List.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
-                .invoke(null, gui, project, entries, step.settings(), folder, (BooleanSupplier)cancelled::get, progress));
+                .invoke(null, gui, project, entries, step.adapterSettings(), folder, (BooleanSupplier)cancelled::get, progress));
     }
 }

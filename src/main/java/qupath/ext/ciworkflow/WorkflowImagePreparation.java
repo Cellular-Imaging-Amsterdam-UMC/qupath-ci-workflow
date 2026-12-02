@@ -59,8 +59,9 @@ public final class WorkflowImagePreparation {
         var annotation = new TextField(settings == null ? "" : settings.annotationClass());
         annotation.setPromptText("All area annotations");
         annotation.disableProperty().bind(crop.getSelectionModel().selectedIndexProperty().isEqualTo(0));
-        var details = new Label("Crops use the rectangular annotation bounds across all Z and time positions. Prepared pixels are saved as new OME-Zarr project images.");
+        var details = new Label("Crops cover the annotation bounds across all Z slices and time points. Output is saved as new OME-Zarr project images.");
         details.setWrapText(true);
+        details.setMinHeight(javafx.scene.layout.Region.USE_PREF_SIZE);
         return WorkflowImageSettings.show(owner, "Image Preparation", new VBox(9,
                 new Label("Channels in output order (leave empty to keep all)"), channels,
                 new Label("Z projection per time point"), projection, new Label("Crop"), crop,

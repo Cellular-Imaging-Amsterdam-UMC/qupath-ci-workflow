@@ -3,6 +3,9 @@ package qupath.ext.ciworkflow;
 /* Shared CI control conventions. Project images use QuPath's own selection pane. */
 import javafx.scene.Node;
 import javafx.scene.control.*;
+import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
+import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.dialogs.ProjectDialogs;
@@ -34,6 +37,15 @@ final class CiUi {
     static <T> Dialog<T> dialog() {
         var dialog = new Dialog<T>();
         dialog.setDialogPane(new DialogPane() {
+            @Override protected Node createButton(ButtonType type) {
+                var node = super.createButton(type);
+                if (node instanceof ButtonBase button) {
+                    decorate(button);
+                    ButtonBar.setButtonUniformSize(button, false);
+                }
+                return node;
+            }
+
             @Override protected Node createButtonBar() {
                 var control = super.createButtonBar();
                 if (control instanceof ButtonBar bar)
@@ -41,7 +53,6 @@ final class CiUi {
                 return control;
             }
         });
-        decorate(dialog.getDialogPane());
         return dialog;
     }
 
@@ -74,18 +85,36 @@ final class CiUi {
         if (pane.getContent() != null) decorate(pane.getContent());
     }
 
-    static Optional<List<ProjectImageEntry<BufferedImage>>> chooseImages(QuPathGUI gui, Window owner,
+    record ImageChoice(List<ProjectImageEntry<BufferedImage>> images, WorkflowImageObjects.Options cleanup) {}
+
+    static Optional<ImageChoice> chooseImages(QuPathGUI gui, Window owner,
             List<ProjectImageEntry<BufferedImage>> available, List<ProjectImageEntry<BufferedImage>> selected,
-            String title, String hint) {
+            WorkflowImageObjects.Options cleanup, String title, String hint) {
         var pane = ProjectDialogs.createImageChoicePane(gui, available, selected, hint);
-        var dialog = CiUi.<ButtonType>dialog();
+        pane.setId("workflow-image-picker");
+        var detections = new CheckBox("Delete all detections");
+        detections.setId("workflow-delete-detections");
+        detections.setSelected(cleanup.detections());
+        var annotations = new CheckBox("Delete all annotations");
+        annotations.setId("workflow-delete-annotations");
+        annotations.setSelected(cleanup.annotations());
+        var options = new VBox(6, new Label("Delete objects from the chosen images at the start of each run"),
+                new HBox(16, detections, annotations));
+        VBox.setVgrow(pane, Priority.ALWAYS);
+        var dialog = CiUi.<ImageChoice>dialog();
         dialog.initOwner(owner);
         dialog.setTitle(title);
         dialog.setResizable(true);
         dialog.getDialogPane().setMinWidth(630);
-        dialog.getDialogPane().setContent(pane);
-        dialog.getDialogPane().getButtonTypes().setAll(ButtonType.APPLY, ButtonType.CANCEL);
-        return dialog.showAndWait().filter(ButtonType.APPLY::equals).map(type -> List.copyOf(pane.getTargetItems()));
+        dialog.getDialogPane().setContent(new VBox(10, pane, new Separator(), options));
+        var save = new ButtonType("Save step", ButtonBar.ButtonData.OK_DONE);
+        dialog.getDialogPane().getButtonTypes().setAll(ButtonType.CANCEL, save);
+        dialog.getDialogPane().lookupButton(save).setId("workflow-save-images");
+        dialog.setResultConverter(type -> type == save
+                ? new ImageChoice(List.copyOf(pane.getTargetItems()),
+                        new WorkflowImageObjects.Options(detections.isSelected(), annotations.isSelected()))
+                : null);
+        return dialog.showAndWait();
     }
 
     static Node iconFor(String label) {

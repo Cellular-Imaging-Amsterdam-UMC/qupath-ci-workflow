@@ -25,7 +25,8 @@ import java.util.function.BiFunction;
 public final class WorkflowWindow {
     private final QuPathGUI gui;
     private final Stage stage = new Stage();
-    private final TextField name = new TextField("Workflow");
+    private final Label name = new Label("Untitled");
+    private String savedName;
     private List<ProjectImageEntry<BufferedImage>> images = List.of();
     private String selection;
     private final WebView graph = new WebView();
@@ -35,6 +36,7 @@ public final class WorkflowWindow {
     private final Button stop = CiUi.button("Stop");
     private final Button results = CiUi.button("Open results");
     private final MenuButton recent = new MenuButton("Recent");
+    private final Button arrange = CiUi.button("Auto Arrange");
     private Workflow workflow = Workflow.example();
     private WorkflowRun active;
     private GraphEndpoint endpoint;
@@ -49,20 +51,28 @@ public final class WorkflowWindow {
         WorkflowIcon.apply(stage);
         stage.setMinWidth(720);
         stage.setMinHeight(520);
-        name.setPromptText("Workflow name");
         name.setAccessibleText("Workflow name");
-        name.setPrefColumnCount(15);
+        name.setWrapText(true);
+        name.setMaxWidth(Double.MAX_VALUE);
+        name.getStyleClass().add("workflow-name");
         name.setId("workflow-name");
-        name.textProperty().addListener((obs, previous, current) -> dirty = true);
         recent.setId("workflow-recent");
         recent.setOnShowing(event -> guard(this::refreshRecent));
-        var newButton = button("New", () -> { if (!isRunning() && discard()) resetEditor(Workflow.example(), "Workflow"); });
+        var newButton = button("New", () -> { if (!isRunning() && discard()) resetEditor(Workflow.example(), null); });
         var load = button("Open…", this::chooseFile);
-        var save = button("Save", this::save);
+        var save = button("Save", () -> save(false));
+        var saveAs = button("Save As…", () -> save(true));
+        save.setId("workflow-save");
+        saveAs.setId("workflow-save-as");
+        arrange.setId("workflow-auto-arrange");
+        arrange.setOnAction(event -> guard(() -> {
+            if (!isRunning() && endpoint != null)
+                graph.getEngine().executeScript("window.dispatchEvent(new Event('workflow-arrange'))");
+        }));
         var mcp = button("Local MCP…", () -> mcp("show", new Class<?>[]{QuPathGUI.class}, gui));
         var help = button("AI Help", () -> WorkflowHelp.show(gui, stage));
         run.setId("workflow-run");
-        run.setOnAction(event -> guard(() -> start(workflow, name.getText(), selectedImages())));
+        run.setOnAction(event -> guard(() -> start(workflow, savedName == null ? name.getText() : savedName, selectedImages())));
         stop.setOnAction(event -> { if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
             var report = active.snapshot();
@@ -80,8 +90,8 @@ public final class WorkflowWindow {
         HBox.setHgrow(spacer, Priority.ALWAYS);
         var identity = new HBox(9, WorkflowIcon.view(28), heading, spacer, help, mcp);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        var controls = new HBox(8, name, newButton, load, recent, save);
-        var header = new VBox(9, identity, controls);
+        var controls = new HBox(8, newButton, load, recent, save, saveAs, arrange);
+        var header = new VBox(9, identity, name, controls);
         header.getStyleClass().add("workflow-header");
         var actions = new HBox(8, results, stop, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
@@ -110,7 +120,7 @@ public final class WorkflowWindow {
             if (active != null) active.cancel();
             active = null;
             refreshImages();
-            replace(Workflow.example(), "Workflow");
+            replace(Workflow.example(), null);
             updateProgress();
         });
         graph.getEngine().setJavaScriptEnabled(true);
@@ -121,13 +131,14 @@ public final class WorkflowWindow {
         });
         qupath.lib.gui.prefs.QuPathStyleManager.selectedStyleProperty().addListener((obs, before, after) -> render());
         refreshImages();
-        replace(workflow, "Workflow");
+        replace(workflow, null);
     }
 
     void show() {
         stage.show();
         stage.toFront();
         if (endpoint == null) guard(this::startGraph);
+        else render();
         if (mcpRegistration == null) guard(this::register);
     }
 
@@ -147,18 +158,23 @@ public final class WorkflowWindow {
         }
     }
 
-    private void resetEditor(Workflow next, String label) {
+    private void resetEditor(Workflow next, String filename) {
         closeStepWindows();
         active = null;
-        replace(next, label);
+        replace(next, filename);
         updateProgress();
     }
 
-    private void replace(Workflow next, String label) {
+    private void replace(Workflow next, String filename) {
         workflow = next;
-        name.setText(label);
+        setSavedName(filename);
         dirty = false;
         refreshSteps(null);
+    }
+
+    private void setSavedName(String filename) {
+        savedName = filename;
+        name.setText(filename == null ? "Untitled" : filename.replaceFirst("\\.json$", ""));
     }
 
     private void changed(Workflow next, String id) {
@@ -175,6 +191,7 @@ public final class WorkflowWindow {
 
     private void add(Workflow.Kind kind, double x, double y) {
         if (kind == Workflow.Kind.INPUT) throw new IllegalArgumentException("There is already an image input.");
+        if (!WorkflowRun.available(kind, gui)) throw new IllegalArgumentException(WorkflowRun.missingExtension(kind));
         var list = new ArrayList<>(workflow.steps());
         var id = kind.name().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID().toString().substring(0, 6);
         list.add(new Workflow.Step(id, kind, x, y, null));
@@ -212,26 +229,55 @@ public final class WorkflowWindow {
     private void configure(String id) throws Exception {
         if (isRunning()) throw new IllegalStateException("Stop the run before editing settings.");
         var step = workflow.step(id);
-        if (step.kind() == Workflow.Kind.INPUT) { chooseImages(); return; }
+        if (!WorkflowRun.available(step.kind(), gui)) throw new IllegalStateException(WorkflowRun.missingExtension(step.kind()));
+        if (step.kind() == Workflow.Kind.INPUT) { chooseImages(step); return; }
         var entry = images.isEmpty() ? null : images.getFirst();
-        if (entry == null && step.kind() != Workflow.Kind.SAVE_RESULTS)
+        boolean usesExample = step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.GROOVY;
+        if (entry == null && usesExample)
             throw new IllegalArgumentException("Select a project image to configure this step.");
         var project = project();
-        var data = step.kind() == Workflow.Kind.SAVE_RESULTS ? null : entry.readImageData();
+        var data = usesExample ? entry.readImageData() : null;
         try (var server = data == null ? null : data.getServer()) {
             var settings = WorkflowRun.configure(gui, stage, step, data);
-            if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step))
+            if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
+                if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
+                    settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
+            }
         }
     }
 
-    private void save() throws IOException {
+    private void save(boolean chooseName) throws IOException {
         if (isRunning()) throw new IllegalStateException("Finish or stop the run before saving the editor.");
-        workflow.save(project().getPath(), name.getText().strip());
+        var current = project();
+        var filename = savedName;
+        if (chooseName || filename == null) {
+            var dialog = new TextInputDialog(filename == null ? "" : name.getText());
+            dialog.initOwner(stage);
+            dialog.setTitle(chooseName ? "Save workflow as" : "Save workflow");
+            dialog.setHeaderText("Name this workflow");
+            dialog.setContentText("Workflow name");
+            dialog.getEditor().setPrefColumnCount(32);
+            CiUi.decorate(dialog.getDialogPane());
+            var entered = dialog.showAndWait();
+            if (entered.isEmpty() || gui.getProject() != current) return;
+            var target = Workflow.file(current.getPath(), entered.get().strip());
+            filename = target.getFileName().toString();
+            if (Files.exists(target)) {
+                var replace = new ButtonType("Replace", ButtonBar.ButtonData.OK_DONE);
+                var confirm = new Alert(Alert.AlertType.CONFIRMATION,
+                        "A workflow named " + filename + " already exists. Replace it?", replace, ButtonType.CANCEL);
+                confirm.initOwner(stage);
+                confirm.setTitle("Replace workflow");
+                CiUi.decorate(confirm.getDialogPane());
+                if (confirm.showAndWait().orElse(ButtonType.CANCEL) != replace || gui.getProject() != current) return;
+            }
+        }
+        workflow.save(current.getPath(), filename);
+        setSavedName(filename);
         dirty = false;
-        var file = Workflow.file(project().getPath(), name.getText().strip()).getFileName().toString();
-        WorkflowRecent.remember(project().getPath(), file);
-        status.setText("Saved " + file);
+        WorkflowRecent.remember(current.getPath(), filename);
+        status.setText("Saved " + filename);
     }
 
     private List<String> saved() throws IOException {
@@ -284,7 +330,7 @@ public final class WorkflowWindow {
         dialog.setTitle("Unsaved workflow");
         CiUi.decorate(dialog.getDialogPane());
         var chosen = dialog.showAndWait().orElse(ButtonType.CANCEL);
-        if (chosen == save) guard(this::save);
+        if (chosen == save) guard(() -> save(false));
         return chosen == discard || chosen == save && !dirty;
     }
 
@@ -305,13 +351,25 @@ public final class WorkflowWindow {
         }
     }
 
-    private void chooseImages() {
+    private void chooseImages(Workflow.Step step) {
         var current = project();
-        CiUi.chooseImages(gui, stage, current.getImageList(), images, "Workflow images",
+        var cleanup = WorkflowImageObjects.Options.read(step.settings());
+        CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, "Workflow images",
                 "Move the images you want to process to the right-hand list.").ifPresent(chosen -> {
-            if (gui.getProject() != current) return;
-            images = chosen;
-            render();
+            if (gui.getProject() != current || !workflow.steps().contains(step)) return;
+            if (isRunning())
+                throw new IllegalStateException("Wait for the current operation before choosing images.");
+            images = chosen.images();
+            if (chosen.cleanup().equals(cleanup)) {
+                render();
+                return;
+            }
+            updateStep(step.id(), old -> {
+                var settings = old.settings().deepCopy();
+                settings.addProperty("deleteDetections", chosen.cleanup().detections());
+                settings.addProperty("deleteAnnotations", chosen.cleanup().annotations());
+                return new Workflow.Step(old.id(), old.kind(), old.x(), old.y(), settings, old.bypass());
+            });
         });
     }
 
@@ -328,6 +386,7 @@ public final class WorkflowWindow {
     }
 
     private void updateProgress() {
+        arrange.setDisable(isRunning());
         run.setDisable(isRunning());
         stop.setDisable(!isRunning());
         var state = active == null ? new JsonObject() : active.snapshot();
@@ -342,7 +401,9 @@ public final class WorkflowWindow {
     }
 
     private void render() {
-        var problems = workflow.issues();
+        var available = EnumSet.allOf(Workflow.Kind.class);
+        available.removeIf(kind -> !WorkflowRun.available(kind, gui));
+        var problems = workflow.issues(available::contains);
         var first = problems.values().stream().flatMap(List::stream)
                 .filter(issue -> issue.level().equals("error")).findFirst().orElse(null);
         run.setDisable(isRunning() || images.isEmpty() || first != null);
@@ -350,17 +411,24 @@ public final class WorkflowWindow {
                 first == null ? null : new Tooltip(first.message()));
         if (endpoint == null) return;
         var data = new JsonObject();
+        data.add("availableKinds", Workflow.JSON.toJsonTree(available));
         var canvas = new JsonObject();
         var nodes = new JsonArray();
         for (var step : workflow.steps()) {
             var node = new JsonObject();
             node.addProperty("id", step.id());
             node.addProperty("kind", step.kind().name());
+            node.addProperty("missing", !available.contains(step.kind()));
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
-            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || !step.settings().isEmpty());
+            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || !step.adapterSettings().isEmpty());
+            if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("bypass", step.bypass());
+            if (step.kind() == Workflow.Kind.INPUT) {
+                node.add("deleteDetections", step.settings().get("deleteDetections"));
+                node.add("deleteAnnotations", step.settings().get("deleteAnnotations"));
+            }
             node.add("inputs", Workflow.JSON.toJsonTree(step.kind().inputs()));
             node.add("outputs", Workflow.JSON.toJsonTree(step.kind().outputs()));
             node.add("issues", Workflow.JSON.toJsonTree(problems.getOrDefault(step.id(), List.of())));
@@ -369,6 +437,7 @@ public final class WorkflowWindow {
         canvas.add("steps", nodes);
         canvas.add("links", Workflow.JSON.toJsonTree(workflow.links()));
         data.add("workflow", canvas);
+        data.add("arrangeOrder", Workflow.JSON.toJsonTree(workflow.layoutOrder()));
         if (selection != null) data.addProperty("selection", selection);
         data.addProperty("imageCount", images.size());
         if (active != null) data.add("run", active.snapshot());
@@ -414,10 +483,37 @@ public final class WorkflowWindow {
             case "remove" -> removeStep(args.get(1).getAsString());
             case "bypass" -> updateStep(args.get(1).getAsString(), node ->
                     new Workflow.Step(node.id(), node.kind(), node.x(), node.y(), node.settings(), !node.bypass()));
+            case "keep-output" -> updateStep(args.get(1).getAsString(), node -> {
+                var keep = args.get(2);
+                if (!node.kind().producesProjectImages() || !keep.isJsonPrimitive() || !keep.getAsJsonPrimitive().isBoolean())
+                    throw new IllegalArgumentException("Invalid output-retention setting.");
+                var settings = node.settings().deepCopy();
+                settings.add(Workflow.KEEP_OUTPUT, keep);
+                return new Workflow.Step(node.id(), node.kind(), node.x(), node.y(), settings, node.bypass());
+            });
             case "move" -> updateStep(args.get(1).getAsString(), node ->
                     new Workflow.Step(node.id(), node.kind(), position(args.get(2)), position(args.get(3)), node.settings(), node.bypass()));
+            case "arrange" -> arrangeSteps(args.get(1).getAsJsonArray());
             default -> throw new IllegalArgumentException("Unknown workflow editor action.");
         }
+    }
+
+    private void arrangeSteps(JsonArray positions) {
+        var byId = new HashMap<String, JsonArray>();
+        for (var item : positions) {
+            var coordinates = item.getAsJsonArray();
+            if (coordinates.size() != 3 || byId.put(coordinates.get(0).getAsString(), coordinates) != null)
+                throw new IllegalArgumentException("Invalid step positions.");
+        }
+        if (byId.size() != workflow.steps().size() || workflow.steps().stream().anyMatch(step -> !byId.containsKey(step.id())))
+            throw new IllegalArgumentException("The graph changed. Click Auto Arrange again.");
+        var updated = workflow.steps().stream().map(step -> {
+            var point = byId.get(step.id());
+            return new Workflow.Step(step.id(), step.kind(), position(point.get(1)), position(point.get(2)),
+                    step.settings(), step.bypass());
+        }).toList();
+        if (!updated.equals(workflow.steps()))
+            changed(new Workflow(1, updated, workflow.links()), selection);
     }
 
     private void openResults(String id) throws ReflectiveOperationException {
@@ -468,12 +564,24 @@ public final class WorkflowWindow {
         var project = project();
         return switch (tool) {
             case "workflow_context" -> Workflow.JSON.toJsonTree(Map.of("images", project.getImageList().stream()
-                    .map(entry -> Map.of("id", entry.getID(), "name", entry.getImageName())).toList(), "workflows", saved()));
+                    .map(entry -> Map.of("id", entry.getID(), "name", entry.getImageName())).toList(), "workflows", saved(),
+                    "selected_image_ids", selectedImages().stream().map(ProjectImageEntry::getID).toList(),
+                    "step_kinds", Arrays.stream(Workflow.Kind.values()).filter(kind -> WorkflowRun.available(kind, gui)).map(kind -> Map.of(
+                            "kind", kind.name(), "label", kind.label, "inputs", kind.inputs(), "outputs", kind.outputs())).toList()));
             case "workflow_list" -> Workflow.JSON.toJsonTree(saved());
             case "workflow_read" -> Workflow.JSON.toJsonTree(Workflow.read(project.getPath(), args.get("name").getAsString()));
             case "workflow_validate" -> {
                 var graph = Workflow.read(project.getPath(), args.get("name").getAsString());
-                yield Workflow.JSON.toJsonTree(graph.issues());
+                var issues = graph.issues(kind -> WorkflowRun.available(kind, gui));
+                for (var step : graph.steps()) {
+                    if (!WorkflowRun.available(step.kind(), gui)) continue;
+                    var problem = WorkflowRun.settingsProblem(step);
+                    if (problem == null) continue;
+                    var details = new ArrayList<>(issues.get(step.id()));
+                    details.add(new Workflow.Issue("error", problem));
+                    issues.put(step.id(), details);
+                }
+                yield Workflow.JSON.toJsonTree(issues);
             }
             case "workflow_save" -> {
                 var name = args.get("name").getAsString();
@@ -485,15 +593,22 @@ public final class WorkflowWindow {
                 yield Workflow.JSON.toJsonTree(Map.of("saved", path.getFileName().toString()));
             }
             case "workflow_run" -> {
-                var next = Workflow.read(project.getPath(), args.get("name").getAsString());
-                var ids = new LinkedHashSet<String>();
-                args.getAsJsonArray("image_ids").forEach(id -> ids.add(id.getAsString()));
-                var entries = project.getImageList().stream().filter(entry -> ids.contains(entry.getID())).toList();
-                if (entries.size() != ids.size()) throw new IllegalArgumentException("Unknown project image ID.");
+                var ids = args.getAsJsonArray("image_ids");
+                if (selectedImages().size() > 1 || ids.size() > 1)
+                    throw new IllegalStateException("Multiple images are selected. Start the workflow in QuPath with Run workflow.");
+                if (ids.size() != 1)
+                    throw new IllegalArgumentException("Choose one project image to run a workflow through MCP.");
+                var path = Workflow.file(project.getPath(), args.get("name").getAsString());
+                var filename = path.getFileName().toString();
+                var next = Workflow.read(path);
+                var id = ids.get(0).getAsString();
+                var entries = project.getImageList().stream().filter(entry -> entry.getID().equals(id)).toList();
+                if (entries.size() != 1) throw new IllegalArgumentException("Unknown project image ID.");
                 if (dirty) throw new IllegalStateException("Save the workflow editor before running an MCP workflow.");
-                start(next, args.get("name").getAsString(), entries);
-                replace(next, args.get("name").getAsString());
-                WorkflowRecent.remember(project.getPath(), Workflow.file(project.getPath(), args.get("name").getAsString()).getFileName().toString());
+                start(next, filename, entries);
+                images = entries;
+                replace(next, filename);
+                WorkflowRecent.remember(project.getPath(), filename);
                 yield active.snapshot();
             }
             case "workflow_status" -> active == null ? Workflow.JSON.toJsonTree(Map.of("state", "Idle")) : active.snapshot();

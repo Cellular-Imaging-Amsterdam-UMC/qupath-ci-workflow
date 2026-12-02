@@ -32,6 +32,9 @@ final class WorkflowHelp {
                 Read the qupath-ci-workflow skill with ci_read_skill, then call workflow_context.
                 Use the installed step skills when choosing parameters. Check image, object and
                 measurement connections, and confirm the intended workflow and image IDs.
+                Read qupath-ci-groovy before adding a QuPath Script step.
+                Use MCP to run a workflow only on one selected image. If multiple images are
+                selected, tell me to start the workflow myself in QuPath.
 
                 My microscopy goal:
                 """);

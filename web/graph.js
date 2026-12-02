@@ -6,11 +6,14 @@ const viewport = document.querySelector('#viewport');
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
-  INPUT: ['Project images', 'images'], CALIBRATION: ['Calibration', 'ruler'], DENOISE: ['CI Denoise', 'waves'],
+  INPUT: ['Project images', 'images'],
+  CALIBRATION: ['Calibration', 'ruler'], IMAGE_CHECK: ['Image Quality Check', 'check'],
+  IMAGE_PREPARATION: ['Image Preparation', 'crop'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
-  SEGMENTATION: ['CI DL Segmentation', 'cells'], PIXELS: ['CI Pixel Classifier', 'pixels'],
-  OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], ANALYSIS: ['CI Analysis', 'analysis'],
-  IMAGE_CHECK: ['Image Quality Check', 'check'], IMAGE_PREPARATION: ['Image Preparation', 'crop'],
+  PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
+  MEASURE_OBJECTS: ['Measure Objects', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
+  FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], SPATIAL_MEASUREMENTS: ['Spatial Measurements', 'spatial'],
+  GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'],
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report']
 };
 const ports = {
@@ -18,6 +21,8 @@ const ports = {
 };
 const sockets = Object.fromEntries(Object.entries(ports).map(([key, [label]]) => [key, new ClassicPreset.Socket(label)]));
 const width = 219;
+const arrangeMargin = 24;
+const horizontalGap = 60;
 let model;
 let nodes = [];
 let edges = [];
@@ -26,6 +31,7 @@ let wire = null;
 let drag = null;
 let last = '';
 let paintFrame = 0;
+let paletteKey;
 
 function send(route, body) {
   return fetch(route, { method:'POST', headers:{ 'Content-Type':'text/plain' }, body });
@@ -72,6 +78,9 @@ function pictogram(kind, size=18) {
     case 'crop': line(4,8,16,8,16,20);line(8,4,8,16,20,16);break;
     case 'export': g.strokeRect(5,12,14,7);line(12,4,12,14);line(9,8,12,5,15,8);break;
     case 'report': line(6,5,15,5,19,9,19,19,6,19,6,5);line(15,5,15,9,19,9);line(9,12,15,12);line(9,15,15,15);break;
+    case 'script': line(8,7,4,12,8,17);line(16,7,20,12,16,17);line(14,6,10,18);break;
+    case 'spatial': line(8,16,16,8);circle(7,17,2.4);circle(17,7,2.4);break;
+    case 'filter': line(5,6,19,6,14,12,14,17,10,19,10,12,5,6);break;
     default: g.strokeRect(5,6,14,12);circle(15.4,9.3,1.3,true);line(6,16,10,12,15,17);break;
   }
   return art;
@@ -92,9 +101,12 @@ function button(mark, label, action, cls) {
   return node;
 }
 
-function layoutBounds() {
-  const w = Math.max(viewport.clientWidth, ...nodes.map(n => n.x + width + 48));
-  const h = Math.max(viewport.clientHeight, ...nodes.map(n => n.y + 180));
+function cardHeights() {
+  return new Map(Array.from(board.querySelectorAll('.node'), card => [card.dataset.node, card.offsetHeight]));
+}
+function layoutBounds(heights) {
+  const w = Math.max(viewport.clientWidth, ...nodes.map(n => n.x + width + arrangeMargin));
+  const h = Math.max(viewport.clientHeight, ...nodes.map(n => n.y + heights.get(n.id) + arrangeMargin));
   board.style.width = w + 'px';
   board.style.height = h + 'px';
   return [w, h];
@@ -103,24 +115,50 @@ function intrinsic(event) {
   const bounds = board.getBoundingClientRect();
   return {x:event.clientX - bounds.left, y:event.clientY - bounds.top};
 }
-function pin(node, type, side) {
-  return {x: node.x + (side === 'output' ? width : 0), y: node.y + 57 + Math.max(0,Object.keys(side === 'output' ? node.outputs : node.inputs).indexOf(type)) * 26};
+function pinKey(id, side, type) {
+  return id + '/' + side + '/' + type;
 }
-function curve(context, from, to, color, dashed) {
-  const pull = Math.max(38, Math.abs(to.x - from.x) * .5);
+function pinPositions() {
+  const origin = board.getBoundingClientRect();
+  return new Map(Array.from(board.querySelectorAll('.socket'), socket => {
+    const {step, side, port} = socket.dataset;
+    const rect = socket.getBoundingClientRect();
+    return [pinKey(step, side, port), {x:rect.left + rect.width / 2 - origin.left,
+      y:rect.top + rect.height / 2 - origin.top}];
+  }));
+}
+function pin(pins, node, type, side) {
+  // An old link can refer to a socket this step no longer has.
+  return pins.get(pinKey(node.id, side, type)) ?? {
+    x:node.x + (side === 'output' ? width : 0), y:node.y + 54
+  };
+}
+function curve(context, from, to, color, dashed, turnY = null) {
   context.strokeStyle = color;
   context.lineWidth = 2;
   context.setLineDash(dashed ? [5,4] : []);
   context.beginPath();
   context.moveTo(from.x,from.y);
-  context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
+  if (turnY === null) {
+    const pull = Math.max(38, (to.x - from.x) * .5);
+    context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
+  } else {
+    const right = from.x + 19;
+    const left = to.x - 19;
+    context.lineTo(right, from.y);
+    context.lineTo(right, turnY);
+    context.lineTo(left, turnY);
+    context.lineTo(left, to.y);
+    context.lineTo(to.x, to.y);
+  }
   context.stroke();
   context.setLineDash([]);
 }
 function drawEdges() {
   const canvas = board.querySelector('.wires');
   if (!canvas) return;
-  const [w,h] = drag || wire?.point ? [board.clientWidth,board.clientHeight] : layoutBounds();
+  const heights = cardHeights();
+  const [w,h] = drag || wire?.point ? [board.clientWidth,board.clientHeight] : layoutBounds(heights);
   const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
   const pixelW=Math.round(w*ratio), pixelH=Math.round(h*ratio);
   if(canvas.width!==pixelW || canvas.height!==pixelH){
@@ -130,24 +168,72 @@ function drawEdges() {
   const context = canvas.getContext('2d');
   context.setTransform(ratio,0,0,ratio,0,0);
   context.clearRect(0,0,w,h);
+  const pins = pinPositions();
+  const rowBottoms = new Map();
+  for (const node of nodes) {
+    rowBottoms.set(node.y, Math.max(rowBottoms.get(node.y) ?? 0, node.y + heights.get(node.id)));
+  }
+  const rows = [...rowBottoms.keys()].sort((a,b) => a - b);
   for (const edge of edges) {
     const from = nodes.find(n => n.id === edge.source);
     const to = nodes.find(n => n.id === edge.target);
-    const origin = pin(from,edge.sourceOutput,'output');
-    const target = pin(to,edge.targetInput,'input');
-    curve(context,origin,target,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid);
+    const origin = pin(pins,from,edge.sourceOutput,'output');
+    const target = pin(pins,to,edge.targetInput,'input');
+    // Keep a link that wraps to the left on the next row in the space between the cards.
+    const rowBottom = rowBottoms.get(from.y);
+    const nextRow = rows[rows.indexOf(from.y) + 1];
+    const turnY = target.x < origin.x && to.y === nextRow && nextRow - rowBottom >= 30 && target.x >= 19
+      ? (rowBottom + nextRow) / 2 : null;
+    curve(context,origin,target,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid,turnY);
     const remove = document.getElementById('edge-' + edge.id);
     if (remove) {
-      const x=(origin.x+target.x)/2, y=(origin.y+target.y)/2;
+      const x=(origin.x+target.x)/2, y=turnY ?? (origin.y+target.y)/2;
       remove.style.left=x+'px'; remove.style.top=y+'px';
       remove.hidden=nodes.some(node => {
-        const card = board.querySelector('[data-node="'+node.id+'"]');
-        return card && x+8>node.x && x-8<node.x+width && y+8>node.y && y-8<node.y+card.offsetHeight;
+        return x+8>node.x && x-8<node.x+width && y+8>node.y && y-8<node.y+heights.get(node.id);
       });
     }
   }
-  if (wire?.point) curve(context,pin(wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
+  if (wire?.point) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
 }
+function arrange() {
+  if (!model || model.run?.state === 'Running' || drag) return;
+  const heights = cardHeights();
+  const ordered = model.arrangeOrder;
+  if (!ordered?.length || ordered.some(id => !heights.has(id))) return;
+  // Reserve room for a vertical scrollbar even if the current layout does not have one.
+  const usableWidth = viewport.offsetWidth - 16 - 2 * arrangeMargin;
+  const step = width + horizontalGap;
+  const maxColumns = Math.floor((8000 - arrangeMargin) / step) + 1;
+  let columns = Math.max(1, Math.min(ordered.length, maxColumns, Math.floor((usableWidth + horizontalGap) / step)));
+  const minRowGap = 48;
+  let rows;
+  let rowHeights;
+  let heightAboveLastRow;
+  while (true) {
+    rows = [];
+    for (let i = 0; i < ordered.length; i += columns) rows.push(ordered.slice(i, i + columns));
+    rowHeights = rows.map(row => Math.max(...row.map(id => heights.get(id))));
+    heightAboveLastRow = rowHeights.slice(0, -1).reduce((sum, height) => sum + height, 0);
+    if (arrangeMargin + heightAboveLastRow + minRowGap * (rows.length - 1) <= 8000 || columns >= maxColumns) break;
+    columns++;
+  }
+  const totalHeight = heightAboveLastRow + rowHeights.at(-1);
+  const freeHeight = viewport.clientHeight - 2 * arrangeMargin - totalHeight;
+  const gaps = Math.max(1, rows.length - 1);
+  const coordinateLimit = Math.floor((8000 - arrangeMargin - heightAboveLastRow) / gaps);
+  const gap = Math.max(minRowGap, Math.min(72, coordinateLimit, Math.floor(freeHeight / gaps)));
+  const positions = [];
+  let y = arrangeMargin;
+  rows.forEach((row, index) => {
+    row.forEach((id, col) => positions.push([id, arrangeMargin + col * step, y]));
+    y += rowHeights[index] + gap;
+  });
+  clearWire();
+  command('arrange', positions);
+  viewport.scrollLeft = viewport.scrollTop = 0;
+}
+window.addEventListener('workflow-arrange', arrange);
 function nextLocation() {
   for (let row = 0; row < 16; row++) {
     const y = viewport.scrollTop + 42 + row*180;
@@ -160,29 +246,49 @@ function nextLocation() {
 }
 
 function compose(kind, point) {
-  if (model?.run?.state !== 'Running') command('add',kind,Math.max(0, point.x),Math.max(0,point.y));
+  if (model?.run?.state !== 'Running' && (!model?.availableKinds || model.availableKinds.includes(kind)))
+    command('add',kind,Math.max(0, point.x),Math.max(0,point.y));
 }
-for (const [kind,[label,mark]] of Object.entries(kinds)) {
-  if (kind === 'INPUT') continue;
-  const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
-  add.draggable = true;
-  add.append(pictogram(mark,24),element('span','',label));
-  add.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain',kind); event.dataTransfer.effectAllowed='copy'; });
-  palette.append(add);
+function updatePalette(available) {
+  const key = JSON.stringify(available);
+  if (key === paletteKey) return;
+  paletteKey = key;
+  palette.replaceChildren();
+  for (const [kind,[label,mark]] of Object.entries(kinds)) {
+    if (kind === 'INPUT' || !available.includes(kind)) continue;
+    const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
+    add.draggable = true;
+    add.append(pictogram(mark,20),element('span','',label));
+    add.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain',kind); event.dataTransfer.effectAllowed='copy'; });
+    palette.append(add);
+  }
 }
 viewport.addEventListener('dragover',event => { event.preventDefault(); event.dataTransfer.dropEffect='copy'; });
 viewport.addEventListener('drop',event => { event.preventDefault(); const kind=event.dataTransfer.getData('text/plain'); if (kind in kinds && kind !== 'INPUT') compose(kind,intrinsic(event)); });
 
+function inputCleanup(node) {
+  const detections = node.deleteDetections === true;
+  const annotations = node.deleteAnnotations === true;
+  if (detections && annotations) return 'Deletes detections and annotations on run';
+  if (detections) return 'Deletes detections on run';
+  if (annotations) return 'Deletes annotations on run';
+  return '';
+}
+
 function labelStatus(node) {
+  if (node.missing) return node.bypass ? 'Missing · bypassed' : 'Missing';
   const current = model.run?.steps?.[node.id];
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
-  if (current?.state === 'Done' && ['IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','SAVE_RESULTS'].includes(node.kind)) return current.message;
+  if (current?.state === 'Done' && ['INPUT','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
-  if (node.kind === 'INPUT') return model.imageCount ? model.imageCount+' selected' : 'Choose images';
+  if (node.kind === 'INPUT') {
+    const selection = model.imageCount ? model.imageCount + ' selected' : 'Choose images';
+    return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
+  }
   if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : 'Review order';
   return node.configured ? 'Ready' : 'Set parameters';
 }
@@ -195,12 +301,18 @@ function update(card,node) {
   card.classList.toggle('selected',model.selection === node.id);
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
-  card.title = [current?.message, ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
+  card.title = [current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
   for (const control of card.querySelectorAll('button')) control.disabled = model.run?.state === 'Running';
+  if (node.missing) {
+    const settings = card.querySelector('.settings:not(.results)');
+    if (settings) settings.disabled = true;
+  }
+  const keepOutput = card.querySelector('.output-retention input');
+  if (keepOutput) keepOutput.disabled = node.missing || model.run?.state === 'Running';
   const results = card.querySelector('.results');
   if (results) {
     const available = model.run?.results?.includes(node.id) === true;
-    results.disabled = !available;
+    results.disabled = node.missing || !available;
     results.title = available ? 'Open the script results' : 'Run the analysis step to see its script results';
   }
 }
@@ -319,7 +431,19 @@ function draw() {
     const meter=element('progress');
     meter.max=100;
     meter.setAttribute('aria-label',label+' progress');
-    card.append(foot,meter);
+    card.append(foot);
+    if (typeof node.keepOutputInProject === 'boolean') {
+      const option = element('label','output-retention');
+      option.title = 'Clear to remove these project entries after a successful run. The image files stay in the run folder.';
+      const keep = element('input');
+      keep.type = 'checkbox';
+      keep.checked = node.keepOutputInProject;
+      keep.addEventListener('change', () => command('keep-output', node.id, keep.checked));
+      option.addEventListener('click', event => event.stopPropagation());
+      option.append(keep,element('span','','Keep images in project'));
+      card.append(option);
+    }
+    card.append(meter);
     update(card,node);
     board.append(card);
   }
@@ -338,11 +462,13 @@ async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
   document.documentElement.classList.toggle('light',!next.dark);
+  updatePalette(next.availableKinds ?? Object.keys(kinds));
   const key=JSON.stringify(next.workflow);
   if(model?.key===key) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
     for(const drop of board.querySelectorAll('.unlink'))drop.disabled=model.run?.state==='Running';
+    drawEdges();
     return;
   }
   const version=++revision;
