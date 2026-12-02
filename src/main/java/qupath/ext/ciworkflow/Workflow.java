@@ -13,6 +13,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
 
     enum Kind {
         INPUT("Project images", null),
+        HCS_PLATE("HCS Plate", "qupath.ext.cihcs.WorkflowHcsPlate"),
         IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
         IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
@@ -34,7 +35,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
         List<Port> inputs() {
             return switch (this) {
-                case INPUT -> List.of();
+                case INPUT, HCS_PLATE -> List.of();
                 case SAVE_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS, EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
@@ -54,9 +55,11 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             };
         }
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
-        boolean canBypass() { return this != INPUT && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
+        boolean isSource() { return this == INPUT || this == HCS_PLATE; }
+        boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
         String extensionMenu() {
             return switch (this) {
+                case HCS_PLATE -> "CI HCS OME-Zarr";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
@@ -114,9 +117,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     ? new Link(link.source(), link.target(), Port.MEASUREMENTS) : link;
         }).distinct().toList();
         var ids = new HashSet<String>();
-        if (steps.stream().filter(step -> step.kind() == Kind.INPUT).count() != 1
+        if (steps.stream().noneMatch(step -> step.kind().isSource())
+                || steps.stream().filter(step -> step.kind() == Kind.INPUT).count() > 1
                 || steps.stream().anyMatch(step -> !ids.add(step.id())))
-            throw new IllegalArgumentException("The workflow needs one image input and unique steps.");
+            throw new IllegalArgumentException("The workflow needs an image source, at most one Project images step, and unique steps.");
         sort(steps, links);
     }
 
@@ -127,10 +131,9 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
     }
 
     List<String> layoutOrder() {
-        var input = steps.stream().filter(step -> step.kind() == Kind.INPUT).findFirst().orElseThrow();
         var ordered = new ArrayList<Step>();
-        ordered.add(input);
-        steps.stream().filter(step -> step != input).forEach(ordered::add);
+        steps.stream().filter(step -> step.kind().isSource()).forEach(ordered::add);
+        steps.stream().filter(step -> !step.kind().isSource()).forEach(ordered::add);
         return sort(ordered, links).stream().map(Step::id).toList();
     }
 
@@ -151,12 +154,14 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 nodeIssues.add(new Issue(step.bypass() ? "warning" : "error",
                         WorkflowRun.missingExtension(step.kind())));
             }
-            if (step.kind() != Kind.INPUT && input.isEmpty()) {
+            if (!step.kind().isSource() && input.isEmpty()) {
                 nodeIssues.add(new Issue("error", "Connect an input for " + step.kind().label + "."));
             }
-            if (step.kind() == Kind.INPUT && links.stream().noneMatch(link -> link.source().equals(id))) {
-                nodeIssues.add(new Issue("error", "Connect the project images to a processing step."));
+            if (step.kind().isSource() && links.stream().noneMatch(link -> link.source().equals(id))) {
+                nodeIssues.add(new Issue("error", "Connect " + step.kind().label + " to a processing step."));
             }
+            if (step.kind() == Kind.HCS_PLATE && step.settings().isEmpty())
+                nodeIssues.add(new Issue("error", "Choose a plate and select wells in HCS Plate settings."));
             if (step.kind() == Kind.INPUT) {
                 try {
                     WorkflowImageObjects.Options.read(step.settings());
@@ -232,6 +237,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             case RESULTS -> "script results";
         };
     }
+
+    boolean has(Kind kind) { return steps.stream().anyMatch(step -> step.kind() == kind); }
 
     Step step(String id) { return lookup(steps, id); }
 

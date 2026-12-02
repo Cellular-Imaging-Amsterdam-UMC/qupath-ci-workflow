@@ -17,8 +17,8 @@ import java.util.concurrent.atomic.AtomicReference;
 /** Runs an existing graph against local OME-Zarr inputs without creating a JavaFX window. */
 public final class HeadlessWorkflow {
     public static void main(String[] args) throws Exception {
-        if (args.length < 3) {
-            System.err.println("Usage: HeadlessWorkflow <workflow.json> <new-project-directory> <image.ome.zarr> [...]");
+        if (args.length < 2) {
+            System.err.println("Usage: HeadlessWorkflow <workflow.json> <new-project-directory> [image.ome.zarr ...]");
             System.exit(2);
         }
         var inputs = new ArrayList<Path>();
@@ -40,7 +40,10 @@ public final class HeadlessWorkflow {
                 throw new IOException("Expected a local OME-Zarr image directory: " + input);
             inputPaths.add(path);
         }
-        if (inputPaths.isEmpty()) throw new IllegalArgumentException("Select at least one local OME-Zarr input.");
+        if (graph.has(Workflow.Kind.INPUT) && inputPaths.isEmpty())
+            throw new IllegalArgumentException("Select at least one local OME-Zarr input for Project images.");
+        if (!graph.has(Workflow.Kind.INPUT) && !inputPaths.isEmpty())
+            throw new IllegalArgumentException("This workflow uses HCS Plate settings as its only image source.");
         var directory = Files.createDirectories(projectDirectory.toAbsolutePath().normalize());
         try (var contents = Files.list(directory)) {
             if (contents.findAny().isPresent()) throw new IOException("Choose a new or empty project directory: " + directory);
@@ -93,6 +96,7 @@ public final class HeadlessWorkflow {
         var steps = graph.steps().stream().map(step -> {
             var settings = step.settings().deepCopy();
             if (settings.has("python") && python != null && !python.isBlank()) settings.addProperty("python", python);
+            if (step.kind() == Workflow.Kind.HCS_PLATE) resolveFile(settings, "platePath", base);
             if (step.kind() == Workflow.Kind.SEGMENTATION) resolveFile(settings, "model", base);
             if (step.kind() == Workflow.Kind.DENOISE) resolveFile(settings, "weights", base);
             return new Workflow.Step(step.id(), step.kind(), step.x(), step.y(), settings, step.bypass());

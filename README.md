@@ -153,6 +153,10 @@ classifiers/object_classifiers beside the graph. A future Bilayers/BIOMERO
 wrapper can unpack the graph and its assets, provision the runtime and invoke
 this entry point.
 
+## HCS plates
+
+Install CI HCS OME-Zarr to use HCS Plate as a source. The step editor selects wells and their contents on a plate map or from a matrix or list CSV. Connect its Images output to processing steps. For a plate-only graph, remove the Project images source. Start the run in the QuPath dialog after checking the well selection. A local headless run can use the saved plate path with no image arguments when the graph uses HCS Plate alone.
+
 ## Local MCP
 
 Install the separate [CI MCP Server](https://github.com/Cellular-Imaging-Amsterdam-UMC/qupath-ci-mcp-server)

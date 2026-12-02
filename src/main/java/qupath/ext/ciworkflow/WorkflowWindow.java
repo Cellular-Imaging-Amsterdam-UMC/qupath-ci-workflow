@@ -190,9 +190,13 @@ public final class WorkflowWindow {
     }
 
     private void add(Workflow.Kind kind, double x, double y) {
-        if (kind == Workflow.Kind.INPUT) throw new IllegalArgumentException("There is already an image input.");
+        if (kind == Workflow.Kind.INPUT && workflow.has(kind))
+            throw new IllegalArgumentException("There is already a Project images step.");
         if (!WorkflowRun.available(kind, gui)) throw new IllegalArgumentException(WorkflowRun.missingExtension(kind));
         var list = new ArrayList<>(workflow.steps());
+        if (kind == Workflow.Kind.HCS_PLATE)
+            list.removeIf(step -> step.kind() == Workflow.Kind.INPUT && step.settings().isEmpty()
+                    && workflow.links().stream().noneMatch(link -> link.source().equals(step.id())));
         var id = kind.name().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID().toString().substring(0, 6);
         list.add(new Workflow.Step(id, kind, x, y, null));
         changed(new Workflow(1, list, workflow.links()), id);
@@ -208,7 +212,8 @@ public final class WorkflowWindow {
 
     private void removeStep(String id) {
         var step = workflow.step(id);
-        if (step.kind() == Workflow.Kind.INPUT || isRunning()) return;
+        if (isRunning() || step.kind().isSource()
+                && workflow.steps().stream().filter(other -> other.kind().isSource()).count() < 2) return;
         var links = workflow.links().stream().filter(link -> link.source().equals(id) || link.target().equals(id)).toList();
         var dialog = new Alert(Alert.AlertType.CONFIRMATION,
                 "Remove " + step.kind().label + " and its " + links.size() + " connection(s)?",
@@ -232,11 +237,15 @@ public final class WorkflowWindow {
         if (!WorkflowRun.available(step.kind(), gui)) throw new IllegalStateException(WorkflowRun.missingExtension(step.kind()));
         if (step.kind() == Workflow.Kind.INPUT) { chooseImages(step); return; }
         var entry = images.isEmpty() ? null : images.getFirst();
-        boolean usesExample = step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.GROOVY;
-        if (entry == null && usesExample)
-            throw new IllegalArgumentException("Select a project image to configure this step.");
         var project = project();
-        var data = usesExample ? entry.readImageData() : null;
+        qupath.lib.images.ImageData<BufferedImage> data = null;
+        if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.GROOVY
+                && step.kind() != Workflow.Kind.HCS_PLATE) {
+            var hcs = upstreamHcs(step.id());
+            if (hcs != null) data = WorkflowRun.hcsExample(hcs);
+            else if (entry != null) data = entry.readImageData();
+            else throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
+        }
         try (var server = data == null ? null : data.getServer()) {
             var settings = WorkflowRun.configure(gui, stage, step, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
@@ -245,6 +254,20 @@ public final class WorkflowWindow {
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
             }
         }
+    }
+
+    private Workflow.Step upstreamHcs(String id) {
+        var visited = new HashSet<String>();
+        var pending = new ArrayDeque<String>();
+        pending.add(id);
+        while (!pending.isEmpty()) {
+            var next = pending.removeFirst();
+            if (!visited.add(next)) continue;
+            var step = workflow.step(next);
+            if (step.kind() == Workflow.Kind.HCS_PLATE && !step.settings().isEmpty()) return step;
+            workflow.links().stream().filter(link -> link.target().equals(next)).map(Workflow.Link::source).forEach(pending::add);
+        }
+        return null;
     }
 
     private void save(boolean chooseName) throws IOException {
@@ -406,8 +429,9 @@ public final class WorkflowWindow {
         var problems = workflow.issues(available::contains);
         var first = problems.values().stream().flatMap(List::stream)
                 .filter(issue -> issue.level().equals("error")).findFirst().orElse(null);
-        run.setDisable(isRunning() || images.isEmpty() || first != null);
-        run.setTooltip(images.isEmpty() ? new Tooltip("Choose project images first.") :
+        var needsImages = workflow.has(Workflow.Kind.INPUT) && images.isEmpty();
+        run.setDisable(isRunning() || needsImages || first != null);
+        run.setTooltip(needsImages ? new Tooltip("Choose project images first.") :
                 first == null ? null : new Tooltip(first.message()));
         if (endpoint == null) return;
         var data = new JsonObject();
@@ -424,6 +448,11 @@ public final class WorkflowWindow {
             node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || !step.adapterSettings().isEmpty());
             if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
+            node.addProperty("canRemove", !step.kind().isSource()
+                    || workflow.steps().stream().filter(other -> other.kind().isSource()).count() > 1);
+            if (step.kind() == Workflow.Kind.HCS_PLATE && step.settings().get("wells") instanceof JsonObject wells)
+                node.addProperty("hcsWells", wells.asMap().values().stream().filter(value -> value.isJsonObject()
+                        && value.getAsJsonObject().get("selected") instanceof JsonPrimitive p && p.isBoolean() && p.getAsBoolean()).count());
             node.addProperty("bypass", step.bypass());
             if (step.kind() == Workflow.Kind.INPUT) {
                 node.add("deleteDetections", step.settings().get("deleteDetections"));
@@ -593,14 +622,16 @@ public final class WorkflowWindow {
                 yield Workflow.JSON.toJsonTree(Map.of("saved", path.getFileName().toString()));
             }
             case "workflow_run" -> {
+                var path = Workflow.file(project.getPath(), args.get("name").getAsString());
+                var filename = path.getFileName().toString();
+                var next = Workflow.read(path);
+                if (next.has(Workflow.Kind.HCS_PLATE))
+                    throw new IllegalStateException("HCS Plate selects images by well. Review the selected wells and start the workflow in QuPath with Run workflow.");
                 var ids = args.getAsJsonArray("image_ids");
                 if (selectedImages().size() > 1 || ids.size() > 1)
                     throw new IllegalStateException("Multiple images are selected. Start the workflow in QuPath with Run workflow.");
                 if (ids.size() != 1)
                     throw new IllegalArgumentException("Choose one project image to run a workflow through MCP.");
-                var path = Workflow.file(project.getPath(), args.get("name").getAsString());
-                var filename = path.getFileName().toString();
-                var next = Workflow.read(path);
                 var id = ids.get(0).getAsString();
                 var entries = project.getImageList().stream().filter(entry -> entry.getID().equals(id)).toList();
                 if (entries.size() != 1) throw new IllegalArgumentException("Unknown project image ID.");

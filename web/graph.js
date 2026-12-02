@@ -6,7 +6,7 @@ const viewport = document.querySelector('#viewport');
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
-  INPUT: ['Project images', 'images'],
+  INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'],
   CALIBRATION: ['Calibration', 'ruler'], IMAGE_CHECK: ['Image Quality Check', 'check'],
   IMAGE_PREPARATION: ['Image Preparation', 'crop'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
@@ -249,13 +249,13 @@ function compose(kind, point) {
   if (model?.run?.state !== 'Running' && (!model?.availableKinds || model.availableKinds.includes(kind)))
     command('add',kind,Math.max(0, point.x),Math.max(0,point.y));
 }
-function updatePalette(available) {
-  const key = JSON.stringify(available);
+function updatePalette(available, hasProjectInput) {
+  const key = JSON.stringify([available, hasProjectInput]);
   if (key === paletteKey) return;
   paletteKey = key;
   palette.replaceChildren();
   for (const [kind,[label,mark]] of Object.entries(kinds)) {
-    if (kind === 'INPUT' || !available.includes(kind)) continue;
+    if ((kind === 'INPUT' && hasProjectInput) || !available.includes(kind)) continue;
     const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
     add.draggable = true;
     add.append(pictogram(mark,20),element('span','',label));
@@ -264,7 +264,7 @@ function updatePalette(available) {
   }
 }
 viewport.addEventListener('dragover',event => { event.preventDefault(); event.dataTransfer.dropEffect='copy'; });
-viewport.addEventListener('drop',event => { event.preventDefault(); const kind=event.dataTransfer.getData('text/plain'); if (kind in kinds && kind !== 'INPUT') compose(kind,intrinsic(event)); });
+viewport.addEventListener('drop',event => { event.preventDefault(); const kind=event.dataTransfer.getData('text/plain'); if (kind in kinds) compose(kind,intrinsic(event)); });
 
 function inputCleanup(node) {
   const detections = node.deleteDetections === true;
@@ -282,7 +282,7 @@ function labelStatus(node) {
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
-  if (current?.state === 'Done' && ['INPUT','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
+  if (current?.state === 'Done' && ['INPUT','HCS_PLATE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') {
@@ -290,6 +290,7 @@ function labelStatus(node) {
     return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
   }
   if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : 'Review order';
+  if (node.kind === 'HCS_PLATE' && node.hcsWells) return node.hcsWells + (node.hcsWells === 1 ? ' well selected' : ' wells selected');
   return node.configured ? 'Ready' : 'Set parameters';
 }
 function update(card,node) {
@@ -399,10 +400,10 @@ function draw() {
     card.addEventListener('click',()=>command('select',node.id));
     const head=element('div','head');
     head.append(pictogram(mark,25),element('strong','',label));
-    if (node.kind !== 'INPUT') {
+    if (node.canRemove || node.canBypass) {
       const actions=element('span','node-actions');
       if(node.canBypass) actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
-      actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
+      if (node.canRemove) actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
       head.append(actions);
     }
     head.addEventListener('pointerdown',event=>{
@@ -462,7 +463,7 @@ async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
   document.documentElement.classList.toggle('light',!next.dark);
-  updatePalette(next.availableKinds ?? Object.keys(kinds));
+  updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'));
   const key=JSON.stringify(next.workflow);
   if(model?.key===key) {
     model={...next,key};

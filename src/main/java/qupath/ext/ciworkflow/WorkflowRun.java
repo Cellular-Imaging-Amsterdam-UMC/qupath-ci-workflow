@@ -48,7 +48,7 @@ final class WorkflowRun {
         this.input = List.copyOf(input); this.changed = changed;
         this.workflowName = WorkflowRunDirectory.name(workflowName);
         order = workflow.order();
-        if (input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
+        if (workflow.has(Workflow.Kind.INPUT) && input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
         for (var step : order) {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
@@ -87,6 +87,7 @@ final class WorkflowRun {
     private void execute() {
         String current = null;
         var exportFolders = new ArrayList<Path>();
+        var runInputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
         var temporaryOutputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
         var started = java.time.Instant.now();
         String outcome = "Finished";
@@ -110,8 +111,20 @@ final class WorkflowRun {
                                 (fraction, message) -> progress(id, "Running", fraction, message, -1));
                         detail = removed.summary();
                     }
+                    input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
                     progress(current, "Done", 1, detail, 0);
+                    continue;
+                }
+                if (step.kind() == Workflow.Kind.HCS_PLATE) {
+                    var id = current;
+                    var folder = Files.createDirectory(output.resolve(id));
+                    progress(id, "Running", 0, "Reading selected wells", -1);
+                    var fields = invoke(step, List.of(), folder,
+                            (fraction, detail) -> progress(id, "Running", fraction, detail, -1));
+                    outputs.put(id, fields);
+                    fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
+                    progress(id, "Done", 1, fields.size() + " fields selected", 0);
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.SAVE_RESULTS) {
@@ -191,7 +204,7 @@ final class WorkflowRun {
                     report.remove("output");
                     report.addProperty("started", started.toString());
                     report.addProperty("finished", java.time.Instant.now().toString());
-                    report.add("inputs", Workflow.JSON.toJsonTree(input.stream().map(entry ->
+                    report.add("inputs", Workflow.JSON.toJsonTree(runInputs.values().stream().map(entry ->
                             Map.of("id", entry.getID(), "name", entry.getImageName())).toList()));
                     report.add("stepTypes", Workflow.JSON.toJsonTree(order.stream().collect(java.util.stream.Collectors.toMap(
                             Workflow.Step::id, step -> step.kind().label, (left, right) -> left, LinkedHashMap::new))));
@@ -357,6 +370,12 @@ final class WorkflowRun {
             var cause = underlying(error);
             return cause.getMessage() == null ? cause.toString() : cause.getMessage();
         }
+    }
+
+    @SuppressWarnings("unchecked")
+    static ImageData<BufferedImage> hcsExample(Workflow.Step step) throws Exception {
+        return (ImageData<BufferedImage>) adapter(Workflow.Kind.HCS_PLATE)
+                .getMethod("openExample", JsonObject.class).invoke(null, step.adapterSettings());
     }
 
     static JsonObject configure(QuPathGUI gui, javafx.stage.Window owner, Workflow.Step step, ImageData<BufferedImage> data) throws Exception {
