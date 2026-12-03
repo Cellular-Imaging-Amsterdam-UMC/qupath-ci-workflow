@@ -235,7 +235,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 && !source.bypass() && source.kind() == Kind.SEGMENTATION && !measurements(source))
             return "Enable shape and intensity measurements in segmentation to use its Measurements output.";
         if (port == Port.OBJECTS && source.kind() == Kind.HCS_PLATE && !source.importsHcsCells())
-            return "Enable Import QuPath cells in HCS Plate settings to use its Objects output.";
+            return "Enable Import segmentation labels in HCS Plate settings to use its Objects output.";
         return source.kind().label + " does not supply " + display(port)
                 + " to " + target.kind().label + ". Check the output and the connection.";
     }

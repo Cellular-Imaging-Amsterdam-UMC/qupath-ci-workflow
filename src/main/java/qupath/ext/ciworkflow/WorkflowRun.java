@@ -125,7 +125,11 @@ final class WorkflowRun {
                     var id = current;
                     var folder = Files.createDirectory(output.resolve(id));
                     progress(id, "Running", 0, "Reading selected wells", -1);
-                    BiConsumer<Double, String> notify = (fraction, detail) -> progress(id, "Running", fraction, detail, -1);
+                    var sourceSummary = new java.util.concurrent.atomic.AtomicReference<String>();
+                    BiConsumer<Double, String> notify = (fraction, detail) -> {
+                        if (fraction == 1.0) sourceSummary.set(detail);
+                        progress(id, "Running", fraction, detail, -1);
+                    };
                     List<ProjectImageEntry<BufferedImage>> fields;
                     if (step.importsHcsCells()) {
                         var source = invokeHcsSource(step, folder, notify);
@@ -136,8 +140,9 @@ final class WorkflowRun {
                     }
                     outputs.put(id, fields);
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
-                    var detail = fields.size() + " fields selected";
-                    if (step.importsHcsCells()) detail += " · " + hcsObjects.get(id).size() + " with cells";
+                    var detail = Files.isRegularFile(folder.resolve("hcs-input.json")) && sourceSummary.get() != null
+                            ? sourceSummary.get() : fields.size() + " fields selected";
+                    if (step.importsHcsCells()) detail += " · " + hcsObjects.get(id).size() + " with label coverage";
                     progress(id, "Done", 1, detail, 0);
                     continue;
                 }
@@ -191,6 +196,10 @@ final class WorkflowRun {
                 if (temporary) {
                     for (var entry : result)
                         if (!earlierImageIds.contains(entry.getID())) temporaryOutputs.put(entry.getID(), entry);
+                }
+                if (WorkflowTiming.followsInputOrder(step.kind())) {
+                    WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings);
+                    project.syncChanges();
                 }
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS)

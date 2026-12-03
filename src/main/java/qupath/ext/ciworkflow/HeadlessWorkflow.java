@@ -96,7 +96,15 @@ public final class HeadlessWorkflow {
         var steps = graph.steps().stream().map(step -> {
             var settings = step.settings().deepCopy();
             if (settings.has("python") && python != null && !python.isBlank()) settings.addProperty("python", python);
-            if (step.kind() == Workflow.Kind.HCS_PLATE) resolveFile(settings, "platePath", base);
+            if (step.kind() == Workflow.Kind.HCS_PLATE) {
+                resolveFile(settings, "platePath", base);
+                if (settings.get("platePaths") instanceof com.google.gson.JsonArray plates) {
+                    for (int i = 0; i < plates.size(); i++) {
+                        if (plates.get(i) instanceof com.google.gson.JsonPrimitive plate && plate.isString())
+                            plates.set(i, new com.google.gson.JsonPrimitive(resolvePath(plate.getAsString(), base)));
+                    }
+                }
+            }
             if (step.kind() == Workflow.Kind.SEGMENTATION) resolveFile(settings, "model", base);
             if (step.kind() == Workflow.Kind.DENOISE) resolveFile(settings, "weights", base);
             return new Workflow.Step(step.id(), step.kind(), step.x(), step.y(), settings, step.bypass());
@@ -106,10 +114,13 @@ public final class HeadlessWorkflow {
 
     private static void resolveFile(JsonObject settings, String key, Path base) {
         if (!settings.has(key) || !settings.get(key).isJsonPrimitive()) return;
-        var value = settings.get(key).getAsString();
-        if (value.isBlank()) return;
+        settings.addProperty(key, resolvePath(settings.get(key).getAsString(), base));
+    }
+
+    private static String resolvePath(String value, Path base) {
+        if (value.isBlank() || value.matches("(?is)^(https?|file):/.*")) return value;
         var path = Path.of(value);
-        if (!path.isAbsolute() && Files.exists(base.resolve(path))) settings.addProperty(key, base.resolve(path).normalize().toString());
+        return !path.isAbsolute() && Files.exists(base.resolve(path)) ? base.resolve(path).normalize().toString() : value;
     }
 
     private HeadlessWorkflow() {}

@@ -155,7 +155,9 @@ this entry point.
 
 ## HCS plates
 
-Install CI HCS OME-Zarr to use HCS Plate as a source. The step editor selects wells and their contents on a plate map or from a matrix or list CSV. Connect its Images output to processing steps. With CI HCS OME-Zarr 0.1.2 or newer, Import QuPath cells also adds an Objects output for the fields with saved cell objects. For a plate-only graph, remove the Project images source. Start the run in the QuPath dialog after checking the well selection. A local headless run can use the saved plate path with no image arguments when the graph uses HCS Plate alone.
+Incucyte fields retain their acquisition time coordinates. Image Preparation keeps T when cropping, selecting channels and projecting Z. Its OME-Zarr exports include `ci-timepoints.json` for exact coordinates, including irregular intervals. Times are restored in QuPath projects and by headless CI Workflow. The denoise, deconvolve and unmix workflow adapters preserve source times on corresponding project outputs. Use each object's T coordinate when combining longitudinal measurements.
+
+Install CI HCS to use **HCS Plate** as a source. The step editor lets you apply a single plate map or CSV template to replicate plates with matching dimensions. Connect **Images** to processing steps. **Import segmentation labels as QuPath objects** enables an **Objects** output for fields with cell masks or other available labels. The source skips unavailable plates, wells and fields, lists them in `hcs-input.json` and keeps the replicate number on each registered image. For a plate-only graph, remove the **Project images** source. Start the run in the QuPath dialog after checking the well selection. A local headless run can use the saved plate locations with no image arguments when the graph uses **HCS Plate** alone.
 
 Use **HCS Plate Quality** to check focus, intensity and clipping before segmentation. Connect **Annotations & detections** for cell counts and morphology. **Results** opens the well heatmap, row and column plots and the text summary. The step forwards the incoming HCS fields and stores field, well and gradient CSV tables.
 

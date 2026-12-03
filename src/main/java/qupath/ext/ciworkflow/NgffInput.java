@@ -54,7 +54,7 @@ final class NgffInput {
                 changed = true;
             }
             if (changed) data.updateServerMetadata(builder.build());
-            return changed;
+            return WorkflowTiming.restore(directory, data) || changed;
         } catch (RuntimeException error) {
             throw new IOException("Could not read OME-Zarr axis calibration in " + directory, error);
         }
