@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+For `CONFLUENCE`, read `qupath-ci-confluence`. Connect Images or Annotations & detections as appropriate. The Results port supplies field and well confluence tables to CI Analysis or Save Results. Keep replicate and acquisition time in the analysis.
+
 For Incucyte, use the saved plate ID and source plate map. Keep each field as a time series and group objects by their T coordinate. Keep calibrated acquisition times unless the user specifically requests changing them. CI DL Segmentation uses each supplied area annotation's Z and T, or every Z/T plane when no area annotations are present. CI Workflow reads exact time coordinates from `ci-timepoints.json` in OME-Zarr exports.
 
 Use `workflow_context` to get project entry IDs and saved filenames. Read an existing graph with `workflow_read`. Graph JSON v1 has `steps` with `id`, `kind`, `x`, `y`, `settings` and optional `bypass`, and `links` with `source`, `target` and `port`. Port values are `IMAGES`, `OBJECTS`, `MEASUREMENTS` and `RESULTS`. An omitted port means `IMAGES`.
@@ -24,10 +26,10 @@ Use `INPUT` for existing project images or `HCS_PLATE` for HCS sources. Both emi
 - FILTER_OBJECTS combines the supplied rules for `objectType`. Use an optional exact `sourceClass`, optional inclusive `minimum` or `maximum` with `valueSource` (MEASUREMENT, AREA_MICRONS, AREA_PIXELS), an exact `measurement` for the MEASUREMENT option, and `region` (ANY, INSIDE, OUTSIDE) with optional exact `annotationClass`. Location uses the object centroid and area annotations on the same Z/time plane. Set `action` to LABEL with `labelClass`, or to REMOVE to delete matching objects. Missing measurements or reference regions are skipped. Confirm intended removals before running.
 - MEASURE_OBJECTS, SPATIAL_MEASUREMENTS and FILTER_OBJECTS accept IMAGES, OBJECTS or MEASUREMENTS and emit OBJECTS and MEASUREMENTS. They save changes to the routed project entries and write per-image JSON reports.
 - GROOVY is the QuPath Script step. Read `qupath-ci-groovy` for script settings, execution and outputs. Place it before Analysis to save classifications or measurements that the analysis will read.
-- ANALYSIS uses a descriptive Python filename in `settings.scriptName` (for example `channel-1-cell-counts.py`) alongside the Python source in `settings.script`. Read the installed CI Analysis skill for the script contract and plot formats.
+- ANALYSIS uses a descriptive filename ending in `.py` or `.R` in `settings.scriptName` alongside the source in `settings.script`. Read the installed CI Analysis skill for the script contract and plot formats.
 - EXPORT writes optional OME-Zarr images (images), annotation instance labels (annotations), detection instance labels (detectionLabels), annotation CSV (annotationMeasurements), and detection CSV (detectionMeasurements). Label indices link mask IDs to QuPath object IDs.
 - SAVE_RESULTS accepts one or more RESULTS links from ANALYSIS steps. Optional text, tables, plots and images flags select loose files, defaulting to all four. Tables are saved as CSV, including TSV input tables. Set pdf to true for a combined PDF and use pdfText, pdfTables, pdfPlots and pdfImages to control its sections independently. New runs use <project>/ci-workflows/<workflow name>/runs/<date-time>.
-- OMERO_RESULTS publishes analysis files or routed images and objects to OMERO. Read `qupath-ci-omero` for destinations, OME-Zarr registration and ROI identity before configuring it.
+- OMERO_RESULTS (Send to OMERO) accepts only RESULTS from ANALYSIS. It attaches selected plots, CSV tables and console logs to the configured OMERO plate or dataset. Read `qupath-ci-omero` before configuring it.
 
 Save with `workflow_save`. Check `selected_image_ids` in `workflow_context` before starting a run.
 Use `workflow_run` only for one intended project image. If multiple images are selected or requested,

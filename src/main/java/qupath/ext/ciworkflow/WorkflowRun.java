@@ -55,7 +55,7 @@ final class WorkflowRun {
                 if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
                 adapter(step.kind());
                 if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS
-                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.adapterSettings().isEmpty())
+                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.kind() != Workflow.Kind.CONFLUENCE && step.adapterSettings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
                 var problem = settingsProblem(step);
                 if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);
@@ -151,22 +151,31 @@ final class WorkflowRun {
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.OMERO_RESULTS) {
-                    publishOmero(step, outputs, hcsObjects, exportFolders);
+                    publishOmero(step, exportFolders);
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
-                var qualityObjects = new LinkedHashSet<String>();
+                var objectInputs = new LinkedHashSet<String>();
+                boolean hasObjectConnection = false;
+                var incomingResults = new LinkedHashMap<String, Path>();
                 for (var link : workflow.links()) {
                     if (!link.target().equals(current)) continue;
+                    if (link.port() == Workflow.Port.RESULTS) {
+                        var archive = resultsArchive(link.source());
+                        if (archive != null) incomingResults.put(link.source(), archive);
+                        continue;
+                    }
                     var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
-                            ? hcsObjects.get(link.source()) : outputs.get(link.source());
+                            ? hcsObjects.get(link.source()) : outputs.getOrDefault(link.source(), List.of());
                     routed.forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
-                    if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY && link.port() == Workflow.Port.OBJECTS)
-                        routed.forEach(entry -> qualityObjects.add(entry.getID()));
+                    if (link.port() == Workflow.Port.OBJECTS) {
+                        hasObjectConnection = true;
+                        routed.forEach(entry -> objectInputs.add(entry.getID()));
+                    }
                 }
-                if (selected.isEmpty()) {
+                if (selected.isEmpty() && incomingResults.isEmpty()) {
                     outputs.put(current, List.of());
-                    progress(current, "Skipped", 1, "No images reached this step.", 0);
+                    progress(current, "Skipped", 1, "No input reached this step.", 0);
                     continue;
                 }
                 if (step.bypass()) {
@@ -183,16 +192,18 @@ final class WorkflowRun {
                 var earlierImageIds = temporary ? project.getImageList().stream().map(ProjectImageEntry::getID)
                         .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
                 var settings = step.adapterSettings();
-                if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
+                if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY || step.kind() == Workflow.Kind.CONFLUENCE && hasObjectConnection) {
                     settings = settings.deepCopy();
-                    settings.add("objectInputIds", Workflow.JSON.toJsonTree(qualityObjects));
+                    settings.add("objectInputIds", Workflow.JSON.toJsonTree(objectInputs));
                 }
-                var result = invoke(step, List.copyOf(selected.values()), folder, settings, (fraction, detail) -> {
+                BiConsumer<Double, String> notify = (fraction, detail) -> {
                     var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
                     var eta = selected.size() > 1 && fraction > 0 && fraction < 1
                             ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
                     progress(id, "Running", fraction, detail, eta);
-                });
+                };
+                var result = incomingResults.isEmpty() ? invoke(step, List.copyOf(selected.values()), folder, settings, notify)
+                        : invokeAnalysisWithResults(step, List.copyOf(selected.values()), incomingResults, folder, settings, notify);
                 if (temporary) {
                     for (var entry : result)
                         if (!earlierImageIds.contains(entry.getID())) temporaryOutputs.put(entry.getID(), entry);
@@ -208,9 +219,16 @@ final class WorkflowRun {
                     var path = folder.resolve("plate-quality.html");
                     if (Files.isRegularFile(path)) synchronized (this) { qualityResults.put(id, path); }
                 }
+                if (step.kind() == Workflow.Kind.CONFLUENCE) synchronized (this) {
+                    var report = folder.resolve("confluence.html");
+                    var archive = folder.resolve("confluence.zip");
+                    if (Files.isRegularFile(report)) qualityResults.put(id, report);
+                    if (Files.isRegularFile(archive)) analysisResults.put(id, archive);
+                }
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
+                    case CONFLUENCE -> "Confluence report saved";
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";
                     case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
@@ -289,14 +307,19 @@ final class WorkflowRun {
         return new OutputCleanup(remove.size(), retained);
     }
 
-    private void saveResults(Workflow.Step step, List<Path> summaryFolders) throws Exception {
-        var id = step.id();
+    private Map<String, Path> incomingResultArchives(String stepId) {
         var sources = new LinkedHashMap<String, Path>();
         for (var link : workflow.links()) {
-            if (!link.target().equals(id) || link.port() != Workflow.Port.RESULTS) continue;
+            if (!link.target().equals(stepId) || link.port() != Workflow.Port.RESULTS) continue;
             var archive = resultsArchive(link.source());
             if (archive != null) sources.put(link.source(), archive);
         }
+        return sources;
+    }
+
+    private void saveResults(Workflow.Step step, List<Path> summaryFolders) throws Exception {
+        var id = step.id();
+        var sources = incomingResultArchives(id);
         if (sources.isEmpty()) {
             progress(id, "Skipped", 1, "The connected analysis steps produced no results.", 0);
             return;
@@ -312,31 +335,25 @@ final class WorkflowRun {
                 : "Saved " + sources.size() + " analysis result sets", 0);
     }
 
-    private void publishOmero(Workflow.Step step, Map<String, List<ProjectImageEntry<BufferedImage>>> images,
-                              Map<String, List<ProjectImageEntry<BufferedImage>>> hcsObjects, List<Path> summaryFolders) throws Exception {
-        var archives = new LinkedHashMap<String, Path>();
-        var fields = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+    private void publishOmero(Workflow.Step step, List<Path> summaryFolders) throws Exception {
         var id = step.id();
-        for (var link : workflow.links()) {
-            if (!link.target().equals(id)) continue;
-            if (link.port() == Workflow.Port.RESULTS) {
-                var archive = resultsArchive(link.source());
-                if (archive != null) archives.put(link.source(), archive);
-            } else {
-                var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
-                        ? hcsObjects.get(link.source()) : images.getOrDefault(link.source(), List.of());
-                routed.forEach(entry -> fields.putIfAbsent(entry.getID(), entry));
-            }
+        var archives = incomingResultArchives(id);
+        if (archives.isEmpty()) {
+            progress(id, "Skipped", 1, "The connected CI Analysis steps produced no results.", 0);
+            return;
         }
         var folder = Files.createDirectory(output.resolve(id));
         summaryFolders.add(folder);
         progress(id, "Running", 0, "Preparing OMERO results", -1);
-        var message = (String) adapter(step.kind()).getMethod("publish", QuPathGUI.class, Project.class, List.class,
-                Map.class, JsonObject.class, Path.class, String.class, BooleanSupplier.class, BiConsumer.class)
-                .invoke(null, gui, project, List.copyOf(fields.values()), archives, step.adapterSettings(), folder, workflowName,
+        var message = (String) omeroPublishMethod(adapter(step.kind()))
+                .invoke(null, archives, step.adapterSettings(), folder, workflowName,
                         (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
                                 progress(id, "Running", fraction, detail, -1));
         progress(id, "Done", 1, message, 0);
+    }
+
+    private static java.lang.reflect.Method omeroPublishMethod(Class<?> type) throws NoSuchMethodException {
+        return type.getMethod("publish", Map.class, JsonObject.class, Path.class, String.class, BooleanSupplier.class, BiConsumer.class);
     }
 
     private static Throwable underlying(Throwable error) {
@@ -405,6 +422,20 @@ final class WorkflowRun {
                 .invoke(null, gui, owner, report);
     }
 
+    static void showConfluenceResults(QuPathGUI gui, javafx.stage.Window owner, Path report) throws ReflectiveOperationException {
+        adapter(Workflow.Kind.CONFLUENCE).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
+                .invoke(null, gui, owner, report);
+    }
+
+    @SuppressWarnings("unchecked")
+    private List<ProjectImageEntry<BufferedImage>> invokeAnalysisWithResults(Workflow.Step step,
+            List<ProjectImageEntry<BufferedImage>> entries, Map<String, Path> archives, Path folder, JsonObject settings,
+            BiConsumer<Double, String> progress) throws Exception {
+        return (List<ProjectImageEntry<BufferedImage>>) adapter(step.kind()).getMethod("runWithResults",
+                QuPathGUI.class, Project.class, List.class, Map.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
+                .invoke(null, gui, project, entries, archives, settings, folder, (BooleanSupplier) cancelled::get, progress);
+    }
+
     static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive) throws ReflectiveOperationException {
         adapter(Workflow.Kind.ANALYSIS).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
                 .invoke(null, gui, owner, archive);
@@ -426,7 +457,10 @@ final class WorkflowRun {
             return false;
         try {
             var type = Class.forName(kind.adapter, false, WorkflowRun.class.getClassLoader());
-            if (kind == Workflow.Kind.OMERO_RESULTS) return Boolean.TRUE.equals(type.getMethod("available").invoke(null));
+            if (kind == Workflow.Kind.OMERO_RESULTS) {
+                omeroPublishMethod(type);
+                return Boolean.TRUE.equals(type.getMethod("available").invoke(null));
+            }
             return true;
         } catch (ReflectiveOperationException | LinkageError error) {
             return false;

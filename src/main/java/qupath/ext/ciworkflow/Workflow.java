@@ -15,6 +15,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         INPUT("Project images", null),
         HCS_PLATE("HCS Plate", "qupath.ext.cihcs.WorkflowHcsPlate"),
         HCS_PLATE_QUALITY("HCS Plate Quality", "qupath.ext.cihcs.WorkflowHcsPlateQuality"),
+        CONFLUENCE("CI Confluence", "qupath.ext.ciconfluence.WorkflowConfluence"),
         IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
         IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
@@ -31,24 +32,25 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
         EXPORT("Export", "qupath.ext.cianalysis.ProjectExport"),
         SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults"),
-        OMERO_RESULTS("Send Results to OMERO", "qupath.ext.ciomero.WorkflowOmeroResults");
+        OMERO_RESULTS("Send to OMERO", "qupath.ext.ciomero.WorkflowOmeroResults");
         final String label;
         final String adapter;
         Kind(String label, String adapter) { this.label = label; this.adapter = adapter; }
         List<Port> inputs() {
             return switch (this) {
                 case INPUT, HCS_PLATE -> List.of();
-                case SAVE_RESULTS -> List.of(Port.RESULTS);
-                case OMERO_RESULTS -> List.of(Port.RESULTS, Port.IMAGES, Port.OBJECTS);
-                case ANALYSIS, EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
+                case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
+                case ANALYSIS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
+                case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
-                case IMAGE_PREPARATION, HCS_PLATE_QUALITY -> List.of(Port.IMAGES, Port.OBJECTS);
+                case IMAGE_PREPARATION, HCS_PLATE_QUALITY, CONFLUENCE -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
             };
         }
         List<Port> outputs() {
             return switch (this) {
                 case ANALYSIS -> List.of(Port.RESULTS);
+                case CONFLUENCE -> List.of(Port.IMAGES, Port.RESULTS);
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case PIXELS, HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
@@ -67,7 +69,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
                 case OMERO_RESULTS -> "CI OMERO";
-                case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER -> label;
+                case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
                 default -> null;
             };
         }
@@ -85,6 +87,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             if (bypass && !kind.canBypass())
                 throw new IllegalArgumentException("Only image processing steps can be bypassed.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
+            if (kind == Kind.OMERO_RESULTS) {
+                for (var key : List.of("zarr", "annotations", "detections", "rois", "dataset", "shared", "relative", "roiImage"))
+                    settings.remove(key);
+            }
         }
 
         JsonObject adapterSettings() {
@@ -128,6 +134,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             var target = lookup(nodes, link.target());
             return link.port() == Port.IMAGES && source.kind() == Kind.SEGMENTATION && target.kind() == Kind.ANALYSIS
                     ? new Link(link.source(), link.target(), Port.MEASUREMENTS) : link;
+        }).filter(link -> {
+            // Older Send to OMERO steps also had image and object inputs.
+            return lookup(nodes, link.target()).kind() != Kind.OMERO_RESULTS
+                    || (link.port() != Port.IMAGES && link.port() != Port.OBJECTS);
         }).distinct().toList();
         var ids = new HashSet<String>();
         if (steps.stream().noneMatch(step -> step.kind().isSource())
@@ -168,7 +178,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                         WorkflowRun.missingExtension(step.kind())));
             }
             if (!step.kind().isSource() && input.isEmpty()) {
-                nodeIssues.add(new Issue("error", "Connect an input for " + step.kind().label + "."));
+                var message = step.kind() == Kind.OMERO_RESULTS
+                        ? "Connect Results from CI Analysis to Send to OMERO."
+                        : "Connect an input for " + step.kind().label + ".";
+                nodeIssues.add(new Issue("error", message));
             }
             if (step.kind().isSource() && links.stream().noneMatch(link -> link.source().equals(id))) {
                 nodeIssues.add(new Issue("error", "Connect " + step.kind().label + " to a processing step."));
@@ -193,6 +206,8 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 var producer = step(link.source());
                 if (!step.kind().inputs().contains(link.port()) || !ports.get(link.source()).contains(link.port())) {
                     nodeIssues.add(new Issue("error", connectionProblem(step, producer, link.port())));
+                } else if (step.kind() == Kind.OMERO_RESULTS && producer.kind() != Kind.ANALYSIS) {
+                    nodeIssues.add(new Issue("error", "Connect Results from CI Analysis to Send to OMERO."));
                 }
                 if (segmented.contains(link.source())) segmented.add(id);
             }

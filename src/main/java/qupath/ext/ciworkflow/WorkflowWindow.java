@@ -205,6 +205,8 @@ public final class WorkflowWindow {
     private void connect(String from, String to, Workflow.Port port) {
         if (!workflow.step(from).outputs().contains(port) || !workflow.step(to).kind().inputs().contains(port))
             throw new IllegalArgumentException("Connect ports with the same data type.");
+        if (workflow.step(to).kind() == Workflow.Kind.OMERO_RESULTS && workflow.step(from).kind() != Workflow.Kind.ANALYSIS)
+            throw new IllegalArgumentException("Connect Results from CI Analysis to Send to OMERO.");
         var list = new ArrayList<>(workflow.links());
         list.add(new Workflow.Link(from, to, port));
         changed(new Workflow(1, workflow.steps(), list), to);
@@ -239,15 +241,23 @@ public final class WorkflowWindow {
         var entry = images.isEmpty() ? null : images.getFirst();
         var project = project();
         qupath.lib.images.ImageData<BufferedImage> data = null;
+        boolean resultTables = step.kind() == Workflow.Kind.ANALYSIS && workflow.links().stream()
+                .anyMatch(link -> link.target().equals(id) && link.port() == Workflow.Port.RESULTS);
         if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS && step.kind() != Workflow.Kind.GROOVY
                 && step.kind() != Workflow.Kind.HCS_PLATE && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
             var hcs = upstreamHcs(step.id());
             if (hcs != null) data = WorkflowRun.hcsExample(hcs);
             else if (entry != null) data = entry.readImageData();
-            else throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
+            else if (!resultTables) throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
         }
         try (var server = data == null ? null : data.getServer()) {
-            var settings = WorkflowRun.configure(gui, stage, step, data);
+            var configuredStep = step;
+            if (resultTables) {
+                var input = step.settings().deepCopy();
+                input.addProperty("_resultInputs", true);
+                configuredStep = new Workflow.Step(id, step.kind(), step.x(), step.y(), input, step.bypass());
+            }
+            var settings = WorkflowRun.configure(gui, stage, configuredStep, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
                 if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
                     settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
@@ -445,7 +455,8 @@ public final class WorkflowWindow {
             node.addProperty("missing", !available.contains(step.kind()));
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
-            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY || !step.adapterSettings().isEmpty());
+            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY
+                    || step.kind() == Workflow.Kind.CONFLUENCE || !step.adapterSettings().isEmpty());
             if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()
@@ -548,10 +559,11 @@ public final class WorkflowWindow {
     private void openResults(String id) throws ReflectiveOperationException {
         if (active == null) return;
         var kind = workflow.step(id).kind();
-        if (kind == Workflow.Kind.HCS_PLATE_QUALITY) {
+        if (kind == Workflow.Kind.HCS_PLATE_QUALITY || kind == Workflow.Kind.CONFLUENCE) {
             var report = active.qualityReport(id);
-            if (report == null) throw new IllegalStateException("This step has no quality report.");
-            WorkflowRun.showQualityResults(gui, stage, report);
+            if (report == null) throw new IllegalStateException("This step has no report.");
+            if (kind == Workflow.Kind.CONFLUENCE) WorkflowRun.showConfluenceResults(gui, stage, report);
+            else WorkflowRun.showQualityResults(gui, stage, report);
             return;
         }
         if (kind != Workflow.Kind.ANALYSIS) return;

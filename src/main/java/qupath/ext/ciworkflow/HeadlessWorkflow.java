@@ -49,6 +49,9 @@ public final class HeadlessWorkflow {
             if (contents.findAny().isPresent()) throw new IOException("Choose a new or empty project directory: " + directory);
         }
 
+        // Plate-only workflows can construct image servers directly. Initialize QuPath's
+        // builder serialization before the first project save as the desktop launcher does.
+        ImageServers.getServerBuilderFactory();
         var project = Projects.createProject(directory.toFile(), BufferedImage.class);
         stageClassifiers(file.getParent(), directory);
         var entries = new ArrayList<ProjectImageEntry<BufferedImage>>();
@@ -107,6 +110,7 @@ public final class HeadlessWorkflow {
             }
             if (step.kind() == Workflow.Kind.SEGMENTATION) resolveFile(settings, "model", base);
             if (step.kind() == Workflow.Kind.DENOISE) resolveFile(settings, "weights", base);
+            if (step.kind() == Workflow.Kind.CONFLUENCE) resolveFile(settings, "classifierFile", base);
             return new Workflow.Step(step.id(), step.kind(), step.x(), step.y(), settings, step.bypass());
         }).toList();
         return new Workflow(graph.version(), steps, graph.links());

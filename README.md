@@ -1,5 +1,7 @@
 # CI Workflow for QuPath 0.7
 
+[QuPath CI catalog and documentation](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/)
+
 Open **Extensions → CI Workflow → Open Workflow…** with a local project.
 On the **Project images** block, choose one or more images in QuPath's
 two-list selector. Move the images to process to the right-hand list.
@@ -36,7 +38,7 @@ image type except for old links from Segmentation to Analysis, which open as mea
 Run processes the complete input set at each step. Image sets flow along
 connections. A step with multiple incoming connections receives their union
 by project entry ID. Analysis writes script results to its Results socket. On multiple images it runs
-one Python script with the combined annotation and/or detection tables. The
+one Python or R script with the combined annotation and/or detection tables. The
 tables include the project image name and ID. Single-image runs also support
 image overlays.
 Two segmentation steps can feed the same Analysis measurement port. QuPath saves
@@ -59,8 +61,10 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | Spatial Measurements | Images, objects, or measurements | 2D distances to annotation boundaries or to other detections |
 | Filter and Label Objects | Images, objects, or measurements | Existing objects labelled or removed using class, value and location rules |
 | QuPath Script | Images, objects, or measurements | The same project entries after native Groovy updates |
-| CI Analysis | Image set with measurements | Script results and a CI Analysis run archive |
-| Save Results | Results from one or more CI Analysis steps | Text, tables, plots and images, plus an optional single PDF report |
+| CI Confluence | Images, with optional annotations and detections | The same images, field and well tables, and an interactive report |
+| CI Analysis | Images with measurements or connected Results tables | Script results and a CI Analysis run archive |
+| Save Results | Results from one or more analysis or confluence steps | Text, tables, plots and images, plus an optional single PDF report |
+| Send to OMERO | Results from CI Analysis | PNG/SVG plots, CSV tables and console logs attached to an OMERO plate or dataset |
 | Export | Image set or objects/measurements | OME-Zarr images and instance-label masks, CSV tables and run summaries |
 
 Use **QuPath Script** to edit the routed images' objects and measurements.
