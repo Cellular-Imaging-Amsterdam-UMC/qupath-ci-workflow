@@ -21,7 +21,8 @@ $env:TRANSFORMERS_OFFLINE = '1'
 $fixture = "$parent/qp-lessons/resources/QP-ML-Train-Nuclei-Example/R01.tif"
 & $env:QUPATH_FULL_PYTHON "$PSScriptRoot/headless-fixture.py" $run $fixture
 if ($LASTEXITCODE -ne 0) { exit $LASTEXITCODE }
-$app = "$root\QuPath-v0.7.0-Windows\app"
+$app = Join-Path $root 'QuPath-v0.7.1-Windows\app'
+if (!(Test-Path -LiteralPath $app)) { $app = Join-Path $root 'QuPath-v0.7.0-Windows\app' }
 $jvm = Join-Path $env:JAVA_HOME 'bin/java.exe'
 $log = "$run/headless.log"
 Write-Host $log

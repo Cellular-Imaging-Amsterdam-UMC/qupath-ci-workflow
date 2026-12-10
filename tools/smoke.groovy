@@ -645,7 +645,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
                 reverseAlpha:0,alphaLimit:0,iterations:0,clipNegative:true]],
         [id:'deconv',kind:'DECONVOLVE',x:430,y:90,settings:[outputFormat:'ome-tiff',iterations:2,device:'cpu']],
         [id:'pixel',kind:'PIXELS',x:635,y:90,settings:[classifier:'Workflow threshold',detections:false,
-                minimumArea:0,minimumHole:0]]],
+                minimumArea:0,minimumHole:0,measurements:true]]],
         links:[[source:'images',target:'calibrate'],[source:'calibrate',target:'unmix'],[source:'unmix',target:'deconv'],[source:'deconv',target:'pixel']]]
     assert tool('workflow_save',[name:'other-blocks',workflow:pipeline]).saved == 'other-blocks.json'
     assert runWorkflow('other-blocks',[fixtureEntry]).state == 'Running'
@@ -657,8 +657,14 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert tested.steps.every { id, state -> state.state == 'Done' && state.fraction == 1 }
     assert project.imageList.size() == 7
     def savedImage = project.imageList.last().readImageData()
-    try { assert !savedImage.hierarchy.annotationObjects.isEmpty() }
-    finally { savedImage.server.close() }
+    try {
+        def objects = savedImage.hierarchy.annotationObjects
+        assert !objects.isEmpty()
+        assert objects.every { object ->
+            object.measurementList.names.any { it.startsWith('Area ') } &&
+                    object.measurementList.names.any { it.endsWith(': Mean') }
+        }
+    } finally { savedImage.server.close() }
     def calibrated = fixtureEntry.readImageData()
     try {
         def pixel = calibrated.server.pixelCalibration
@@ -929,12 +935,28 @@ print("PIXEL_OBJECTS_OK")
             }
             if (className.endsWith('WorkflowUnmixing'))
                 assert popup.scene.root.lookupAll('.label').any { it.text == 'New Float32 OME-Zarr project image and JSON report' }
+            if (className.endsWith('WorkflowPixels')) {
+                def types = popup.scene.root.lookupAll('.radio-button')
+                assert types*.text.toSet() == ['Annotations', 'Detections'].toSet()
+                assert types.find { it.text == 'Annotations' }.selected
+                types.find { it.text == 'Detections' }.fire()
+                def options = popup.scene.root.lookupAll('.check-box')
+                assert options*.text.containsAll(['Split objects', 'Delete existing objects',
+                        'Create objects for ignored classes', 'Set new objects to selected', 'Add shape and intensity measurements'])
+                assert options.find { it.text == 'Add shape and intensity measurements' }.selected
+                options.find { it.text == 'Split objects' }.fire()
+            }
         }
         onFx { save.fire() }
         def saved = pending.get(35, TimeUnit.SECONDS)
         assert saved?.has(key)
         if (className.endsWith('WorkflowAnalysis')) assert saved.get('scriptName').asString == 'cell-counts-edited.py'
         if (className.endsWith('WorkflowDenoise')) assert saved.get('maxZ').asBoolean
+        if (className.endsWith('WorkflowPixels')) {
+            assert saved.get('detections').asBoolean
+            assert saved.get('split').asBoolean
+            assert saved.get('measurements').asBoolean
+        }
     }
     def exampleOne = project.imageList[2].readImageData()
     def exampleTwo = fixtureEntry.readImageData()

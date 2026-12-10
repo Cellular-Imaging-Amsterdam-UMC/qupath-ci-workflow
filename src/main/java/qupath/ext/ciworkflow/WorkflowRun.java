@@ -36,6 +36,9 @@ final class WorkflowRun {
     private final List<Workflow.Step> order;
     private final Map<String, Path> analysisResults = new LinkedHashMap<>();
     private final Map<String, Path> qualityResults = new LinkedHashMap<>();
+    private final Map<String, List<ProjectImageEntry<BufferedImage>>> interactiveInputs = new LinkedHashMap<>();
+    private final Map<String, Path> earlierArchives = new LinkedHashMap<>();
+    private final boolean analysisOnly;
     private Path output;
     private volatile String state = "Running";
     private String message = "";
@@ -45,17 +48,46 @@ final class WorkflowRun {
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
                 List<ProjectImageEntry<BufferedImage>> input, Runnable changed) {
+        this(gui, project, workflow, workflowName, input, changed, null);
+    }
+
+    WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
+                List<ProjectImageEntry<BufferedImage>> input, Runnable changed, WorkflowRun previous) {
         this.gui = gui; this.project = project; this.workflow = workflow;
         this.input = List.copyOf(input); this.changed = changed;
         this.workflowName = WorkflowRunDirectory.name(workflowName);
-        order = workflow.order();
-        if (workflow.has(Workflow.Kind.INPUT) && input.isEmpty()) throw new IllegalArgumentException("Choose one or more project images.");
+        analysisOnly = previous != null;
+        var ordered = workflow.order();
+        if (analysisOnly) {
+            var rerun = new HashSet<String>();
+            for (var step : ordered) {
+                if (step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS) continue;
+                var cached = previous.interactiveInputs(workflow, step.id());
+                if (cached.isEmpty()) continue;
+                interactiveInputs.put(step.id(), cached);
+                if (!step.adapterSettings().isEmpty()) rerun.add(step.id());
+            }
+            if (rerun.isEmpty()) throw new IllegalArgumentException("Configure an Interactive Analysis step with measurements from the last run.");
+            order = ordered.stream().filter(step -> rerun.contains(step.id()) ||
+                    step.kind() == Workflow.Kind.SAVE_RESULTS && workflow.links().stream()
+                            .anyMatch(link -> link.target().equals(step.id()) && rerun.contains(link.source()))).toList();
+            synchronized (previous) {
+                earlierArchives.putAll(previous.earlierArchives);
+                earlierArchives.putAll(previous.analysisResults);
+            }
+            rerun.forEach(earlierArchives::remove);
+        } else {
+            order = ordered;
+            if (workflow.has(Workflow.Kind.INPUT) && input.isEmpty())
+                throw new IllegalArgumentException("Choose one or more project images.");
+        }
         for (var step : order) {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
                 adapter(step.kind());
                 if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS
-                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.kind() != Workflow.Kind.CONFLUENCE && step.adapterSettings().isEmpty())
+                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.kind() != Workflow.Kind.CONFLUENCE
+                        && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS && step.adapterSettings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
                 var problem = settingsProblem(step);
                 if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);
@@ -72,6 +104,7 @@ final class WorkflowRun {
         var json = new JsonObject();
         json.addProperty("state", state);
         json.addProperty("workflowName", workflowName);
+        if (analysisOnly) json.addProperty("analysisOnly", true);
         json.addProperty("message", message);
         if (stoppedAt != null) json.addProperty("step", stoppedAt);
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
@@ -95,7 +128,7 @@ final class WorkflowRun {
         var temporaryOutputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
         var started = java.time.Instant.now();
         String outcome = "Finished";
-        String summary = "Workflow completed.";
+        String summary = analysisOnly ? "Analysis completed using measurements from the previous run." : "Workflow completed.";
         try {
             synchronized (this) {
                 output = WorkflowRunDirectory.create(project.getPath(), workflowName, started);
@@ -158,6 +191,12 @@ final class WorkflowRun {
                 var objectInputs = new LinkedHashSet<String>();
                 boolean hasObjectConnection = false;
                 var incomingResults = new LinkedHashMap<String, Path>();
+                if (analysisOnly) {
+                    interactiveInputs.getOrDefault(current, List.of()).forEach(entry -> {
+                        selected.putIfAbsent(entry.getID(), entry);
+                        runInputs.putIfAbsent(entry.getID(), entry);
+                    });
+                }
                 for (var link : workflow.links()) {
                     if (!link.target().equals(current)) continue;
                     if (link.port() == Workflow.Port.RESULTS) {
@@ -182,6 +221,13 @@ final class WorkflowRun {
                     outputs.put(current, List.copyOf(selected.values()));
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
+                }
+                if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS) {
+                    synchronized (this) { interactiveInputs.put(current, List.copyOf(selected.values())); }
+                    if (step.adapterSettings().isEmpty()) {
+                        progress(current, "Deferred", 1, "Open Settings to choose a plot.", 0);
+                        continue;
+                    }
                 }
                 var id = current;
                 long start = System.nanoTime();
@@ -213,7 +259,7 @@ final class WorkflowRun {
                     project.syncChanges();
                 }
                 outputs.put(id, result);
-                if (step.kind() == Workflow.Kind.ANALYSIS)
+                if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
                 if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
                     var path = folder.resolve("plate-quality.html");
@@ -227,6 +273,7 @@ final class WorkflowRun {
                 }
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
+                    case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case CONFLUENCE -> "Confluence report saved";
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
@@ -237,6 +284,10 @@ final class WorkflowRun {
                 progress(id, "Done", 1, detail, 0);
             }
             check();
+            synchronized (this) {
+                if (states.values().stream().anyMatch(value -> value.state().equals("Deferred")))
+                    summary += " Open Interactive Analysis settings to choose a chart.";
+            }
             if (!temporaryOutputs.isEmpty()) {
                 current = null;
                 var cleanup = gui == null ? removeTemporaryOutputs(temporaryOutputs) :
@@ -312,6 +363,7 @@ final class WorkflowRun {
         for (var link : workflow.links()) {
             if (!link.target().equals(stepId) || link.port() != Workflow.Port.RESULTS) continue;
             var archive = resultsArchive(link.source());
+            if (archive == null) archive = earlierArchives.get(link.source());
             if (archive != null) sources.put(link.source(), archive);
         }
         return sources;
@@ -414,6 +466,19 @@ final class WorkflowRun {
 
     synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
 
+    boolean canRerunAnalysis(Workflow editor) {
+        return !running() && editor.steps().stream().anyMatch(step -> step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+                && !step.adapterSettings().isEmpty() && !interactiveInputs(editor, step.id()).isEmpty());
+    }
+
+    synchronized List<ProjectImageEntry<BufferedImage>> interactiveInputs(Workflow editor, String stepId) {
+        var entries = interactiveInputs.getOrDefault(stepId, List.of());
+        if (entries.isEmpty()) return entries;
+        var previousLinks = workflow.links().stream().filter(link -> link.target().equals(stepId)).toList();
+        var currentLinks = editor.links().stream().filter(link -> link.target().equals(stepId)).toList();
+        return previousLinks.equals(currentLinks) ? entries : List.of();
+    }
+
     synchronized Path qualityReport(String step) { return qualityResults.get(step); }
 
     static void showQualityResults(QuPathGUI gui, javafx.stage.Window owner, Path report) throws ReflectiveOperationException {
@@ -505,6 +570,22 @@ final class WorkflowRun {
             settings.addProperty("scriptName", step.id() + ".groovy");
         return (JsonObject)adapter(step.kind()).getMethod("configure", QuPathGUI.class, javafx.stage.Window.class, ImageData.class, JsonObject.class)
                 .invoke(null, gui, owner, data, settings);
+    }
+
+    static JsonObject configureInteractive(QuPathGUI gui, javafx.stage.Window owner, Workflow.Step step,
+            ImageData<BufferedImage> sample, List<ProjectImageEntry<BufferedImage>> entries, Path archive) throws Exception {
+        var type = adapter(step.kind());
+        var settings = step.adapterSettings().deepCopy();
+        try {
+            return (JsonObject)type.getMethod("configureWithResults", QuPathGUI.class, javafx.stage.Window.class,
+                            ImageData.class, List.class, JsonObject.class, Path.class)
+                    .invoke(null, gui, owner, sample, entries, settings, archive);
+        } catch (NoSuchMethodException error) {
+            if (entries.isEmpty()) return configure(gui, owner, step, sample);
+            return (JsonObject)type.getMethod("configureFromRun", QuPathGUI.class, javafx.stage.Window.class,
+                            List.class, JsonObject.class)
+                    .invoke(null, gui, owner, entries, settings);
+        }
     }
 
     private static java.lang.reflect.Method hcsSourceMethod(Class<?> type) throws NoSuchMethodException {

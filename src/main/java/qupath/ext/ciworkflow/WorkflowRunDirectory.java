@@ -6,6 +6,7 @@ import java.nio.file.*;
 import java.time.Instant;
 import java.time.ZoneId;
 import java.time.format.DateTimeFormatter;
+import java.util.Comparator;
 import java.util.Locale;
 
 final class WorkflowRunDirectory {
@@ -29,6 +30,22 @@ final class WorkflowRunDirectory {
             var candidate = workflow.resolve(attempt == 1 ? stamp : stamp + "-" + attempt);
             try { return Files.createDirectory(candidate); }
             catch (FileAlreadyExistsException ignored) {}
+        }
+    }
+
+    static Path latestAnalysisArchive(Path project, String workflowName, String stepId) throws IOException {
+        var workflow = Workflow.projectDirectory(project).resolve(name(workflowName));
+        var runs = workflow.resolve("runs");
+        if (!Files.isDirectory(workflow, LinkOption.NOFOLLOW_LINKS)
+                || !Files.isDirectory(runs, LinkOption.NOFOLLOW_LINKS)) return null;
+        try (var directories = Files.list(runs)) {
+            return directories.filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .sorted(Comparator.reverseOrder())
+                    .map(path -> path.resolve(stepId))
+                    .filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
+                    .map(path -> path.resolve("analysis.zip"))
+                    .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
+                    .findFirst().orElse(null);
         }
     }
 

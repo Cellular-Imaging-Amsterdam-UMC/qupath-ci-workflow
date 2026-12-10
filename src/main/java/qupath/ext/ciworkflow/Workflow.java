@@ -30,6 +30,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         FILTER_OBJECTS("Filter and Label Objects", "qupath.ext.ciworkflow.WorkflowFilterObjects"),
         GROOVY("QuPath Script", "qupath.ext.ciworkflow.WorkflowGroovy"),
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
+        INTERACTIVE_ANALYSIS("Interactive Analysis", "qupath.ext.cianalysis.WorkflowInteractiveAnalysis"),
         EXPORT("Export", "qupath.ext.cianalysis.ProjectExport"),
         SAVE_RESULTS("Save Results", "qupath.ext.cianalysis.SaveResults"),
         OMERO_RESULTS("Send to OMERO", "qupath.ext.ciomero.WorkflowOmeroResults");
@@ -41,7 +42,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case INPUT, HCS_PLATE -> List.of();
                 case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
-                case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
+                case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS, INTERACTIVE_ANALYSIS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case IMAGE_PREPARATION, HCS_PLATE_QUALITY, CONFLUENCE -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
@@ -49,10 +50,11 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         }
         List<Port> outputs() {
             return switch (this) {
-                case ANALYSIS -> List.of(Port.RESULTS);
+                case ANALYSIS, INTERACTIVE_ANALYSIS -> List.of(Port.RESULTS);
                 case CONFLUENCE -> List.of(Port.IMAGES, Port.RESULTS);
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
-                case PIXELS, HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
+                case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
+                case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
@@ -61,13 +63,13 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         }
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
-        boolean canBypass() { return !isSource() && this != ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
+        boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
         String extensionMenu() {
             return switch (this) {
                 case HCS_PLATE, HCS_PLATE_QUALITY -> "CI HCS";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
-                case ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
+                case ANALYSIS, INTERACTIVE_ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
                 case OMERO_RESULTS -> "CI OMERO";
                 case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
                 default -> null;
@@ -228,11 +230,10 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 } catch (IllegalArgumentException error) {
                     nodeIssues.add(new Issue("error", error.getMessage()));
                 }
-                if (step.kind() == Kind.SEGMENTATION) {
-                    segmented.add(id);
-                    if (!measurements(step)) output.remove(Port.MEASUREMENTS);
-                }
-                if (step.importsHcsCells() || step.kind() == Kind.PIXELS || step.kind() == Kind.OBJECT_CLASSIFIER
+                if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS) && !measurements(step))
+                    output.remove(Port.MEASUREMENTS);
+                if (step.importsHcsCells() || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
+                        || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.SPATIAL_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
                 if (step.kind().producesProjectImages() && segmented.contains(id)) {
@@ -247,8 +248,9 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
 
     private static String connectionProblem(Step target, Step source, Port port) {
         if (port == Port.MEASUREMENTS && target.kind().inputs().contains(port)
-                && !source.bypass() && source.kind() == Kind.SEGMENTATION && !measurements(source))
-            return "Enable shape and intensity measurements in segmentation to use its Measurements output.";
+                && !source.bypass() && (source.kind() == Kind.SEGMENTATION || source.kind() == Kind.PIXELS)
+                && !measurements(source))
+            return "Enable shape and intensity measurements in " + source.kind().label + " to use its Measurements output.";
         if (port == Port.OBJECTS && source.kind() == Kind.HCS_PLATE && !source.importsHcsCells())
             return "Enable Import segmentation labels in HCS Plate settings to use its Objects output.";
         return source.kind().label + " does not supply " + display(port)
@@ -257,9 +259,11 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
 
     private static boolean measurements(Step step) {
         var engine = step.settings().get("engine");
-        if (engine != null && engine.isJsonPrimitive() && "SPOTIFLOW".equals(engine.getAsString())) return true;
+        if (step.kind() == Kind.SEGMENTATION && engine != null && engine.isJsonPrimitive()
+                && "SPOTIFLOW".equals(engine.getAsString())) return true;
         var value = step.settings().get("measurements");
-        return value == null ? !step.settings().isEmpty() : value.isJsonPrimitive() && value.getAsBoolean();
+        return value == null ? step.kind() == Kind.SEGMENTATION && !step.settings().isEmpty()
+                : value.isJsonPrimitive() && value.getAsBoolean();
     }
 
     private static String display(Port port) {

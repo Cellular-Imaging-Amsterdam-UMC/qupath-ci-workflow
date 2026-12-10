@@ -13,7 +13,7 @@ const kinds = {
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
   MEASURE_OBJECTS: ['Measure Objects', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
   FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], SPATIAL_MEASUREMENTS: ['Spatial Measurements', 'spatial'],
-  CONFLUENCE: ['CI Confluence', 'pixels'], GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'],
+  CONFLUENCE: ['CI Confluence', 'pixels'], GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send to OMERO', 'export']
 };
 const ports = {
@@ -281,6 +281,7 @@ function labelStatus(node) {
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
+  if (current?.state === 'Deferred') return node.configured ? 'Ready for next run' : current.message;
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
   if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','CONFLUENCE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS','OMERO_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
@@ -291,6 +292,7 @@ function labelStatus(node) {
   }
   if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : 'Review order';
   if (node.kind === 'HCS_PLATE' && node.hcsWells) return node.hcsWells + (node.hcsWells === 1 ? ' well selected' : ' wells selected');
+  if (!node.configured && node.kind === 'INTERACTIVE_ANALYSIS') return 'Run to collect measurements';
   return node.configured ? 'Ready' : 'Set parameters';
 }
 function update(card,node) {
@@ -424,7 +426,7 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
+    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
               ()=>command('results',node.id),'settings results'));

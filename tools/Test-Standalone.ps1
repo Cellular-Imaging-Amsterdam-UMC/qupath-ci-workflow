@@ -30,7 +30,9 @@ $log = Join-Path $test 'Smoke.log'
 Write-Host $log
 $arguments = @('-q', "-Dqupath.prefs.name=io.github.qupath/ci-workflow-test-$tag", "-Dqupath.cimcp.directory=$test\mcp",
     'script', (Join-Path $PSScriptRoot 'smoke.groovy'))
-& "$root\QuPath-v0.7.0-Windows\QuPath-0.7.0 (console).exe" @arguments *> $log
+$console = Join-Path $root 'QuPath-v0.7.1-Windows\QuPath-0.7.1 (console).exe'
+if (!(Test-Path -LiteralPath $console)) { $console = Join-Path $root 'QuPath-v0.7.0-Windows\QuPath-0.7.0 (console).exe' }
+& $console @arguments *> $log
 $code = $LASTEXITCODE
 Get-Content -LiteralPath $log -Tail 35
 if ($code -ne 0) { exit $code }

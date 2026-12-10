@@ -39,6 +39,7 @@ public final class WorkflowWindow {
     private final Button arrange = CiUi.button("Auto Arrange");
     private Workflow workflow = Workflow.example();
     private WorkflowRun active;
+    private final Button rerunAnalysis = CiUi.button("Run analysis only");
     private GraphEndpoint endpoint;
     private boolean dirty;
     private AutoCloseable mcpRegistration;
@@ -73,6 +74,9 @@ public final class WorkflowWindow {
         var help = button("AI Help", () -> WorkflowHelp.show(gui, stage));
         run.setId("workflow-run");
         run.setOnAction(event -> guard(() -> start(workflow, savedName == null ? name.getText() : savedName, selectedImages())));
+        rerunAnalysis.setId("workflow-rerun-analysis");
+        rerunAnalysis.setTooltip(new Tooltip("Run Interactive Analysis and its connected Save Results steps on the previous measurements."));
+        rerunAnalysis.setOnAction(event -> guard(this::rerunAnalysis));
         stop.setOnAction(event -> { if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
             var report = active.snapshot();
@@ -93,7 +97,7 @@ public final class WorkflowWindow {
         var controls = new HBox(8, newButton, load, recent, save, saveAs, arrange);
         var header = new VBox(9, identity, name, controls);
         header.getStyleClass().add("workflow-header");
-        var actions = new HBox(8, results, stop, run);
+        var actions = new HBox(8, results, stop, rerunAnalysis, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
         run.getStyleClass().add("workflow-run");
         var footer = new VBox(7, overall, status, actions);
@@ -239,16 +243,20 @@ public final class WorkflowWindow {
         if (!WorkflowRun.available(step.kind(), gui)) throw new IllegalStateException(WorkflowRun.missingExtension(step.kind()));
         if (step.kind() == Workflow.Kind.INPUT) { chooseImages(step); return; }
         var entry = images.isEmpty() ? null : images.getFirst();
+        var previousInputs = active != null && step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+                ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
         var project = project();
         qupath.lib.images.ImageData<BufferedImage> data = null;
         boolean resultTables = step.kind() == Workflow.Kind.ANALYSIS && workflow.links().stream()
                 .anyMatch(link -> link.target().equals(id) && link.port() == Workflow.Port.RESULTS);
-        if (step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS && step.kind() != Workflow.Kind.GROOVY
-                && step.kind() != Workflow.Kind.HCS_PLATE && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
+        if (previousInputs.isEmpty() && step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS
+                && step.kind() != Workflow.Kind.GROOVY && step.kind() != Workflow.Kind.HCS_PLATE
+                && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
             var hcs = upstreamHcs(step.id());
             if (hcs != null) data = WorkflowRun.hcsExample(hcs);
             else if (entry != null) data = entry.readImageData();
-            else if (!resultTables) throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
+            else if (!resultTables && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS)
+                throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
         }
         try (var server = data == null ? null : data.getServer()) {
             var configuredStep = step;
@@ -257,13 +265,23 @@ public final class WorkflowWindow {
                 input.addProperty("_resultInputs", true);
                 configuredStep = new Workflow.Step(id, step.kind(), step.x(), step.y(), input, step.bypass());
             }
-            var settings = WorkflowRun.configure(gui, stage, configuredStep, data);
+            var settings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+                    ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
+                    : WorkflowRun.configure(gui, stage, configuredStep, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
                 if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
                     settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
+                boolean saveSettings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && savedName != null && !dirty;
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
+                if (saveSettings) save(false);
             }
         }
+    }
+
+    private java.nio.file.Path interactiveArchive(Project<BufferedImage> project, String id) throws IOException {
+        var current = active == null ? null : active.resultsArchive(id);
+        if (current != null || savedName == null) return current;
+        return WorkflowRunDirectory.latestAnalysisArchive(project.getPath(), savedName, id);
     }
 
     private Workflow.Step upstreamHcs(String id) {
@@ -408,6 +426,16 @@ public final class WorkflowWindow {
 
     private boolean isRunning() { return active != null && active.running(); }
 
+    private void rerunAnalysis() {
+        var previous = active;
+        if (previous == null || !previous.canRerunAnalysis(workflow))
+            throw new IllegalStateException("Configure Interactive Analysis after a workflow run with measurements.");
+        active = new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
+                List.of(), this::updateProgress, previous);
+        updateProgress();
+        active.start();
+    }
+
     private void start(Workflow graph, String workflowName, List<ProjectImageEntry<BufferedImage>> entries) {
         if (isRunning()) throw new IllegalStateException("A workflow is already running.");
         var project = project();
@@ -434,6 +462,7 @@ public final class WorkflowWindow {
     }
 
     private void render() {
+        rerunAnalysis.setDisable(active == null || !active.canRerunAnalysis(workflow));
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
         var problems = workflow.issues(available::contains);
@@ -566,9 +595,9 @@ public final class WorkflowWindow {
             else WorkflowRun.showQualityResults(gui, stage, report);
             return;
         }
-        if (kind != Workflow.Kind.ANALYSIS) return;
+        if (kind != Workflow.Kind.ANALYSIS && kind != Workflow.Kind.INTERACTIVE_ANALYSIS) return;
         var archive = active.resultsArchive(id);
-        if (archive == null) throw new IllegalStateException("This step has no script results.");
+        if (archive == null) throw new IllegalStateException("This step has no analysis results.");
         WorkflowRun.showResults(gui, stage, archive);
     }
 
