@@ -55,7 +55,7 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | CI Deconvolve | Image set | Deconvolved project entries |
 | CI Spectral Unmixing | Image set with compatible fluorescence channels | Unmixed project entries and JSON reports |
 | CI DL Segmentation | Image set | Objects and measurements associated with the project entries |
-| Interactive Analysis | Images, objects, or measurements | PNG and SVG plots through Results. Run once with empty settings to prepare measurements, then open Settings to design the chart using that run's images. Settings also shows the last archived plots and tables. Generate plot previews edits to the selected plot. **Run analysis only** reuses those inputs and runs the configured Interactive Analysis steps and their connected Save Results steps. |
+| Interactive Analysis | Images, objects, or measurements | PNG and SVG plots through Results. Install CI Analysis 0.5.8 or later for the released step. Run once with empty settings to prepare measurements, then open Settings to design the chart using that run's images. Settings also shows the last archived plots and tables. Generate plot previews edits to the selected plot. **Run analysis only** reuses those inputs and runs the configured Interactive Analysis steps and their connected Save Results steps. |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same images, new annotations or detections, and optional shape and intensity measurements |
 | CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
 | Measure Objects | Images, objects, or measurements | Native shape and channel intensity measurements on existing objects |
