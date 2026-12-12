@@ -103,14 +103,19 @@ public final class WorkflowImagePreparation {
                     var path = folder.resolve(String.format(Locale.ROOT, "%04d-%04d-prepared.ome.zarr", i + 1, n + 1));
                     try {
                         new PyramidalOMEZarrWriter.Builder(transformed).tileSize(256)
-                                .onProgress(fraction -> WorkflowImageSettings.check(cancelled))
+                                .onProgress(fraction -> {
+                                    if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("Workflow stopped.");
+                                })
                                 .build(path.toString()).writeImage();
+                        WorkflowImageSettings.check(cancelled);
                         WorkflowTiming.write(path, source.getPixelCalibration(), transformed.nTimepoints());
                     } finally {
                         if (transformed != source) transformed.close();
                     }
                     try (var exported = ImageServers.buildServer(path.toUri())) {
-                        generated.add(new Prepared(entry.getImageName() + " · " + region.label() + "Prepared", exported.getBuilder(),
+                        // A nested .zarr token in the derived name makes downstream writers split the path too early.
+                        var stem = entry.getImageName().replaceAll("(?i)(?:\\.ome)?\\.zarr\\b", "");
+                        generated.add(new Prepared(stem + " · " + region.label() + "Prepared", exported.getBuilder(),
                                 exported.isRGB() ? data.getImageType()
                                         : data.isFluorescence() ? ImageData.ImageType.FLUORESCENCE : ImageData.ImageType.OTHER,
                                 exported.isRGB() ? data.getColorDeconvolutionStains() : null, path,

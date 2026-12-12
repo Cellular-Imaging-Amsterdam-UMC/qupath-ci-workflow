@@ -3,6 +3,13 @@ import stepIcons from './step-icons.json';
 
 const board = document.querySelector('#board');
 const viewport = document.querySelector('#viewport');
+const surface = document.querySelector('#surface');
+const zoomIn = document.querySelector('#zoom-in');
+const zoomOut = document.querySelector('#zoom-out');
+const zoomReset = document.querySelector('#zoom-reset');
+const minZoom = 0.1;
+let zoom = 1;
+let pan = null;
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
@@ -11,8 +18,8 @@ const kinds = {
   IMAGE_PREPARATION: ['Image Preparation', 'crop'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
-  MEASURE_OBJECTS: ['Measure Objects', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
-  FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], SPATIAL_MEASUREMENTS: ['Spatial Measurements', 'spatial'],
+  MEASURE_OBJECTS: ['Measurements', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
+  FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
   CONFLUENCE: ['CI Confluence', 'pixels'], GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send to OMERO', 'export']
 };
@@ -104,17 +111,70 @@ function button(mark, label, action, cls) {
 function cardHeights() {
   return new Map(Array.from(board.querySelectorAll('.node'), card => [card.dataset.node, card.offsetHeight]));
 }
+function contentSize(heights) {
+  return {
+    w: Math.max(1, ...nodes.map(node => node.x + width + arrangeMargin)),
+    h: Math.max(1, ...nodes.map(node => node.y + heights.get(node.id) + arrangeMargin))
+  };
+}
 function layoutBounds(heights) {
-  const w = Math.max(viewport.clientWidth, ...nodes.map(n => n.x + width + arrangeMargin));
-  const h = Math.max(viewport.clientHeight, ...nodes.map(n => n.y + heights.get(n.id) + arrangeMargin));
-  board.style.width = w + 'px';
-  board.style.height = h + 'px';
-  return [w, h];
+  const size = contentSize(heights);
+  const w = Math.max(viewport.clientWidth, Math.ceil(size.w * zoom));
+  const h = Math.max(viewport.clientHeight, Math.ceil(size.h * zoom));
+  surface.style.width = w + 'px';
+  surface.style.height = h + 'px';
+  board.style.width = w / zoom + 'px';
+  board.style.height = h / zoom + 'px';
 }
 function intrinsic(event) {
   const bounds = board.getBoundingClientRect();
-  return {x:event.clientX - bounds.left, y:event.clientY - bounds.top};
+  return {x:(event.clientX - bounds.left) / zoom, y:(event.clientY - bounds.top) / zoom};
 }
+function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
+  if (drag || wire?.point || pan) return;
+  const previous = zoom;
+  zoom = Math.max(minZoom, Math.min(1, Math.round(value * 1000) / 1000));
+  const left = (viewport.scrollLeft + x) * zoom / previous - x;
+  const top = (viewport.scrollTop + y) * zoom / previous - y;
+  board.style.transform = 'scale(' + zoom + ')';
+  board.style.setProperty('--port-scale', Math.min(1.38, 1 / zoom));
+  board.classList.toggle('compact', zoom < 0.72);
+  board.classList.toggle('overview', zoom < 0.55);
+  zoomReset.textContent = Math.round(100 * zoom) + '%';
+  zoomIn.disabled = zoom >= 1;
+  zoomOut.disabled = zoom <= minZoom;
+  layoutBounds(cardHeights());
+  viewport.scrollLeft = left;
+  viewport.scrollTop = top;
+  drawEdges();
+}
+function fitGraph() {
+  const size = contentSize(cardHeights());
+  setZoom(Math.min((viewport.offsetWidth - 16) / size.w, (viewport.offsetHeight - 16) / size.h), 0, 0);
+  viewport.scrollLeft = viewport.scrollTop = 0;
+  paint();
+}
+zoomIn.addEventListener('click', () => setZoom(zoom * 1.2));
+zoomOut.addEventListener('click', () => setZoom(zoom / 1.2));
+zoomReset.addEventListener('click', () => setZoom(1));
+document.querySelector('#zoom-fit').addEventListener('click', fitGraph);
+viewport.addEventListener('wheel', event => {
+  if (!event.deltaY || event.shiftKey) return;
+  event.preventDefault();
+  const bounds = viewport.getBoundingClientRect();
+  setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX - bounds.left, event.clientY - bounds.top);
+}, {passive:false});
+viewport.addEventListener('pointerdown', event => {
+  if (event.button !== 0 || ![board, surface].includes(event.target) || wire || drag) return;
+  viewport.setPointerCapture(event.pointerId);
+  pan = {x:event.clientX, y:event.clientY, left:viewport.scrollLeft, top:viewport.scrollTop};
+  viewport.classList.add('panning');
+});
+viewport.addEventListener('lostpointercapture', () => {
+  pan = null;
+  viewport.classList.remove('panning');
+});
+viewport.addEventListener('scroll', paint);
 function pinKey(id, side, type) {
   return id + '/' + side + '/' + type;
 }
@@ -123,8 +183,8 @@ function pinPositions() {
   return new Map(Array.from(board.querySelectorAll('.socket'), socket => {
     const {step, side, port} = socket.dataset;
     const rect = socket.getBoundingClientRect();
-    return [pinKey(step, side, port), {x:rect.left + rect.width / 2 - origin.left,
-      y:rect.top + rect.height / 2 - origin.top}];
+    return [pinKey(step, side, port), {x:(rect.left + rect.width / 2 - origin.left) / zoom,
+      y:(rect.top + rect.height / 2 - origin.top) / zoom}];
   }));
 }
 function pin(pins, node, type, side) {
@@ -135,7 +195,7 @@ function pin(pins, node, type, side) {
 }
 function curve(context, from, to, color, dashed, turnY = null) {
   context.strokeStyle = color;
-  context.lineWidth = 2;
+  context.lineWidth = Math.max(2, 1.6 / zoom);
   context.setLineDash(dashed ? [5,4] : []);
   context.beginPath();
   context.moveTo(from.x,from.y);
@@ -158,16 +218,25 @@ function drawEdges() {
   const canvas = board.querySelector('.wires');
   if (!canvas) return;
   const heights = cardHeights();
-  const [w,h] = drag || wire?.point ? [board.clientWidth,board.clientHeight] : layoutBounds(heights);
+  layoutBounds(heights);
+  // Paint only the visible area, even for workflows spanning thousands of pixels.
+  const w = viewport.clientWidth + 4;
+  const h = viewport.clientHeight + 4;
+  const left = viewport.scrollLeft / zoom, top = viewport.scrollTop / zoom;
   const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
-  const pixelW=Math.round(w*ratio), pixelH=Math.round(h*ratio);
-  if(canvas.width!==pixelW || canvas.height!==pixelH){
-    canvas.width=pixelW; canvas.height=pixelH;
-    canvas.style.width=w+'px'; canvas.style.height=h+'px';
+  const pixelW = Math.round(w * ratio), pixelH = Math.round(h * ratio);
+  if (canvas.width !== pixelW || canvas.height !== pixelH) {
+    canvas.width = pixelW;
+    canvas.height = pixelH;
   }
+  canvas.style.left = left + 'px';
+  canvas.style.top = top + 'px';
+  canvas.style.width = w / zoom + 'px';
+  canvas.style.height = h / zoom + 'px';
   const context = canvas.getContext('2d');
-  context.setTransform(ratio,0,0,ratio,0,0);
-  context.clearRect(0,0,w,h);
+  context.setTransform(1, 0, 0, 1, 0, 0);
+  context.clearRect(0, 0, pixelW, pixelH);
+  context.setTransform(ratio * zoom, 0, 0, ratio * zoom, -left * ratio * zoom, -top * ratio * zoom);
   const pins = pinPositions();
   const rowBottoms = new Map();
   for (const node of nodes) {
@@ -202,7 +271,7 @@ function arrange() {
   const ordered = model.arrangeOrder;
   if (!ordered?.length || ordered.some(id => !heights.has(id))) return;
   // Reserve room for a vertical scrollbar even if the current layout does not have one.
-  const usableWidth = viewport.offsetWidth - 16 - 2 * arrangeMargin;
+  const usableWidth = (viewport.offsetWidth - 16) / zoom - 2 * arrangeMargin;
   const step = width + horizontalGap;
   const maxColumns = Math.floor((8000 - arrangeMargin) / step) + 1;
   let columns = Math.max(1, Math.min(ordered.length, maxColumns, Math.floor((usableWidth + horizontalGap) / step)));
@@ -219,7 +288,7 @@ function arrange() {
     columns++;
   }
   const totalHeight = heightAboveLastRow + rowHeights.at(-1);
-  const freeHeight = viewport.clientHeight - 2 * arrangeMargin - totalHeight;
+  const freeHeight = viewport.clientHeight / zoom - 2 * arrangeMargin - totalHeight;
   const gaps = Math.max(1, rows.length - 1);
   const coordinateLimit = Math.floor((8000 - arrangeMargin - heightAboveLastRow) / gaps);
   const gap = Math.max(minRowGap, Math.min(72, coordinateLimit, Math.floor(freeHeight / gaps)));
@@ -236,20 +305,20 @@ function arrange() {
 window.addEventListener('workflow-arrange', arrange);
 function nextLocation() {
   for (let row = 0; row < 16; row++) {
-    const y = viewport.scrollTop + 42 + row*180;
+    const y = viewport.scrollTop / zoom + 42 + row*180;
     for (let col = 0; col < 3; col++) {
-      const x = viewport.scrollLeft + 30 + col*238;
+      const x = viewport.scrollLeft / zoom + 30 + col*238;
       if (!nodes.some(node => Math.abs(node.x-x)<width+15 && Math.abs(node.y-y)<150)) return {x,y};
     }
   }
-  return {x:viewport.scrollLeft + 30,y:viewport.scrollTop + 42};
+  return {x:viewport.scrollLeft / zoom + 30,y:viewport.scrollTop / zoom + 42};
 }
 
 function compose(kind, point) {
   if (model?.run?.state !== 'Running' && (!model?.availableKinds || model.availableKinds.includes(kind)))
-    command('add',kind,Math.max(0, point.x),Math.max(0,point.y));
+    command('add',kind,Math.max(12, point.x),Math.max(0,point.y));
 }
-function updatePalette(available, hasProjectInput) {
+function updatePalette(available, hasProjectInput, categories) {
   const key = JSON.stringify([available, hasProjectInput]);
   if (key === paletteKey) return;
   paletteKey = key;
@@ -257,6 +326,7 @@ function updatePalette(available, hasProjectInput) {
   for (const [kind,[label,mark]] of Object.entries(kinds)) {
     if ((kind === 'INPUT' && hasProjectInput) || !available.includes(kind)) continue;
     const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
+    add.dataset.category = categories[kind];
     add.draggable = true;
     add.append(pictogram(mark,20),element('span','',label));
     add.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain',kind); event.dataTransfer.effectAllowed='copy'; });
@@ -304,7 +374,7 @@ function update(card,node) {
   card.classList.toggle('selected',model.selection === node.id);
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
-  card.title = [current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
+  card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
   for (const control of card.querySelectorAll('button')) control.disabled = model.run?.state === 'Running';
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
@@ -358,7 +428,9 @@ function makePort(node,type,side,index) {
   if (side==='output') hit.addEventListener('pointerdown',event => {
     if (event.button===0) { event.preventDefault(); beginWire(node,type,intrinsic(event)); }
   });
-  const label = element('span','port-name',name);
+  const paired = node.inputs.OBJECTS && node.outputs.OBJECTS;
+  const label = element('span','port-name',type === 'OBJECTS' && paired ? 'Objects' : name);
+  label.title = name;
   port.append(...(side==='input' ? [hit,label] : [label,hit]));
   return port;
 }
@@ -367,11 +439,16 @@ function paint() {
   paintFrame=requestAnimationFrame(()=>{paintFrame=0;drawEdges();});
 }
 viewport.addEventListener('pointermove',event => {
+  if (pan) {
+    viewport.scrollLeft = pan.left + pan.x - event.clientX;
+    viewport.scrollTop = pan.top + pan.y - event.clientY;
+    return;
+  }
   if (wire?.point) { wire.point=intrinsic(event); paint(); }
   if (!drag) return;
-  const x = Math.max(0,drag.x + event.clientX - drag.cx);
-  const y = Math.max(0,drag.y + event.clientY - drag.cy);
-  if (Math.abs(x-drag.x)+Math.abs(y-drag.y)<4 && !drag.moved) return;
+  const x = Math.max(12, Math.min(8000, drag.x + (event.clientX - drag.cx) / zoom));
+  const y = Math.max(0, Math.min(8000, drag.y + (event.clientY - drag.cy) / zoom));
+  if ((Math.abs(x-drag.x)+Math.abs(y-drag.y))*zoom<4 && !drag.moved) return;
   drag.moved=true;
   Object.assign(drag.node,{x,y});
   drag.card.style.transform='translate('+x+'px,'+y+'px)';
@@ -399,6 +476,7 @@ function draw() {
     const [label,mark] = kinds[node.kind];
     const card = element('article','node');
     card.dataset.node=node.id;
+    card.dataset.category=model.categories[node.kind];
     card.setAttribute('aria-label',label);
     card.style.transform='translate('+node.x+'px,'+node.y+'px)';
     card.addEventListener('click',()=>command('select',node.id));
@@ -467,7 +545,7 @@ async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
   document.documentElement.classList.toggle('light',!next.dark);
-  updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'));
+  updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'), next.categories);
   const key=JSON.stringify(next.workflow);
   if(model?.key===key) {
     model={...next,key};
@@ -503,7 +581,8 @@ async function render(raw) {
   draw();
   send('rendered',String(nodes.length)).catch(()=>{});
 }
-window.addEventListener('resize',drawEdges);
+window.addEventListener('resize', paint);
+new ResizeObserver(paint).observe(viewport);
 async function poll() {
   try{
     const response=await fetch('state',{cache:'no-store'});

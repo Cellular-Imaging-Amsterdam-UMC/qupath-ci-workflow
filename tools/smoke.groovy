@@ -70,6 +70,28 @@ try {
     }
     assert nodeCount
     assert onFx { !window.icons.isEmpty() }
+    onFx {
+        def zoomChecks = graph.engine.executeScript("""
+            (() => {
+              const get = selector => document.querySelector(selector);
+              const nodes = [...document.querySelectorAll('.node')];
+              const palette = [...document.querySelectorAll('.palette-card')];
+              if (nodes.concat(palette).some(node => !node.dataset.category)) return 'uncategorized';
+              const original = get('.node').getBoundingClientRect().width;
+              for (let i=0; i<10; i++) get('#zoom-out').click();
+              if (get('.node').getBoundingClientRect().width >= original/2) return 'scale';
+              if (getComputedStyle(get('.head strong')).visibility !== 'hidden') return 'labels';
+              const canvas = get('.wires');
+              if (!canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some(value => value))
+                return 'wires';
+              get('#zoom-fit').click();
+              get('#zoom-reset').click();
+              get('#zoom-in').click();
+              return get('#zoom-reset').textContent === '100%' && get('#zoom-in').disabled ? 'ok' : 'reset';
+            })()
+        """)
+        assert zoomChecks == 'ok' : zoomChecks
+    }
     println 'WORKFLOW_RETE_OK'
     def baseUrl = onFx { graph.engine.location }
     def nativeWindow = { String title ->
@@ -928,6 +950,10 @@ print("PIXEL_OBJECTS_OK")
             def cancel = popup.scene.root.lookupAll('.button').find { it instanceof Button && it.text == 'Cancel' }
             assert cancel != null && Math.abs(save.height - cancel.height) < 1.5
             assertLabelsFit(popup.scene.root, title)
+            if (className.endsWith('WorkflowMeasureObjects')) {
+                assert popup.scene.root.lookupAll('.check-box')*.text.toSet() == ['Shape features','Intensity features'].toSet()
+                assert popup.scene.root.lookupAll('.text-field').empty
+            }
             if (className.endsWith('WorkflowDenoise')) {
                 def projection = popup.scene.root.lookupAll('.check-box').find { it.text == 'Create max-Z projection' }
                 assert !projection.disabled
@@ -1033,12 +1059,12 @@ print("PIXEL_OBJECTS_OK")
                          minimum:120,maximum:120,region:'INSIDE',annotationClass:'Tissue',action:'LABEL',labelClass:'Positive']
     def objectUi = objectFixture.readImageData()
     try {
-        inspectSettings('qupath.ext.ciworkflow.WorkflowMeasureObjects','Measure Objects',objectUi,measures,'channels')
-        inspectSettings('qupath.ext.ciworkflow.WorkflowSpatialMeasurements','Spatial Measurements',objectUi,boundary,'mode')
+        inspectSettings('qupath.ext.ciworkflow.WorkflowMeasureObjects','Measurements',objectUi,measures,'shape')
+        inspectSettings('qupath.ext.ciworkflow.WorkflowExtraMeasurements','Extra Measurements',objectUi,boundary,'mode')
         inspectSettings('qupath.ext.ciworkflow.WorkflowFilterObjects','Filter and Label Objects',objectUi,labelSettings,'action')
     } finally { objectUi.server.close() }
     assert onFx { gui.openImageEntry(objectFixture) }
-    def objectKinds = ['MEASURE_OBJECTS','SPATIAL_MEASUREMENTS','FILTER_OBJECTS']
+    def objectKinds = ['MEASURE_OBJECTS','EXTRA_MEASUREMENTS','FILTER_OBJECTS']
     def availableObjectSteps = tool('workflow_context',[:]).step_kinds.findAll { it.kind in objectKinds }
     assert availableObjectSteps.size() == 3 && availableObjectSteps.every {
         it.inputs == ['IMAGES','OBJECTS','MEASUREMENTS'] && it.outputs == ['OBJECTS','MEASUREMENTS']
@@ -1073,10 +1099,10 @@ print("OBJECT_STEP_PIPELINE_OK")
     def objectRun = Path.of(processed.output)
     assert objectRun.parent == projectFolder.resolve('ci-workflows/native-object-step-pipeline/runs')
     def report = { folder, String relative -> json.fromJson(Files.readString(folder.resolve(relative)), List).first() }
-    assert report(objectRun,'measure/measurements.json').measuredObjects == 5
-    assert report(objectRun,'measure/measurements.json').channels == ['Signal']
-    assert report(objectRun,'boundary/spatial-measurements.json').withoutTarget == 2
-    assert report(objectRun,'nearest/spatial-measurements.json').withoutTarget == 2
+    assert report(objectRun,'measure/measurements.json').measuredObjects == 6
+    assert report(objectRun,'measure/measurements.json').channels == ['Nuclei','Signal']
+    assert report(objectRun,'boundary/extra-measurements.json').withoutTarget == 2
+    assert report(objectRun,'nearest/extra-measurements.json').withoutTarget == 2
     assert report(objectRun,'label/object-filter.json').changedObjects == 2
     def nearValue = { double value, double expected -> Math.abs(value - expected) < 1e-5 }
     objectChecks(objectFixture) { objectImage, cells ->
@@ -1085,7 +1111,7 @@ print("OBJECT_STEP_PIPELINE_OK")
         assert inside.get('Cell: Signal: Mean') == 120
         assert nearValue(inside.get('Nucleus: Signal: Mean'),120)
         assert nearValue(inside.get('Cytoplasm: Signal: Max'),120)
-        assert !inside.containsKey('Cell: Nuclei: Mean')
+        assert inside.get('Cell: Nuclei: Mean') == 90
         assert inside.names.any { it.toLowerCase().contains('area') && nearValue(inside.get(it),14.976d) }
         assert nearValue(inside.get('Signed edge (µm)'),-3.6d)
         assert nearValue(cells['Inside pair'].measurementList.get('Signed edge (µm)'),-1.8d)
@@ -1118,7 +1144,7 @@ print("OBJECT_STEP_PIPELINE_OK")
     assert unsigned.state == 'Finished'
     def missing = runObjectStep('nearest-without-target','SPATIAL_MEASUREMENTS',nearest + [targetClass:'Absent'],objectFixture)
     assert missing.state == 'Finished'
-    assert report(Path.of(missing.output),'objects/spatial-measurements.json').withoutTarget == 5
+    assert report(Path.of(missing.output),'objects/extra-measurements.json').withoutTarget == 5
     objectChecks(objectFixture) { objectImage, cells ->
         assert nearValue(cells.Inside.measurementList.get('Edge magnitude (µm)'),3.6d)
         assert cells.values().every { !it.measurementList.containsKey('Nearest marker (µm)') }
@@ -1131,7 +1157,27 @@ print("OBJECT_STEP_PIPELINE_OK")
         assert values.names.any { it.contains('Signal') && nearValue(values.get(it),120d) }
     }
     def noChannel = runObjectStep('missing-object-channel','MEASURE_OBJECTS',measures + [channels:['Absent']],objectFixture)
-    assert noChannel.state == 'Failed' && noChannel.message.contains('Missing or ambiguous channel')
+    assert noChannel.state == 'Finished' : noChannel
+    def extras = runObjectStep('extended-measurements','EXTRA_MEASUREMENTS',
+            [shape:true,intensity:true,spatial:true,radius:5,colocalization:true,relationships:true],objectFixture)
+    assert extras.state == 'Finished' : extras
+    objectChecks(objectFixture) { image, cells ->
+        def values = cells.Inside.measurementList
+        assert values.get('Extra: Pixel count') == 64
+        assert values.get('Extra: Nucleus: Pixel count') == 16
+        assert values.get('Extra: Cytoplasm: Pixel count') == 48
+        assert values.get('Extra: Signal: Sum') == 7680
+        assert values.get('Extra: Signal: MAD') == 0
+        assert values.get('Extra: Signal: P90') == 120
+        assert values.get('Extra: Neighbor count') == 1
+        assert values.get('Extra: Touching neighbors') == 1
+        assert nearValue(values.get('Extra: Shared boundary (µm)'), 4.16)
+        assert nearValue(values.get('Extra: Nearest neighbor (µm)'), 3.6)
+        assert values.get('Extra: Overlap fraction of source') == 1
+        assert !values.containsKey('Extra: Nuclei × Signal: Pearson r')
+        assert values.get('Extra: Nuclei × Signal: Paired samples') == 64
+        assert cells['Other Z'].measurementList.get('Extra: Neighbor count') == 0
+    }
     objectChecks(objectFixture) { objectImage, cells -> assert cells.Inside.measurementList.get('Cell: Signal: Mean') == 120 }
     def invalidFilter = [version:1,steps:[objectInput,[id:'objects',kind:'FILTER_OBJECTS',x:250,y:90,settings:[action:'REMOVE']]],
                          links:[[source:'images',target:'objects',port:'IMAGES']]]
@@ -1167,7 +1213,7 @@ print("OBJECT_STEP_PIPELINE_OK")
     def pixelDistances = runObjectStep('coincident-centroids-pixels','SPATIAL_MEASUREMENTS',
             nearest + [objectType:'DETECTIONS'],uncalibrated)
     assert pixelDistances.state == 'Finished'
-    assert report(Path.of(pixelDistances.output),'objects/spatial-measurements.json').unit == 'px'
+    assert report(Path.of(pixelDistances.output),'objects/extra-measurements.json').unit == 'px'
     def pixelDistancesData = uncalibrated.readImageData()
     try {
         def distance = pixelDistancesData.hierarchy.detectionObjects.collectEntries {

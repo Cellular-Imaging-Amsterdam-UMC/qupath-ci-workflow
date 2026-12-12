@@ -25,8 +25,9 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
-        MEASURE_OBJECTS("Measure Objects", "qupath.ext.ciworkflow.WorkflowMeasureObjects"),
-        SPATIAL_MEASUREMENTS("Spatial Measurements", "qupath.ext.ciworkflow.WorkflowSpatialMeasurements"),
+        MEASURE_OBJECTS("Measurements", "qupath.ext.ciworkflow.WorkflowMeasureObjects"),
+        @com.google.gson.annotations.SerializedName(value = "EXTRA_MEASUREMENTS", alternate = {"SPATIAL_MEASUREMENTS"})
+        EXTRA_MEASUREMENTS("Extra Measurements", "qupath.ext.ciworkflow.WorkflowExtraMeasurements"),
         FILTER_OBJECTS("Filter and Label Objects", "qupath.ext.ciworkflow.WorkflowFilterObjects"),
         GROOVY("QuPath Script", "qupath.ext.ciworkflow.WorkflowGroovy"),
         ANALYSIS("CI Analysis", "qupath.ext.cianalysis.WorkflowAnalysis"),
@@ -42,7 +43,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case INPUT, HCS_PLATE -> List.of();
                 case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
-                case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS, INTERACTIVE_ANALYSIS ->
+                case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS, INTERACTIVE_ANALYSIS ->
                         List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case IMAGE_PREPARATION, HCS_PLATE_QUALITY, CONFLUENCE -> List.of(Port.IMAGES, Port.OBJECTS);
                 default -> List.of(Port.IMAGES);
@@ -55,12 +56,24 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
-                case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, SPATIAL_MEASUREMENTS, FILTER_OBJECTS ->
+                case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
             };
         }
+        String category() {
+            return switch (this) {
+                case INPUT, HCS_PLATE -> "input";
+                case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
+                case SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
+                case MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> "measure";
+                case GROOVY -> "script";
+                case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE -> "analysis";
+                case SAVE_RESULTS, EXPORT, OMERO_RESULTS -> "export";
+            };
+        }
+
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
         boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
@@ -89,6 +102,9 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
             if (bypass && !kind.canBypass())
                 throw new IllegalArgumentException("Only image processing steps can be bypassed.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
+            if (kind == Kind.MEASURE_OBJECTS && (settings.has("shapeFeatures") || settings.has("intensityStatistics"))) {
+                settings = Workflow.JSON.toJsonTree(WorkflowMeasureObjects.settings(settings)).getAsJsonObject();
+            }
             if (kind == Kind.OMERO_RESULTS) {
                 for (var key : List.of("zarr", "annotations", "detections", "rois", "dataset", "shared", "relative", "roiImage"))
                     settings.remove(key);
@@ -223,7 +239,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     switch (step.kind()) {
                         case GROOVY -> WorkflowGroovy.settings(step.settings());
                         case MEASURE_OBJECTS -> WorkflowMeasureObjects.settings(step.settings());
-                        case SPATIAL_MEASUREMENTS -> WorkflowSpatialMeasurements.settings(step.settings());
+                        case EXTRA_MEASUREMENTS -> WorkflowExtraMeasurements.settings(step.settings());
                         case FILTER_OBJECTS -> WorkflowFilterObjects.validate(step.settings());
                         default -> {}
                     }
@@ -234,7 +250,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                     output.remove(Port.MEASUREMENTS);
                 if (step.importsHcsCells() || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
                         || step.kind() == Kind.OBJECT_CLASSIFIER
-                        || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.SPATIAL_MEASUREMENTS
+                        || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
                 if (step.kind().producesProjectImages() && segmented.contains(id)) {
                     nodeIssues.add(new Issue("warning", "This step creates a new image after objects were generated. Run it earlier if you need those objects downstream."));

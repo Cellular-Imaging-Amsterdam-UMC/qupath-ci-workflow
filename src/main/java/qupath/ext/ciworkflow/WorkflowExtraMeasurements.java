@@ -1,6 +1,7 @@
 package qupath.ext.ciworkflow;
 
 import com.google.gson.JsonObject;
+import javafx.scene.control.CheckBox;
 import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
@@ -27,7 +28,7 @@ import java.util.function.BooleanSupplier;
 
 import static qupath.ext.ciworkflow.WorkflowObjectSettings.*;
 
-public final class WorkflowSpatialMeasurements {
+public final class WorkflowExtraMeasurements {
     private enum Mode {
         ANNOTATION_BOUNDARY("Distance to annotation boundary"),
         SIGNED_ANNOTATION_BOUNDARY("Signed distance to annotation boundary"),
@@ -38,46 +39,104 @@ public final class WorkflowSpatialMeasurements {
         @Override public String toString() { return label; }
     }
 
-    private record Settings(ObjectType objectType, String sourceClass, Mode mode, String targetClass, String measurementName) {
+    record Settings(boolean shape, boolean intensity, boolean spatial, double radius, boolean colocalization,
+            boolean relationships, boolean distance, ObjectType objectType, String sourceClass, Mode mode,
+            String targetClass, String measurementName) {
         Settings {
-            if (measurementName.isBlank()) throw new IllegalArgumentException("Enter a name for the distance measurement.");
+            if (!shape && !intensity && !spatial && !colocalization && !relationships && !distance)
+                throw new IllegalArgumentException("Select at least one group of measurements.");
+            if (spatial && (!Double.isFinite(radius) || radius <= 0))
+                throw new IllegalArgumentException("Enter a positive neighbor radius in µm.");
+            if (distance && measurementName.isBlank())
+                throw new IllegalArgumentException("Enter a name for the distance measurement.");
         }
     }
 
     private record Site(PathObject object, Coordinate point) {}
 
     static Settings settings(JsonObject config) {
-        return new Settings(choice(config, "objectType", ObjectType.CELLS), text(config, "sourceClass", ""),
+        boolean legacy = !config.has("distance") && (config.has("mode") || config.has("measurementName")
+                || config.has("targetClass") || config.has("sourceClass") || config.has("objectType"));
+        return new Settings(flag(config, "shape", !legacy), flag(config, "intensity", !legacy),
+                flag(config, "spatial", false), java.util.Objects.requireNonNullElse(number(config, "radius"), 50.0),
+                flag(config, "colocalization", false), flag(config, "relationships", false), flag(config, "distance", legacy),
+                choice(config, "objectType", ObjectType.CELLS), text(config, "sourceClass", ""),
                 choice(config, "mode", Mode.ANNOTATION_BOUNDARY), text(config, "targetClass", ""),
                 text(config, "measurementName", "Workflow distance"));
     }
 
+    private static CheckBox option(String label, boolean selected, String description) {
+        var control = new CheckBox(label);
+        control.setSelected(selected);
+        control.setTooltip(new javafx.scene.control.Tooltip(description));
+        return control;
+    }
+
     public static JsonObject configure(QuPathGUI gui, Window owner, ImageData<BufferedImage> sample, JsonObject config) {
         var old = settings(config);
+        var shape = option("Shape, position and bounding box", old.shape(),
+                "Pixel count, centroid, bounds, convex and filled area, ellipse axes, orientation and Crofton perimeter.");
+        var intensity = option("Integrated intensity, percentiles, MAD and CV", old.intensity(),
+                "Sample count, sum, P10, P25, P75, P90, median absolute deviation and coefficient of variation on every channel.");
+        var colocalization = option("Colocalization · Pearson and Manders", old.colocalization(),
+                "Compare each channel pair using Pearson correlation and directional Manders coefficients with Otsu thresholds.");
+        var relationships = option("Object overlaps and spot counts", old.relationships(),
+                "Measure the largest overlap with another object type and count spots assigned by overlap.");
+        var spatial = option("Spatial neighbors and shared boundaries", old.spatial(),
+                "Measure neighbors of the same type on each image plane. Requires calibrated X and Y pixel sizes.");
+        var radius = numberField(old.radius());
+        var radiusField = field("Neighbor radius (µm)", radius);
+        radiusField.disableProperty().bind(spatial.selectedProperty().not());
+        var distance = option("Distance to a class or annotation", old.distance(),
+                "Measure distances to an annotation boundary or to the nearest other detection.");
         var type = combo(ObjectType.values(), old.objectType());
         var source = new TextField(old.sourceClass());
         var mode = combo(Mode.values(), old.mode());
         var target = new TextField(old.targetClass());
         var name = new TextField(old.measurementName());
-        return WorkflowImageSettings.show(owner, "Spatial Measurements", new VBox(10,
-                field("Objects to measure", type), field("Source class (optional, exact name)", source),
-                field("Distance to measure", mode), field("Target class (optional, exact name)", target),
-                field("Measurement name", name),
-                note("Distances are measured in 2D between objects on the same Z slice and time point. "
-                        + "Signed distances are negative inside the annotation. The measurement name gets a µm or px suffix.")),
-                () -> Workflow.JSON.toJsonTree(new Settings(type.getValue(), source.getText().strip(),
-                        mode.getValue(), target.getText().strip(), name.getText().strip())).getAsJsonObject());
+        var details = new VBox(7, field("Objects", type), field("Source class (optional)", source),
+                field("Distance", mode), field("Target class (optional)", target), field("Measurement name", name));
+        details.visibleProperty().bind(distance.selectedProperty());
+        details.managedProperty().bind(details.visibleProperty());
+        var form = new VBox(10, shape, intensity, colocalization, relationships, spatial, radiusField, distance, details);
+        var scroll = new javafx.scene.control.ScrollPane(form);
+        scroll.setFitToWidth(true);
+        scroll.setPrefViewportHeight(365);
+        scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
+        form.setPadding(new javafx.geometry.Insets(8));
+        return WorkflowImageSettings.show(owner, "Extra Measurements", new VBox(scroll), () -> {
+            Double value = spatial.isSelected() ? optionalNumber(radius, "Neighbor radius") : Double.valueOf(old.radius());
+            return Workflow.JSON.toJsonTree(new Settings(shape.isSelected(), intensity.isSelected(), spatial.isSelected(),
+                    value == null ? 0 : value, colocalization.isSelected(), relationships.isSelected(), distance.isSelected(),
+                    type.getValue(), source.getText().strip(), mode.getValue(), target.getText().strip(),
+                    name.getText().strip())).getAsJsonObject();
+        });
     }
 
     public static List<ProjectImageEntry<BufferedImage>> run(QuPathGUI gui, Project<BufferedImage> project,
             List<ProjectImageEntry<BufferedImage>> entries, JsonObject config, Path folder,
             BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
         var settings = settings(config);
-        return WorkflowImageObjects.process(gui, project, entries, folder.resolve("spatial-measurements.json"),
-                "measuring distances", cancelled, progress, data -> measure(data, settings, cancelled));
+        return WorkflowImageObjects.process(gui, project, entries, folder.resolve("extra-measurements.json"),
+                "adding extra measurements", cancelled, progress, data -> {
+                    var metrics = new LinkedHashMap<String, Object>();
+                    int count = 0;
+                    if (settings.shape() || settings.intensity() || settings.colocalization()
+                            || settings.spatial() || settings.relationships()) {
+                        count = ExtraFeatures.measure(data, settings, cancelled);
+                        metrics.put("featureObjects", count);
+                    }
+                    boolean changed = count > 0;
+                    if (settings.distance()) {
+                        var distances = measureDistances(data, settings, cancelled);
+                        metrics.putAll(distances.details());
+                        changed |= distances.changed();
+                    }
+                    return new WorkflowImageObjects.Processed(changed, metrics);
+                });
     }
 
-    private static WorkflowImageObjects.Processed measure(ImageData<BufferedImage> data, Settings settings,
+    private static WorkflowImageObjects.Processed measureDistances(ImageData<BufferedImage> data, Settings settings,
             BooleanSupplier cancelled) {
         var hierarchy = data.getHierarchy();
         var calibration = data.getServer().getPixelCalibration();
@@ -184,5 +243,5 @@ public final class WorkflowSpatialMeasurements {
         return Double.isFinite(px) && Double.isFinite(py) ? new Coordinate(px, py) : null;
     }
 
-    private WorkflowSpatialMeasurements() {}
+    private WorkflowExtraMeasurements() {}
 }

@@ -475,6 +475,9 @@ public final class WorkflowWindow {
         if (endpoint == null) return;
         var data = new JsonObject();
         data.add("availableKinds", Workflow.JSON.toJsonTree(available));
+        var categories = new JsonObject();
+        for (var kind : Workflow.Kind.values()) categories.addProperty(kind.name(), kind.category());
+        data.add("categories", categories);
         var canvas = new JsonObject();
         var nodes = new JsonArray();
         for (var step : workflow.steps()) {
@@ -485,7 +488,8 @@ public final class WorkflowWindow {
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
             node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY
-                    || step.kind() == Workflow.Kind.CONFLUENCE || !step.adapterSettings().isEmpty());
+                    || step.kind() == Workflow.Kind.CONFLUENCE || step.kind() == Workflow.Kind.MEASURE_OBJECTS
+                    || step.kind() == Workflow.Kind.EXTRA_MEASUREMENTS || !step.adapterSettings().isEmpty());
             if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()

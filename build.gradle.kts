@@ -1,6 +1,6 @@
 plugins { java }
 group = "nl.amsterdamumc"
-version = "0.1.12"
+version = "0.1.13"
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(25)) }
 repositories { mavenCentral(); maven("https://maven.scijava.org/content/repositories/releases") }
 dependencies {

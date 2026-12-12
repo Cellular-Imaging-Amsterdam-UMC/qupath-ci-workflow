@@ -87,7 +87,8 @@ final class WorkflowRun {
                 adapter(step.kind());
                 if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS
                         && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.kind() != Workflow.Kind.CONFLUENCE
-                        && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS && step.adapterSettings().isEmpty())
+                        && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS && step.kind() != Workflow.Kind.MEASURE_OBJECTS
+                        && step.kind() != Workflow.Kind.EXTRA_MEASUREMENTS && step.adapterSettings().isEmpty())
                     throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
                 var problem = settingsProblem(step);
                 if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);

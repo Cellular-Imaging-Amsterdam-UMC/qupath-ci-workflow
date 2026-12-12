@@ -58,8 +58,8 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | Interactive Analysis | Images, objects, or measurements | PNG and SVG plots through Results. Install CI Analysis 0.5.8 or later for the released step. Run once with empty settings to prepare measurements, then open Settings to design the chart using that run's images. Settings also shows the last archived plots and tables. Generate plot previews edits to the selected plot. **Run analysis only** reuses those inputs and runs the configured Interactive Analysis steps and their connected Save Results steps. |
 | CI Pixel Classifier | Image set and a trained classifier saved in the project | The same images, new annotations or detections, and optional shape and intensity measurements |
 | CI Object Classifier | Image set or objects/measurements, plus a native project classifier | The same objects with updated classifications and a JSON report |
-| Measure Objects | Images, objects, or measurements | Native shape and channel intensity measurements on existing objects |
-| Spatial Measurements | Images, objects, or measurements | 2D distances to annotation boundaries or to other detections |
+| Measurements | Images, objects, or measurements | Choose shape features, intensity features or both. Applies to annotations and detections, including cells, at full resolution across all channels. |
+| Extra Measurements | Images, objects, or measurements | Add mask geometry, intensity distributions, overlaps, spatial neighbors, colocalization or class distances to QuPath measurement tables. |
 | Filter and Label Objects | Images, objects, or measurements | Existing objects labelled or removed using class, value and location rules |
 | QuPath Script | Images, objects, or measurements | The same project entries after native Groovy updates |
 | CI Confluence | Images, with optional annotations and detections | The same images, field and well tables, and an interactive report |
@@ -67,6 +67,22 @@ adds the CI Workflow step identifier to workflow-generated rows.
 | Save Results | Results from one or more analysis or confluence steps | Text, tables, plots and images, plus an optional single PDF report |
 | Send to OMERO | Results from CI Analysis | PNG/SVG plots, CSV tables and console logs attached to an OMERO plate or dataset |
 | Export | Image set or objects/measurements | OME-Zarr images and instance-label masks, CSV tables and run summaries |
+
+### Measurements and graph navigation
+
+Use the mouse wheel or zoom controls to move between 10% and 100%. Drag the background to pan, click **Fit** to see the graph, or click the percentage for 100%. At lower zoom levels, hover over a step for its name. Card colors identify input, image preparation, segmentation and classification, measurements, scripting, analysis, and export. Port colors identify the data carried by each connection.
+
+**Measurements** runs QuPath’s shape and intensity features on the existing objects. Each cell has whole-cell, nucleus and cytoplasm intensity measurements where available. Older per-channel settings now measure all channels at full resolution.
+
+**Extra Measurements** uses the [CI Segmentation measurement definitions](https://github.com/Cellular-Imaging-Amsterdam-UMC/cisegmentation/blob/20294a1214cf66995af84404e49614f655eb1e69/docs/measurements.md) on 2D QuPath area and point ROIs. It uses Python with NumPy, SciPy and scikit-image, available in Standalone Full. Set `QUPATH_FULL_PYTHON` or make `python` available on PATH. Numeric columns beginning with `Extra:` are available in filters, classifiers, analyses and exports.
+
+- Shape includes zero-based mask coordinates, exclusive upper bounds, convex and filled area, equivalent diameter, ellipse axes, aspect ratio, eccentricity, extent, orientation, Euler number and Crofton perimeter. XY lengths use the mean pixel size. Areas use the product of X and Y pixel sizes.
+- Intensity includes count, sum, MAD, P10, P25, P75, P90 and population CV per channel. Shape, intensity and colocalization include nuclear and cytoplasmic regions when available.
+- Colocalization computes Pearson correlation and both directional Manders coefficients for all channel pairs using sampled Otsu thresholds per time point. Undefined values are left blank.
+- Spatial neighbors require calibrated XY sizes. Nearest distance, radius counts, touching neighbors and shared boundary length use objects of the same type on each Z/T plane. Object overlaps summarize the largest cross-type overlap and count assigned spots. Each spot is assigned to the largest overlap per target type. The object, nearest-neighbor and overlap target indices refer to the current image and measurement run.
+- **Distance to a class or annotation** provides the previous Spatial Measurements options, including signed distance. Saved distance steps retain their settings. This option alone runs entirely in QuPath.
+
+### QuPath Script
 
 Use **QuPath Script** to edit the routed images' objects and measurements.
 Paste a script into **Settings** or import a `.groovy` file. The workflow

@@ -35,6 +35,19 @@ final class WorkflowObjectSettings {
         @Override public String toString() { return label(this); }
     }
 
+    static List<PathObject> measurementObjects(PathObjectHierarchy hierarchy) {
+        return java.util.stream.Stream.concat(hierarchy.getAnnotationObjects().stream(), hierarchy.getDetectionObjects().stream())
+                .filter(WorkflowObjectSettings::hasRoi).toList();
+    }
+
+    static boolean flag(JsonObject settings, String key, boolean fallback) {
+        var value = settings.get(key);
+        if (value == null) return fallback;
+        if (!value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean())
+            throw new IllegalArgumentException(key + " must be true or false.");
+        return value.getAsBoolean();
+    }
+
     static boolean hasClass(PathObject object, String expected) {
         return expected.isEmpty() || expected.equals(Objects.toString(object.getPathClass(), ""));
     }
