@@ -107,7 +107,7 @@ final class WorkflowImageObjects {
         return List.copyOf(entries);
     }
 
-    private static void saveObjects(QuPathGUI gui, Project<BufferedImage> project,
+    static void saveObjects(QuPathGUI gui, Project<BufferedImage> project,
             ProjectImageEntry<BufferedImage> entry, ImageData<BufferedImage> data,
             String operation, BooleanSupplier cancelled) throws Exception {
         WorkflowImageSettings.check(cancelled);

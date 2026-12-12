@@ -35,12 +35,8 @@ final class WorkflowImageSettings {
     static JsonObject show(Window owner, String title, VBox form, Supplier<JsonObject> settings) {
         var dialog = CiUi.<JsonObject>dialog();
         dialog.setTitle(title);
-        dialog.setHeaderText(title);
-        dialog.setGraphic(WorkflowIcon.view(24));
+        CiUi.stepHeader(dialog, title);
         dialog.setResultConverter(button -> null);
-        dialog.setOnShowing(event -> {
-            if (dialog.getDialogPane().getScene().getWindow() instanceof javafx.stage.Stage stage) WorkflowIcon.apply(stage);
-        });
         dialog.initOwner(owner);
         dialog.initModality(Modality.NONE);
         dialog.setResizable(true);

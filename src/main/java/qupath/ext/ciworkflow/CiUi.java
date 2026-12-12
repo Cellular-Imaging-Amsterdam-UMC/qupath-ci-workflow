@@ -11,6 +11,8 @@ import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.dialogs.ProjectDialogs;
 import qupath.lib.projects.ProjectImageEntry;
 import java.awt.image.BufferedImage;
+import java.util.LinkedHashMap;
+import java.util.Map;
 import java.util.List;
 import java.util.Locale;
 import java.util.Optional;
@@ -56,6 +58,16 @@ final class CiUi {
         return dialog;
     }
 
+    static void stepHeader(Dialog<?> dialog, String title) {
+        var heading = new Label(title, WorkflowIcon.view(26));
+        heading.setGraphicTextGap(9);
+        heading.setStyle("-fx-font-weight: bold; -fx-font-size: 1.15em; -fx-padding: 10 12;");
+        dialog.getDialogPane().setHeader(heading);
+        dialog.setOnShowing(event -> {
+            if (dialog.getDialogPane().getScene().getWindow() instanceof javafx.stage.Stage stage) WorkflowIcon.apply(stage);
+        });
+    }
+
     static void decorate(ButtonBase button) {
         size(button);
         if (button.getGraphic() == null && button.getText() != null && !button.getText().isBlank()) {
@@ -85,13 +97,51 @@ final class CiUi {
         if (pane.getContent() != null) decorate(pane.getContent());
     }
 
-    record ImageChoice(List<ProjectImageEntry<BufferedImage>> images, WorkflowImageObjects.Options cleanup) {}
+    record ImageChoice(List<ProjectImageEntry<BufferedImage>> images, WorkflowImageObjects.Options cleanup,
+                       Map<ProjectImageEntry<BufferedImage>, String> groups) {}
 
     static Optional<ImageChoice> chooseImages(QuPathGUI gui, Window owner,
             List<ProjectImageEntry<BufferedImage>> available, List<ProjectImageEntry<BufferedImage>> selected,
             WorkflowImageObjects.Options cleanup, String title, String hint) {
         var pane = ProjectDialogs.createImageChoicePane(gui, available, selected, hint);
         pane.setId("workflow-image-picker");
+        var groups = new LinkedHashMap<ProjectImageEntry<BufferedImage>, String>();
+        for (var entry : available) groups.put(entry, ImageGroups.name(entry));
+        var group = new ComboBox<String>();
+        group.setId("workflow-group-name");
+        group.setEditable(true);
+        group.setPromptText("Group name, e.g. Control");
+        group.getEditor().setPromptText("Group name, e.g. Control");
+        group.setMaxWidth(Double.MAX_VALUE);
+        HBox.setHgrow(group, Priority.ALWAYS);
+        group.getItems().setAll(groups.values().stream().filter(s -> !s.isBlank()).distinct().sorted().toList());
+        var assign = button("Assign group");
+        assign.setId("workflow-assign-group");
+        var clear = button("Clear group");
+        clear.setId("workflow-clear-group");
+        var original = pane.getCellFactory();
+        pane.setCellFactory(view -> {
+            if (!"target-list-view".equals(view.getId())) return original.call(view);
+            var cell = new ListCell<ProjectImageEntry<BufferedImage>>() {
+                @Override protected void updateItem(ProjectImageEntry<BufferedImage> entry, boolean empty) {
+                    super.updateItem(entry, empty);
+                    var name = empty || entry == null ? "" : groups.getOrDefault(entry, "");
+                    setText(empty || entry == null ? null : entry.getImageName());
+                    setTooltip(empty || entry == null ? null : new Tooltip(entry.getImageName()));
+                    if (name.isBlank()) setGraphic(null);
+                    else {
+                        var badge = new Label(name);
+                        badge.setStyle("-fx-text-fill: white; -fx-background-color: #176d64; -fx-background-radius: 4; -fx-padding: 2 7;");
+                        setGraphic(badge);
+                    }
+                }
+            };
+            return cell;
+        });
+        var hintLabel = new Label("Select images on the right, enter a group and click Assign group. Save step stores groups in the project.");
+        hintLabel.setWrapText(true);
+        var groupRow = new HBox(8, group, assign, clear);
+        groupRow.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var detections = new CheckBox("Delete all detections");
         detections.setId("workflow-delete-detections");
         detections.setSelected(cleanup.detections());
@@ -105,14 +155,44 @@ final class CiUi {
         dialog.initOwner(owner);
         dialog.setTitle(title);
         dialog.setResizable(true);
+        stepHeader(dialog, title);
         dialog.getDialogPane().setMinWidth(630);
-        dialog.getDialogPane().setContent(new VBox(10, pane, new Separator(), options));
+        dialog.getDialogPane().setPrefWidth(780);
+        pane.setPrefHeight(285);
+        dialog.getDialogPane().setContent(new VBox(10, pane, new Label("Image group"), groupRow, hintLabel,
+                new Separator(), options));
+        dialog.setOnShown(event -> {
+            pane.applyCss();
+            var target = (ListView<?>)pane.lookup("#target-list-view");
+            var selection = target.getSelectionModel();
+            var empty = javafx.beans.binding.Bindings.isEmpty(selection.getSelectedItems());
+            assign.disableProperty().bind(empty.or(group.getEditor().textProperty().isEmpty()));
+            clear.disableProperty().bind(empty);
+            java.util.function.Consumer<String> apply = name -> {
+                for (int index : List.copyOf(selection.getSelectedIndices()))
+                    groups.put(pane.getTargetItems().get(index), name);
+                if (!name.isEmpty() && !group.getItems().contains(name)) group.getItems().add(name);
+                target.refresh();
+                int count = selection.getSelectedItems().size();
+                hintLabel.setText((name.isEmpty() ? "Group cleared" : "Assigned “" + name + "”") + " for "
+                        + count + (count == 1 ? " image." : " images.") + " Save step to apply.");
+            };
+            assign.setOnAction(action -> {
+                var name = group.getEditor().getText().strip();
+                if (!name.isEmpty()) apply.accept(name);
+            });
+            group.getEditor().setOnAction(action -> {
+                action.consume();
+                assign.fire();
+            });
+            clear.setOnAction(action -> apply.accept(""));
+        });
         var save = new ButtonType("Save step", ButtonBar.ButtonData.OK_DONE);
         dialog.getDialogPane().getButtonTypes().setAll(ButtonType.CANCEL, save);
         dialog.getDialogPane().lookupButton(save).setId("workflow-save-images");
         dialog.setResultConverter(type -> type == save
                 ? new ImageChoice(List.copyOf(pane.getTargetItems()),
-                        new WorkflowImageObjects.Options(detections.isSelected(), annotations.isSelected()))
+                        new WorkflowImageObjects.Options(detections.isSelected(), annotations.isSelected()), Map.copyOf(groups))
                 : null);
         return dialog.showAndWait();
     }

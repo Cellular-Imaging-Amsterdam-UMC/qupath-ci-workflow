@@ -65,6 +65,7 @@ public final class WorkflowGroovy {
         var dialog = CiUi.<JsonObject>dialog();
         dialog.initOwner(owner);
         dialog.setTitle("QuPath Script · Workflow settings");
+        CiUi.stepHeader(dialog, "QuPath Script");
         dialog.setResizable(true);
         var name = new TextField(text(config, "scriptName", DEFAULT_NAME));
         name.setId("workflow-groovy-name");
@@ -105,7 +106,7 @@ public final class WorkflowGroovy {
         VBox.setVgrow(editor, Priority.ALWAYS);
         pane.setContent(content);
         pane.setPrefWidth(720);
-        dialog.setOnShowing(event -> {
+        dialog.setOnShown(event -> {
             if (pane.getScene().getWindow() instanceof Stage stage) {
                 stage.setMinWidth(560);
                 stage.setMinHeight(340);

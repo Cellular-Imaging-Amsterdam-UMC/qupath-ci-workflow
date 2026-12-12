@@ -42,6 +42,14 @@ public final class WorkflowWindow {
     private final Button rerunAnalysis = CiUi.button("Run analysis only");
     private GraphEndpoint endpoint;
     private boolean dirty;
+    private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
+        while (change.next()) {
+            for (var window : change.getAddedSubList()) {
+                if (window instanceof Stage child && child.getOwner() == stage && child.getIcons().isEmpty())
+                    WorkflowIcon.apply(child);
+            }
+        }
+    };
     private AutoCloseable mcpRegistration;
 
 
@@ -111,7 +119,9 @@ public final class WorkflowWindow {
         stage.setOnCloseRequest(event -> {
             if (isRunning() || !discard()) event.consume();
         });
+        stage.setOnShowing(event -> javafx.stage.Window.getWindows().addListener(stepIcons));
         stage.setOnHidden(event -> {
+            javafx.stage.Window.getWindows().removeListener(stepIcons);
             closeStepWindows();
             unregister();
             if (endpoint != null) {
@@ -245,6 +255,8 @@ public final class WorkflowWindow {
         var entry = images.isEmpty() ? null : images.getFirst();
         var previousInputs = active != null && step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                 ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
+        if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && previousInputs.isEmpty() && upstreamHcs(id) == null)
+            previousInputs = List.copyOf(images);
         var project = project();
         qupath.lib.images.ImageData<BufferedImage> data = null;
         boolean resultTables = step.kind() == Workflow.Kind.ANALYSIS && workflow.links().stream()
@@ -406,10 +418,11 @@ public final class WorkflowWindow {
         var current = project();
         var cleanup = WorkflowImageObjects.Options.read(step.settings());
         CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, "Workflow images",
-                "Move the images you want to process to the right-hand list.").ifPresent(chosen -> {
+                "Save open images before starting the workflow.").ifPresent(chosen -> {
             if (gui.getProject() != current || !workflow.steps().contains(step)) return;
             if (isRunning())
                 throw new IllegalStateException("Wait for the current operation before choosing images.");
+            ImageGroups.save(current, chosen);
             images = chosen.images();
             if (chosen.cleanup().equals(cleanup)) {
                 render();
@@ -646,7 +659,7 @@ public final class WorkflowWindow {
         var project = project();
         return switch (tool) {
             case "workflow_context" -> Workflow.JSON.toJsonTree(Map.of("images", project.getImageList().stream()
-                    .map(entry -> Map.of("id", entry.getID(), "name", entry.getImageName())).toList(), "workflows", saved(),
+                    .map(entry -> Map.of("id", entry.getID(), "name", entry.getImageName(), "image_group", ImageGroups.name(entry))).toList(), "workflows", saved(),
                     "selected_image_ids", selectedImages().stream().map(ProjectImageEntry::getID).toList(),
                     "step_kinds", Arrays.stream(Workflow.Kind.values()).filter(kind -> WorkflowRun.available(kind, gui)).map(kind -> Map.of(
                             "kind", kind.name(), "label", kind.label, "inputs", kind.inputs(), "outputs", kind.outputs())).toList()));

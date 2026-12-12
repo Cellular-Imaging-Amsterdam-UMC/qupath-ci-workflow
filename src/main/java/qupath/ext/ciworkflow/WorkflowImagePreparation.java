@@ -119,7 +119,7 @@ public final class WorkflowImagePreparation {
                                 exported.isRGB() ? data.getImageType()
                                         : data.isFluorescence() ? ImageData.ImageType.FLUORESCENCE : ImageData.ImageType.OTHER,
                                 exported.isRGB() ? data.getColorDeconvolutionStains() : null, path,
-                                entry.getMetadata().entrySet().stream().filter(item -> WorkflowTiming.isPlateMetadata(item.getKey()))
+                                entry.getMetadata().entrySet().stream().filter(item -> WorkflowTiming.isInheritedMetadata(item.getKey()))
                                         .collect(java.util.stream.Collectors.toUnmodifiableMap(Map.Entry::getKey, Map.Entry::getValue))));
                     }
                 }

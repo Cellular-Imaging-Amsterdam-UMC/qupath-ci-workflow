@@ -22,9 +22,12 @@ final class WorkflowIcon {
     static void apply(Stage stage) {
         stage.getIcons().setAll(ICONS);
         if (qupath.lib.common.GeneralTools.isWindows()) {
-            stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_SHOWN, event -> javafx.application.Platform.runLater(() -> {
+            Runnable applyCaption = () -> {
                 if (stage.isShowing()) WindowsCaptionIcon.apply(stage.getTitle(), ICONS.get(0), ICONS.get(1));
-            }));
+            };
+            if (stage.isShowing()) javafx.application.Platform.runLater(applyCaption);
+            else stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_SHOWN,
+                    event -> javafx.application.Platform.runLater(applyCaption));
         }
     }
 

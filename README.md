@@ -20,6 +20,8 @@ saved or run in the current project. Its history
 is stored per QuPath user profile. Closing a workflow with edits offers Save,
 Discard and Cancel.
 
+In **Project images → Choose images**, select one or more images in the right list and enter a group such as Control. Click **Assign group**, then **Save step**. Use **Clear group** to remove a label. A project image has one group shared across workflows. The group is saved as project entry metadata. Runs copy it to generated images and add **Image group** to the annotation and detection tables. Use CI Analysis 0.5.9 or later for image group filters and plotting.
+
 Drag a step from the right-hand palette onto the canvas, or click a palette
 item to add it. Drag a step by its header, or click **Auto Arrange** to place
 steps in dependency order across the available canvas width. Connect matching sockets by dragging

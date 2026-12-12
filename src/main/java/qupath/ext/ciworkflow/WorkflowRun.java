@@ -150,6 +150,7 @@ final class WorkflowRun {
                                 (fraction, message) -> progress(id, "Running", fraction, message, -1));
                         detail = removed.summary();
                     }
+                    ImageGroups.updateObjects(gui, project, input, cancelled::get);
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
                     progress(current, "Done", 1, detail, 0);
@@ -259,6 +260,9 @@ final class WorkflowRun {
                     WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings);
                     project.syncChanges();
                 }
+                if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
+                        || step.kind() == Workflow.Kind.GROOVY)
+                    ImageGroups.updateObjects(gui, project, result, cancelled::get);
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
@@ -318,7 +322,7 @@ final class WorkflowRun {
                     report.addProperty("started", started.toString());
                     report.addProperty("finished", java.time.Instant.now().toString());
                     report.add("inputs", Workflow.JSON.toJsonTree(runInputs.values().stream().map(entry ->
-                            Map.of("id", entry.getID(), "name", entry.getImageName())).toList()));
+                            Map.of("id", entry.getID(), "name", entry.getImageName(), "image_group", ImageGroups.name(entry))).toList()));
                     report.add("stepTypes", Workflow.JSON.toJsonTree(order.stream().collect(java.util.stream.Collectors.toMap(
                             Workflow.Step::id, step -> step.kind().label, (left, right) -> left, LinkedHashMap::new))));
                     Files.writeString(folder.resolve("workflow-run.json"), Workflow.JSON.toJson(report));

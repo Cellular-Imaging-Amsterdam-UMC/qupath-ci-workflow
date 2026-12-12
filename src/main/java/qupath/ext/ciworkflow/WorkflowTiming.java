@@ -64,12 +64,12 @@ final class WorkflowTiming {
             } catch (IOException error) { throw error; }
             catch (Exception error) { throw new IOException("Could not transfer time coordinates from " + input.getImageName(), error); }
             input.getMetadata().forEach((key, value) -> {
-                if (isPlateMetadata(key)) output.getMetadata().putIfAbsent(key, value);
+                if (isInheritedMetadata(key)) output.getMetadata().putIfAbsent(key, value);
             });
         }
     }
 
-    static boolean isPlateMetadata(String key) { return key.startsWith("HCS ") || key.startsWith("Incucyte "); }
+    static boolean isInheritedMetadata(String key) { return key.equals(ImageGroups.KEY) || key.startsWith("HCS ") || key.startsWith("Incucyte "); }
 
     private static Coordinates subset(Coordinates coordinates, JsonObject settings) {
         int start = settings.has("timeStart") ? Math.max(0, settings.get("timeStart").getAsInt() - 1) : 0;

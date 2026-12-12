@@ -171,11 +171,19 @@ try {
     def picker = openImagePicker()
     onFx {
         assertLabelsFit(picker.scene.root, picker.title)
+        assert !picker.icons.empty && picker.scene.root.header?.graphic != null
+        assert picker.scene.lookup('#workflow-group-name') != null
         assert !picker.scene.lookup('#workflow-delete-detections').selected
         assert !picker.scene.lookup('#workflow-delete-annotations').selected
     }
     setCleanup(picker, originals, true, true)
-    onFx { picker.scene.root.lookupButton(ButtonType.CANCEL).fire() }
+    onFx {
+        picker.scene.lookup('#target-list-view').selectionModel.selectAll()
+        picker.scene.lookup('#workflow-group-name').editor.text = 'Cancelled group'
+        picker.scene.lookup('#workflow-assign-group').fire()
+        picker.scene.root.lookupButton(ButtonType.CANCEL).fire()
+    }
+    assert originals.every { !it.metadata.containsKey('Image group') }
     picker = openImagePicker()
     assert onFx {
         !picker.scene.lookup('#workflow-delete-detections').selected &&
@@ -226,8 +234,15 @@ try {
         picker.scene.root.layout()
         assert picker.scene.root.lookupAll('.list-view').size() >= 2
         picker.scene.lookup('#workflow-image-picker').targetItems.setAll(originals)
+        def right = picker.scene.lookup('#target-list-view')
+        ['Control', 'Condition A'].eachWithIndex { group, index ->
+            right.selectionModel.clearAndSelect(index)
+            picker.scene.lookup('#workflow-group-name').editor.text = group
+            picker.scene.lookup('#workflow-assign-group').fire()
+        }
         picker.scene.lookup('#workflow-save-images').fire()
     }
+    assert originals.collect { it.metadata['Image group'] } == ['Control', 'Condition A']
     def help = onFx { window.scene.root.lookupAll('.button').find { it.text == 'AI Help' } }
     assert help?.graphic != null
     onFx { help.fire() }
@@ -323,6 +338,7 @@ source=request["sources"]["detections"]
 with (p.parent/source["path"]).open(encoding="utf-8") as f:
     rows=list(csv.DictReader(f))
 assert len({row["Project Entry ID"] for row in rows})==2
+assert {row["Image group"] for row in rows} == {"Control", "Condition A"}
 assert {row["CI Workflow step"] for row in rows} == {"segment", "segment-2"}
 assert len({row["Object ID"] for row in rows}) == len(rows)
 print("AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS", len(rows))
@@ -922,7 +938,7 @@ print("PIXEL_OBJECTS_OK")
         Platform.runLater(pending)
         println "Settings: " + title
         def popup = nativeWindow(title)
-        assert onFx { popup.owner == window }
+        assert onFx { popup.owner == window && !popup.icons.empty }
         if (className.endsWith('WorkflowAnalysis')) onFx {
             assert popup.scene.lookup('#analysis-output-tabs') == null
             def filename = popup.scene.lookup('#analysis-workflow-script-name')
