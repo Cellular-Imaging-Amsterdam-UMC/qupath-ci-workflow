@@ -77,6 +77,14 @@ try {
               const nodes = [...document.querySelectorAll('.node')];
               const palette = [...document.querySelectorAll('.palette-card')];
               if (nodes.concat(palette).some(node => !node.dataset.category)) return 'uncategorized';
+              const order = ['input','prepare','segment','measure','script','analysis','export'];
+              let last = -1;
+              for (const card of palette) {
+                const rank = order.indexOf(card.dataset.category);
+                if (rank < 0 || rank < last) return 'palette order';
+                if (rank !== last && card.offsetLeft !== palette[0].offsetLeft) return 'mixed category row';
+                last = rank;
+              }
               const original = get('.node').getBoundingClientRect().width;
               for (let i=0; i<10; i++) get('#zoom-out').click();
               if (get('.node').getBoundingClientRect().width >= original/2) return 'scale';

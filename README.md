@@ -70,7 +70,7 @@ adds the CI Workflow step identifier to workflow-generated rows.
 
 ### Measurements and graph navigation
 
-Use the mouse wheel or zoom controls to move between 10% and 100%. Drag the background to pan, click **Fit** to see the graph, or click the percentage for 100%. At lower zoom levels, hover over a step for its name. Card colors identify input, image preparation, segmentation and classification, measurements, scripting, analysis, and export. Port colors identify the data carried by each connection.
+Use the mouse wheel or zoom controls to move between 10% and 100%. Drag the background to pan, click **Fit** to see the graph, or click the percentage for 100%. At lower zoom levels, hover over a step for its name. The two-column palette groups steps by color in processing order. Each group starts on a new row, from inputs through preparation, segmentation and classification, measurements, scripting, analysis, and export. Port colors identify the data carried by each connection.
 
 **Measurements** runs QuPath’s shape and intensity features on the existing objects. Each cell has whole-cell, nucleus and cytoplasm intensity measurements where available. Older per-channel settings now measure all channels at full resolution.
 

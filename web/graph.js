@@ -13,14 +13,17 @@ let pan = null;
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
-  INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'], HCS_PLATE_QUALITY: ['HCS Plate Quality', 'check'],
+  INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'],
   CALIBRATION: ['Calibration', 'ruler'], IMAGE_CHECK: ['Image Quality Check', 'check'],
-  IMAGE_PREPARATION: ['Image Preparation', 'crop'], DENOISE: ['CI Denoise', 'waves'],
-  DECONVOLVE: ['CI Deconvolve', 'lens'], UNMIX: ['CI Spectral Unmixing', 'channels'],
+  HCS_PLATE_QUALITY: ['HCS Plate Quality', 'check'], IMAGE_PREPARATION: ['Image Preparation', 'crop'],
+  UNMIX: ['CI Spectral Unmixing', 'channels'], DENOISE: ['CI Denoise', 'waves'],
+  DECONVOLVE: ['CI Deconvolve', 'lens'],
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
-  MEASURE_OBJECTS: ['Measurements', 'ruler'], OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'],
-  FILTER_OBJECTS: ['Filter and Label Objects', 'filter'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
-  CONFLUENCE: ['CI Confluence', 'pixels'], GROOVY: ['QuPath Script', 'script'], ANALYSIS: ['CI Analysis', 'analysis'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
+  OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], FILTER_OBJECTS: ['Filter and Label Objects', 'filter'],
+  MEASURE_OBJECTS: ['Measurements', 'ruler'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
+  GROOVY: ['QuPath Script', 'script'],
+  CONFLUENCE: ['CI Confluence', 'pixels'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
+  ANALYSIS: ['CI Analysis', 'analysis'],
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send to OMERO', 'export']
 };
 const ports = {
@@ -318,15 +321,24 @@ function compose(kind, point) {
   if (model?.run?.state !== 'Running' && (!model?.availableKinds || model.availableKinds.includes(kind)))
     command('add',kind,Math.max(12, point.x),Math.max(0,point.y));
 }
+const categoryOrder = ['input', 'prepare', 'segment', 'measure', 'script', 'analysis', 'export'];
+
 function updatePalette(available, hasProjectInput, categories) {
-  const key = JSON.stringify([available, hasProjectInput]);
+  const key = JSON.stringify([available, hasProjectInput, categories]);
   if (key === paletteKey) return;
   paletteKey = key;
   palette.replaceChildren();
-  for (const [kind,[label,mark]] of Object.entries(kinds)) {
-    if ((kind === 'INPUT' && hasProjectInput) || !available.includes(kind)) continue;
+  const visible = Object.keys(kinds).filter(kind =>
+    available.includes(kind) && !(kind === 'INPUT' && hasProjectInput));
+  const order = kind => categoryOrder.indexOf(categories[kind]);
+  visible.sort((a, b) => order(a) - order(b));
+  let previous;
+  for (const kind of visible) {
+    const [label, mark] = kinds[kind];
     const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
     add.dataset.category = categories[kind];
+    if (previous !== categories[kind]) add.classList.add('category-start');
+    previous = categories[kind];
     add.draggable = true;
     add.append(pictogram(mark,20),element('span','',label));
     add.addEventListener('dragstart', event => { event.dataTransfer.setData('text/plain',kind); event.dataTransfer.effectAllowed='copy'; });

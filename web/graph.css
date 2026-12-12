@@ -47,6 +47,11 @@ aside{min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--panel);bord
 aside h2{font-size:15px;margin:0 0 5px}
 aside p{margin:0 0 10px;color:var(--muted);font-size:12px;line-height:1.4}
 #palette{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:6px}
+.palette-card.category-start{grid-column-start:1}
+@media(max-height:700px){
+  #palette{row-gap:4px}
+  #palette .palette-card{min-height:34px;padding-block:3px}
+}
 button{font:inherit;color:var(--text);border:1px solid var(--line);background:var(--card);border-radius:6px;cursor:pointer}
 button:focus-visible{outline:2px solid #49aa91;outline-offset:2px}
 button:disabled{opacity:.55;cursor:default}
