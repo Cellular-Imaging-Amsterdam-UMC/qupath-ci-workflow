@@ -511,7 +511,7 @@ final class WorkflowRun {
                 .invoke(null, gui, owner, archive);
     }
 
-    private static Class<?> adapter(Workflow.Kind kind) {
+    static Class<?> adapter(Workflow.Kind kind) {
         try {
             return Class.forName(kind.adapter, true, WorkflowRun.class.getClassLoader());
         } catch (ClassNotFoundException | LinkageError error) {

@@ -38,6 +38,9 @@ public final class WorkflowWindow {
     private final MenuButton recent = new MenuButton("Recent");
     private final Button arrange = CiUi.button("Auto Arrange");
     private Workflow workflow = Workflow.example();
+    private final Map<String,String> metadataLabels = new HashMap<>();
+    private final Map<String,Thread> metadataChecks = new HashMap<>();
+    private final Map<String,String> metadataKeys = new HashMap<>();
     private WorkflowRun active;
     private final Button rerunAnalysis = CiUi.button("Run analysis only");
     private GraphEndpoint endpoint;
@@ -121,6 +124,7 @@ public final class WorkflowWindow {
         });
         stage.setOnShowing(event -> javafx.stage.Window.getWindows().addListener(stepIcons));
         stage.setOnHidden(event -> {
+            resetMetadata();
             javafx.stage.Window.getWindows().removeListener(stepIcons);
             closeStepWindows();
             unregister();
@@ -180,6 +184,7 @@ public final class WorkflowWindow {
     }
 
     private void replace(Workflow next, String filename) {
+        resetMetadata();
         workflow = next;
         setSavedName(filename);
         dirty = false;
@@ -247,6 +252,72 @@ public final class WorkflowWindow {
                 .toList(), workflow.links()), id);
     }
 
+    private void resetMetadata() {
+        metadataChecks.values().forEach(Thread::interrupt);
+        metadataChecks.clear();
+        metadataKeys.clear();
+        metadataLabels.clear();
+    }
+
+    private boolean metadataPending(String id) {
+        var seen = new HashSet<String>();
+        while (seen.add(id)) {
+            var current = id;
+            var link = workflow.links().stream().filter(l -> l.target().equals(current)
+                    && l.port()==Workflow.Port.IMAGES).findFirst().orElse(null);
+            if (link == null) return true;
+            var source = workflow.step(link.source());
+            if (source.kind()==Workflow.Kind.INPUT) return images.isEmpty();
+            if (!source.bypass() && (source.kind().producesProjectImages() || source.kind()==Workflow.Kind.HCS_PLATE
+                    || source.kind()==Workflow.Kind.CALIBRATION || source.kind()==Workflow.Kind.GROOVY)) return true;
+            id = source.id();
+        }
+        return true;
+    }
+
+    private String metadataStatus(Workflow.Step step) {
+        String id = step.id();
+        if (metadataPending(id)) return "Metadata pending";
+        var entries = List.copyOf(images);
+        String key = step.settings().toString()+entries.stream().map(ProjectImageEntry::getID).toList();
+        if (!key.equals(metadataKeys.put(id,key))) {
+            var old = metadataChecks.remove(id);
+            if (old!=null) old.interrupt();
+            metadataLabels.put(id,"Checking metadata…");
+            var settings = step.adapterSettings().deepCopy();
+            var task = Thread.ofVirtual().unstarted(() -> {
+                var self = Thread.currentThread();
+                String result;
+                try {
+                    result = (String) WorkflowRun.adapter(step.kind()).getMethod("previewMetadata",List.class,JsonObject.class)
+                            .invoke(null, entries, settings);
+                } catch (NoSuchMethodException legacy) { result = "Ready"; }
+                catch (Exception problem) { result = "Check metadata"; }
+                String label = result;
+                Platform.runLater(() -> {
+                    if (metadataChecks.remove(id, self)) {
+                        metadataLabels.put(id,label);
+                        if(stage.isShowing()) render();
+                    }
+                });
+            });
+            metadataChecks.put(id,task);
+            task.start();
+        }
+        return metadataLabels.get(id);
+    }
+
+    private JsonObject configureDeconvolution(Workflow.Step step) throws Exception {
+        try {
+            boolean pending = metadataPending(step.id());
+            return (JsonObject) WorkflowRun.adapter(step.kind()).getMethod("configureInputs",QuPathGUI.class,
+                    javafx.stage.Window.class,qupath.lib.images.ImageData.class,JsonObject.class,List.class,boolean.class)
+                    .invoke(null,gui,stage,null,step.adapterSettings().deepCopy(),List.copyOf(images),pending);
+        } catch(NoSuchMethodException legacy) {
+            return WorkflowRun.configure(gui,stage,step,gui.getImageData());
+        } finally { metadataKeys.remove(step.id()); }
+    }
+
     private void configure(String id) throws Exception {
         if (isRunning()) throw new IllegalStateException("Stop the run before editing settings.");
         var step = workflow.step(id);
@@ -261,7 +332,7 @@ public final class WorkflowWindow {
         qupath.lib.images.ImageData<BufferedImage> data = null;
         boolean resultTables = step.kind() == Workflow.Kind.ANALYSIS && workflow.links().stream()
                 .anyMatch(link -> link.target().equals(id) && link.port() == Workflow.Port.RESULTS);
-        if (previousInputs.isEmpty() && step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS
+        if (previousInputs.isEmpty() && step.kind() != Workflow.Kind.DECONVOLVE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS
                 && step.kind() != Workflow.Kind.GROOVY && step.kind() != Workflow.Kind.HCS_PLATE
                 && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
             var hcs = upstreamHcs(step.id());
@@ -279,6 +350,7 @@ public final class WorkflowWindow {
             }
             var settings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                     ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
+                    : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
                 if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
@@ -498,6 +570,9 @@ public final class WorkflowWindow {
             node.addProperty("id", step.id());
             node.addProperty("kind", step.kind().name());
             node.addProperty("missing", !available.contains(step.kind()));
+            if(step.kind()==Workflow.Kind.DECONVOLVE && !step.adapterSettings().isEmpty() && !step.bypass()
+                    && available.contains(step.kind()) && !isRunning())
+                node.addProperty("metadataStatus",metadataStatus(step));
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
             node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY

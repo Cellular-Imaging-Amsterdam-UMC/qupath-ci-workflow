@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+For `DECONVOLVE`, read `qupath-ci-deconvolve`. Metadata pending means the upstream images are not available yet. Inspect the deconvolution step's metadata-report.json for the values used per input. The image API, channel order and calibration can change between workflow stages.
+
 For `CONFLUENCE`, read `qupath-ci-confluence`. Connect Images or Annotations & detections as appropriate. The Results port supplies field and well confluence tables to CI Analysis or Save Results. Keep replicate and acquisition time in the analysis.
 
 For Incucyte, use the saved plate ID and source plate map. Keep each field as a time series and group objects by their T coordinate. Keep calibrated acquisition times unless the user specifically requests changing them. CI DL Segmentation uses each supplied area annotation's Z and T, or every Z/T plane when no area annotations are present. CI Workflow reads exact time coordinates from `ci-timepoints.json` in OME-Zarr exports.

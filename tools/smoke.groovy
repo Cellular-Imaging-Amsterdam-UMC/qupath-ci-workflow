@@ -978,6 +978,10 @@ print("PIXEL_OBJECTS_OK")
                 assert popup.scene.root.lookupAll('.check-box')*.text.toSet() == ['Shape features','Intensity features'].toSet()
                 assert popup.scene.root.lookupAll('.text-field').empty
             }
+            if (className.endsWith('WorkflowDeconvolution')) {
+                assert popup.scene.lookup('#metadata-images')?.items?.size() == 1
+                assert popup.scene.lookup('#override-na') != null
+            }
             if (className.endsWith('WorkflowDenoise')) {
                 def projection = popup.scene.root.lookupAll('.check-box').find { it.text == 'Create max-Z projection' }
                 assert !projection.disabled

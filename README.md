@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+### CI Deconvolve metadata
+
+With CI Deconvolve 0.4.7 or later, the deconvolution block checks directly connected project images in the background. Open Settings to review all inputs or one image, compare calibrations and override individual values. A pending status means that the upstream step must first supply its output. The step rechecks every actual input before processing and writes `metadata-report.json`. [Metadata guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#deconvolution-metadata)
+
 [QuPath CI catalog and documentation](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/)
 
 Open **Extensions → CI Workflow → Open Workflow…** with a local project.

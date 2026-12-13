@@ -362,6 +362,7 @@ function labelStatus(node) {
   const current = model.run?.steps?.[node.id];
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
+  if (node.kind === 'DECONVOLVE' && current?.state === 'Running' && current.message?.startsWith('Checking metadata')) return current.message;
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
   if (current?.state === 'Deferred') return node.configured ? 'Ready for next run' : current.message;
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
@@ -373,6 +374,7 @@ function labelStatus(node) {
     return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
   }
   if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : 'Review order';
+  if (node.metadataStatus && node.configured) return node.metadataStatus;
   if (node.kind === 'HCS_PLATE' && node.hcsWells) return node.hcsWells + (node.hcsWells === 1 ? ' well selected' : ' wells selected');
   if (!node.configured && node.kind === 'INTERACTIVE_ANALYSIS') return 'Run to collect measurements';
   return node.configured ? 'Ready' : 'Set parameters';
