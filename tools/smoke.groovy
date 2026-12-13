@@ -1015,6 +1015,22 @@ print("PIXEL_OBJECTS_OK")
     def exampleOne = project.imageList[2].readImageData()
     def exampleTwo = fixtureEntry.readImageData()
     try {
+        def dl = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader
+        def decon = Class.forName('qupath.ext.cideconvolve.WorkflowDeconvolution', true, dl)
+        def preview = new FutureTask({ decon.configureInputs(gui, window, null,
+                json.toJsonTree([iterations:2]).asJsonObject, originals, true) } as Callable)
+        Platform.runLater(preview)
+        def sourceDialog = nativeWindow('CI Deconvolve')
+        waitFor('source image metadata') { onFx {
+            sourceDialog.scene.lookup('#metadata-source-preview') != null &&
+                sourceDialog.scene.lookup('#metadata-images')?.items?.size() == originals.size()+1
+        } }
+        onFx {
+            sourceDialog.scene.lookup('#metadata-images').selectionModel.select(1)
+            sourceDialog.scene.root.lookupAll('.button').find { it.text == 'Save step' }.fire()
+        }
+        assert preview.get(30,TimeUnit.SECONDS).get('iterations').asInt == 2
+        println 'WORKFLOW_SOURCE_METADATA_OK'
         inspectSettings('qupath.ext.citools.WorkflowCalibration','CI Tools · Calibration · Workflow settings',exampleTwo,
                 pipeline.steps.find { it.id == 'calibrate' }.settings,'x')
         inspectSettings('qupath.ext.cidenoise.WorkflowDenoise','CI Denoise',exampleOne,config.steps[1].settings,'strength')

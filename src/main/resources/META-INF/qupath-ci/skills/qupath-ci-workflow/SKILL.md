@@ -5,7 +5,7 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
-For `DECONVOLVE`, read `qupath-ci-deconvolve`. Metadata pending means the upstream images are not available yet. Inspect the deconvolution step's metadata-report.json for the values used per input. The image API, channel order and calibration can change between workflow stages.
+For `DECONVOLVE`, read `qupath-ci-deconvolve`. Settings previews source metadata before upstream processing. Inspect metadata-report.json for the final per-image values and warnings. CI Denoise 0.4.2 preserves microscope fields in OME-Zarr. Other upstream steps can change the channel order or calibration.
 
 For `CONFLUENCE`, read `qupath-ci-confluence`. Connect Images or Annotations & detections as appropriate. The Results port supplies field and well confluence tables to CI Analysis or Save Results. Keep replicate and acquisition time in the analysis.
 

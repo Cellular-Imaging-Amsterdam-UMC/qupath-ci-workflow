@@ -277,7 +277,11 @@ public final class WorkflowWindow {
 
     private String metadataStatus(Workflow.Step step) {
         String id = step.id();
-        if (metadataPending(id)) return "Metadata pending";
+        if (metadataPending(id)) {
+            if (upstreamHcs(id)!=null) return "Preview HCS field";
+            if (!images.isEmpty()) return "Source preview · " + images.size() + (images.size()==1 ? " image" : " images");
+            return gui.getImageData()==null ? "Choose images" : "Preview open image";
+        }
         var entries = List.copyOf(images);
         String key = step.settings().toString()+entries.stream().map(ProjectImageEntry::getID).toList();
         if (!key.equals(metadataKeys.put(id,key))) {
@@ -289,8 +293,11 @@ public final class WorkflowWindow {
                 var self = Thread.currentThread();
                 String result;
                 try {
+                    // Coalesce rapid graph changes before opening any Bio-Formats readers.
+                    Thread.sleep(250);
                     result = (String) WorkflowRun.adapter(step.kind()).getMethod("previewMetadata",List.class,JsonObject.class)
                             .invoke(null, entries, settings);
+                } catch (InterruptedException obsolete) { return;
                 } catch (NoSuchMethodException legacy) { result = "Ready"; }
                 catch (Exception problem) { result = "Check metadata"; }
                 String label = result;
@@ -307,12 +314,14 @@ public final class WorkflowWindow {
         return metadataLabels.get(id);
     }
 
-    private JsonObject configureDeconvolution(Workflow.Step step) throws Exception {
+    private JsonObject configureDeconvolution(Workflow.Step step, qupath.lib.images.ImageData<BufferedImage> sample) throws Exception {
         try {
             boolean pending = metadataPending(step.id());
+            var entries = upstreamHcs(step.id()) == null ? List.copyOf(images) : List.<ProjectImageEntry<BufferedImage>>of();
+            var preview = sample != null ? sample : entries.isEmpty() ? gui.getImageData() : null;
             return (JsonObject) WorkflowRun.adapter(step.kind()).getMethod("configureInputs",QuPathGUI.class,
                     javafx.stage.Window.class,qupath.lib.images.ImageData.class,JsonObject.class,List.class,boolean.class)
-                    .invoke(null,gui,stage,null,step.adapterSettings().deepCopy(),List.copyOf(images),pending);
+                    .invoke(null,gui,stage,preview,step.adapterSettings().deepCopy(),entries,pending);
         } catch(NoSuchMethodException legacy) {
             return WorkflowRun.configure(gui,stage,step,gui.getImageData());
         } finally { metadataKeys.remove(step.id()); }
@@ -332,6 +341,10 @@ public final class WorkflowWindow {
         qupath.lib.images.ImageData<BufferedImage> data = null;
         boolean resultTables = step.kind() == Workflow.Kind.ANALYSIS && workflow.links().stream()
                 .anyMatch(link -> link.target().equals(id) && link.port() == Workflow.Port.RESULTS);
+        if (step.kind() == Workflow.Kind.DECONVOLVE) {
+            var plate = upstreamHcs(id);
+            if (plate != null) data = WorkflowRun.hcsExample(plate);
+        }
         if (previousInputs.isEmpty() && step.kind() != Workflow.Kind.DECONVOLVE && step.kind() != Workflow.Kind.SAVE_RESULTS && step.kind() != Workflow.Kind.OMERO_RESULTS
                 && step.kind() != Workflow.Kind.GROOVY && step.kind() != Workflow.Kind.HCS_PLATE
                 && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY) {
@@ -350,7 +363,7 @@ public final class WorkflowWindow {
             }
             var settings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                     ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
-                    : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step)
+                    : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step, data)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
                 if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
