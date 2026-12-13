@@ -1,6 +1,6 @@
 plugins { java }
 group = "nl.amsterdamumc"
-version = "0.1.18"
+version = "0.1.19"
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(25)) }
 repositories { mavenCentral(); maven("https://maven.scijava.org/content/repositories/releases") }
 dependencies {
@@ -19,5 +19,6 @@ dependencies {
 }
 tasks.withType<JavaCompile>().configureEach { options.encoding = "UTF-8" }
 tasks.jar { manifest.attributes("Implementation-Version" to project.version); from("LICENSE") { into("META-INF") } }
+tasks.processResources { from("tools/compact_ngff.py") { into("qupath/ext/ciworkflow") } }
 
 tasks.processResources { from("web/dist") { into("qupath/ext/ciworkflow/graph") }; doFirst { require(file("web/dist/index.html").isFile) { "Run pnpm build in web first" } } }

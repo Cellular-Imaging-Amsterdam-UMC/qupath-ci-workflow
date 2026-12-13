@@ -102,7 +102,13 @@ public final class WorkflowImagePreparation {
                     var transformed = builder.build();
                     var path = folder.resolve(String.format(Locale.ROOT, "%04d-%04d-prepared.ome.zarr", i + 1, n + 1));
                     try {
-                        new PyramidalOMEZarrWriter.Builder(transformed).tileSize(256)
+                        int longest = Math.max(transformed.getWidth(), transformed.getHeight());
+                        int shortest = Math.min(transformed.getWidth(), transformed.getHeight());
+                        var scales = java.util.stream.IntStream.range(0, 24).mapToDouble(level -> Math.scalb(1.0, level))
+                                .takeWhile(scale -> scale == 1 || longest > 2048 && longest / (scale / 2) > 1024 && shortest >= scale)
+                                .toArray();
+                        new PyramidalOMEZarrWriter.Builder(transformed).tileSize(longest <= 2048 ? longest : 1024)
+                                .downsamples(scales)
                                 .onProgress(fraction -> {
                                     if (cancelled.getAsBoolean()) throw new java.util.concurrent.CancellationException("Workflow stopped.");
                                 })

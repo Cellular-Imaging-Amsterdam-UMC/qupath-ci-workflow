@@ -4,4 +4,5 @@ node_modules/
 .DS_Store
 .work/
 web/dist/
+__pycache__/
 hs_err_pid*.log

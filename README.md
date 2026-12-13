@@ -1,5 +1,36 @@
 # CI Workflow for QuPath 0.7
 
+## Compact OME-Zarr storage
+
+With the Standalone Python environment, CI Workflow 0.1.19 finalizes new image and
+label stores with [ngff-zarr](https://github.com/fideus-labs/ngff-zarr). Install
+`ngff-zarr==0.38.0` with `numpy==2.0.2`, `zarr==3.1.5` and `ome-zarr==0.18.0`
+in the interpreter selected by `QUPATH_FULL_PYTHON` (otherwise python on PATH).
+QuPath reads OME-Zarr 0.4 with Zarr v2 arrays, Blosc LZ4 compression and flat
+chunk keys. Each time point is separate. A 2008 × 2008 image normally uses
+one chunk per time point including channels and Z, up to 64 MiB uncompressed.
+Larger images use bounded XY tiles. The processing tile size stays independent.
+
+Finalization is a streaming second pass over one store at a time. Allow temporary
+space for one additional store. A failed conversion keeps the native output.
+Check ngff-storage.log in the step folder. A custom script's own files and
+pre-existing project data are left alone.
+
+To compact an existing 0.4 image or plate into a **new** directory:
+
+```sh
+python tools/compact_ngff.py source.ome.zarr compact.ome.zarr --verify
+python tools/compact_ngff.py image.ome.zarr import.ome.zarr --verify --omero
+```
+
+The script processes fields and labels individually. It retains existing
+metadata and trims excessive levels. It does not invent missing pyramid levels.
+Keep all source resolutions with --keep-levels. Use --nested for consumers
+requiring slash-separated keys. The optional --omero wrapper is for one image
+with OME/METADATA.ome.xml and uses bioformats2raw layout 3. It improves optical
+metadata import on the tested BIOMERO stack. Keep the complete directory in place
+while OMERO references it. ZIP is for transport only.
+
 ### OME-Zarr acquisition metadata
 
 Image Preparation, CI Spectral Unmixing and Export retain supported optical fields from an identifiable OME source. Channel selection and reordering also remap wavelengths and pinhole values. The writer owns pixel type, calibration and output dimensions after cropping and projection. CI Denoise 0.4.2 handles its own optical fields. Use the ci-deconvolve 3.1.2 Python wheel for CI Deconvolve to keep immersion and sample RI separate and preserve channel names and time intervals in time series. The workflow retains exact calibrated time coordinates in `ci-timepoints.json` when available. Label images retain their own label channels. Metadata issues are logged without interrupting processing.

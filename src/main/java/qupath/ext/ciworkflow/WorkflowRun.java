@@ -262,6 +262,10 @@ final class WorkflowRun {
                 }
                 if (step.kind() == Workflow.Kind.EXPORT)
                     WorkflowAcquisition.completeExport(folder, selected);
+                if (step.kind().producesProjectImages() || step.kind() == Workflow.Kind.EXPORT) {
+                    WorkflowStorage.compact(folder, cancelled::get, detail -> progress(id,"Running",1,detail,-1));
+                    check();
+                }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
                         || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(gui, project, result, cancelled::get);
