@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+### OME-Zarr acquisition metadata
+
+Image Preparation, CI Spectral Unmixing and Export retain supported optical fields from an identifiable OME source. Channel selection and reordering also remap wavelengths and pinhole values. The writer owns pixel type, calibration and output dimensions after cropping and projection. CI Denoise 0.4.2 handles its own optical fields. Use the ci-deconvolve 3.1.2 Python wheel for CI Deconvolve to keep immersion and sample RI separate and preserve channel names and time intervals in time series. The workflow retains exact calibrated time coordinates in `ci-timepoints.json` when available. Label images retain their own label channels. Metadata issues are logged without interrupting processing.
+
 ### CI Deconvolve metadata
 
 With CI Deconvolve 0.4.9 or later, Settings reads the selected project images even before upstream processing. Source preview identifies these provisional values. An HCS source previews one example field. Metadata warnings and missing fields use recorded fallbacks during workflow execution. Check the actual per-image values in `metadata-report.json`. [Metadata guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#deconvolution-metadata)

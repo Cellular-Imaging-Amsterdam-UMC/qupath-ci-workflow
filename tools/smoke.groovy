@@ -700,6 +700,10 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     }
     println json.toJson(tested)
     assert tested.state == 'Finished' : tested
+    def unmixXML = Files.list(Path.of(tested.output).resolve('unmix')).withCloseable { paths ->
+        Files.readString(paths.filter { it.toString().endsWith('.ome.zarr') }.findFirst().get().resolve('OME/METADATA.ome.xml'))
+    }
+    assert unmixXML.contains('EmissionWavelength="509"') && unmixXML.contains('>1.2,0.9</')
     assert tested.steps.every { id, state -> state.state == 'Done' && state.fraction == 1 }
     assert project.imageList.size() == 7
     def savedImage = project.imageList.last().readImageData()
@@ -846,6 +850,11 @@ print("PIXEL_OBJECTS_OK")
     assert prepareExport.state == 'Finished' && prepareExport.requested == 1
     assert prepareExport.images[0].timeCalibration.timepoints == [0.0d,8.5d]
     assert prepareExport.images[0].timeCalibration.unit == 'SECONDS'
+    def exportedXML = Files.readString(runPath.resolve('export-prep').resolve(prepareExport.images[0].files[0]).resolve('OME/METADATA.ome.xml'))
+    assert exportedXML.contains('Name="Signal"') && exportedXML.contains('EmissionWavelength="509"')
+    assert !exportedXML.contains('EmissionWavelength="461"')
+    assert exportedXML.contains('>0.9</') && exportedXML.contains('>1.38</')
+    println 'WORKFLOW_OME_OPTICS_OK'
     def preparedProjectImage = project.imageList.find { it.ID == prepareExport.images[0].imageId }.readImageData()
     try {
         assert preparedProjectImage.server.pixelCalibration.getTimepoint(1) == 8.5d

@@ -44,7 +44,7 @@ final class WorkflowTiming {
     }
 
     static void copyToOutputs(Workflow.Kind kind, List<ProjectImageEntry<BufferedImage>> inputs,
-                              List<ProjectImageEntry<BufferedImage>> outputs, JsonObject settings) throws IOException {
+                              List<ProjectImageEntry<BufferedImage>> outputs, JsonObject settings, Path folder) throws IOException {
         if (!followsInputOrder(kind) || inputs.size() != outputs.size()) return;
         for (int i = 0; i < inputs.size(); i++) {
             var input = inputs.get(i);
@@ -53,8 +53,20 @@ final class WorkflowTiming {
             var inputData = input.readImageData();
             try (var source = inputData.getServer()) {
                 var coordinates = coordinates(source.getPixelCalibration(), source.nTimepoints());
+                if (kind == Workflow.Kind.DECONVOLVE && coordinates != null) coordinates = subset(coordinates, settings);
+                try {
+                    var uris = output.getURIs();
+                    if (uris.size()==1 && "file".equalsIgnoreCase(uris.iterator().next().getScheme())) {
+                        var store = Path.of(uris.iterator().next()).toRealPath();
+                        if (store.startsWith(folder.toRealPath()) && Files.isDirectory(store) && store.toString().endsWith(".zarr")) {
+                            if (kind == Workflow.Kind.UNMIX) WorkflowAcquisition.copy(source, store);
+                            if (coordinates != null) Files.writeString(store.resolve(FILE), Workflow.JSON.toJson(coordinates));
+                        }
+                    }
+                } catch (Exception e) {
+                    org.slf4j.LoggerFactory.getLogger(WorkflowTiming.class).warn("Optional OME metadata transfer failed",e);
+                }
                 if (coordinates != null) {
-                    if (kind == Workflow.Kind.DECONVOLVE) coordinates = subset(coordinates, settings);
                     var target = output.readImageData();
                     try (var server = target.getServer()) {
                         if (coordinates.timepoints().length == server.nTimepoints() && apply(target, coordinates))

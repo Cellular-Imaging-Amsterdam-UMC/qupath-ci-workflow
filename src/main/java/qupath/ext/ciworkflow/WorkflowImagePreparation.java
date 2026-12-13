@@ -108,6 +108,7 @@ public final class WorkflowImagePreparation {
                                 })
                                 .build(path.toString()).writeImage();
                         WorkflowImageSettings.check(cancelled);
+                        WorkflowAcquisition.copy(source, path, indices);
                         WorkflowTiming.write(path, source.getPixelCalibration(), transformed.nTimepoints());
                     } finally {
                         if (transformed != source) transformed.close();

@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+OME-Zarr outputs from Image Preparation, CI Spectral Unmixing and Export retain available acquisition fields in OME/METADATA.ome.xml. Check channel order after selection. Use ci-deconvolve 3.1.2 for correct immersion and sample RI in deconvolved outputs. Use ci-timepoints.json for exact per-frame times when present.
+
 For `DECONVOLVE`, read `qupath-ci-deconvolve`. Settings previews source metadata before upstream processing. Inspect metadata-report.json for the final per-image values and warnings. CI Denoise 0.4.2 preserves microscope fields in OME-Zarr. Other upstream steps can change the channel order or calibration.
 
 For `CONFLUENCE`, read `qupath-ci-confluence`. Connect Images or Annotations & detections as appropriate. The Results port supplies field and well confluence tables to CI Analysis or Save Results. Keep replicate and acquisition time in the analysis.

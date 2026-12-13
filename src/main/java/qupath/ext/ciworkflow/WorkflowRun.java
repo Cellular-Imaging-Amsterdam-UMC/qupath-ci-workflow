@@ -257,9 +257,11 @@ final class WorkflowRun {
                         if (!earlierImageIds.contains(entry.getID())) temporaryOutputs.put(entry.getID(), entry);
                 }
                 if (WorkflowTiming.followsInputOrder(step.kind())) {
-                    WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings);
+                    WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings, folder);
                     project.syncChanges();
                 }
+                if (step.kind() == Workflow.Kind.EXPORT)
+                    WorkflowAcquisition.completeExport(folder, selected);
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
                         || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(gui, project, result, cancelled::get);
