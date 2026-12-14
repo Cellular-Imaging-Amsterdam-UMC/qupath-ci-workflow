@@ -47,6 +47,10 @@ report that in chat and ask the user to start the saved workflow with **Run work
 Poll `workflow_status` for progress and the result folder. A manual multi-image analysis runs once
 on combined measurements with project image names and IDs.
 
+## Graph editing
+
+Preserve the optional top-level `editor` object when editing workflow JSON. Its boxes, groups and routes are display settings. Groups contain ordinary step IDs, not nested executable steps. Keep the existing typed links and never add routing points as processing nodes. Until here runs the target and its transitive inputs in the UI. Reuse unchanged is session-only and opt-in. Do not promise cache reuse through MCP. Undo/redo is limited to editor changes and cannot restore deleted objects or undo exports. Preview thumbnails are for inspection only.
+
 ## Current editor and storage
 Opening the editor can restore a recent workflow for the current project. Check workflow_context and workflow_read before writing or running. A bypassed step has a dark grey background. Do not execute HCS runs through workflow_run. Start them with Run workflow in QuPath. HCS downstream outputs use up to four levels with Blosc Zstandard. Use --hcs for individual fields with compact_ngff.py. Verify ngff-storage.log. OMERO thumbnail generation depends on the importer, not the workflow.
 

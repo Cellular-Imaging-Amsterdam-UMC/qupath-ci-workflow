@@ -1,0 +1,160 @@
+// Run via QuPath script with the installed extensions, QUPATH_BASE and an isolated diagnostics profile.
+import java.awt.Color
+import java.awt.image.BufferedImage
+import java.util.concurrent.Callable
+import java.util.concurrent.FutureTask
+import java.util.concurrent.TimeUnit
+import javafx.application.Platform
+import javafx.stage.Stage
+import javafx.stage.Window
+import qupath.lib.gui.QuPathGUI
+import qupath.lib.gui.prefs.PathPrefs
+import qupath.lib.images.ImageData
+
+def userDirectory = new File(System.getenv('QUPATH_BASE'), 'QuPathExtensions').canonicalFile
+PathPrefs.userPathProperty().set(userDirectory.absolutePath)
+
+def onFx = { Closure action ->
+    def task = new FutureTask(action as Callable)
+    Platform.runLater(task)
+    task.get(30, TimeUnit.SECONDS)
+}
+def waitFor = { int seconds, Closure probe ->
+    def deadline = System.nanoTime() + TimeUnit.SECONDS.toNanos(seconds)
+    def result
+    while (!(result = onFx(probe)) && System.nanoTime() < deadline)
+        Thread.sleep(100)
+    result
+}
+def window = { String title ->
+    Window.windows.find { it instanceof Stage && it.showing && it.title == title }
+}
+def startup = new FutureTask({
+    Platform.setImplicitExit(false)
+    QuPathGUI.createInstance(new Stage())
+} as Callable)
+Platform.startup(startup)
+
+try {
+    def gui = startup.get(30, TimeUnit.SECONDS)
+    def extension = { String name ->
+        def menu = waitFor(30) { gui.getMenu('Extensions', false)?.items?.find { it.text == name } }
+        assert menu != null: "$name did not register its Extensions menu"
+        menu
+    }
+    def project = qupath.lib.projects.Projects.createProject(java.nio.file.Files.createTempDirectory("ci-recent").toFile(),BufferedImage.class)
+    project.syncChanges()
+    def loaderW = extension("CI Workflow").items[0].onAction.class.classLoader
+    def workflowType=loaderW.loadClass('qupath.ext.ciworkflow.Workflow')
+    def recentType=loaderW.loadClass('qupath.ext.ciworkflow.WorkflowRecent')
+    def staging = project.path.parent
+    println "STAGING "+staging
+    def testImage = new BufferedImage(256,192,BufferedImage.TYPE_INT_RGB)
+    def g=testImage.createGraphics()
+    g.color=Color.RED;g.fillOval(20,25,120,70);g.dispose()
+    def file=staging.resolve("test.png")
+    javax.imageio.ImageIO.write(testImage,"PNG",file.toFile())
+    def server=qupath.lib.images.servers.ImageServers.buildServer(file.toUri())
+    def entry=project.addImage(server.builder)
+    entry.setImageName('Sample')
+    entry.setThumbnail(testImage)
+    entry.saveImageData(new ImageData(server,ImageData.ImageType.FLUORESCENCE))
+    project.syncChanges()
+    def spec=[version:1,steps:[
+        [id:'src',kind:'INPUT',x:20,y:80],
+        [id:'prep',kind:'IMAGE_PREPARATION',x:310,y:80,settings:[channels:[server.getChannel(0).name],projection:'NONE',crop:'NONE']],
+        [id:'measure',kind:'MEASURE_OBJECTS',x:750,y:80],
+        [id:'unfinished',kind:'ANALYSIS',x:1040,y:80]],
+        links:[[source:'src',target:'prep',port:'IMAGES'],[source:'prep',target:'measure',port:'IMAGES']],
+        editor:[boxes:[prep:[preview:true,width:340,extra:35],src:[preview:true,width:219,extra:0]],
+        routes:['src/prep/IMAGES':[[x:267,y:60]]],groups:[[title:'Preparation',members:['prep','measure'],collapsed:true]]]]
+    def gson=new com.google.gson.Gson()
+    def graph=gson.fromJson(gson.toJson(spec),workflowType)
+    graph.save(project.path,"Saved A.json")
+    def graph2=workflowType.read(project.path,'Saved A.json')
+    assert graph2==graph
+    assert graph2.through('prep').order()*.id()==['src','prep']
+    def layout=loaderW.loadClass('qupath.ext.ciworkflow.CanvasLayout')
+    def extended=layout.insert(graph,graph,graph.editor().groups()[0],20d,420d)
+    assert extended.steps().size()==6 && extended.links().size()==3
+    assert extended.editor().groups().size()==2
+    def memory=loaderW.loadClass('qupath.ext.ciworkflow.RunMemory')
+    spec.steps[1].settings.channels=['Changed']
+    def different=gson.fromJson(gson.toJson(spec),workflowType)
+    assert memory.key(graph,graph.step('prep'))!=memory.key(different,different.step('prep'))
+    recentType.remember(project.path,'Saved A.json')
+    onFx {gui.setProject(project);gui.viewer.setImageData(entry.readImageData());gui.imageData.setChanged(false);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
+    def win=waitFor(12){window('CI Workflow')}
+    def web=onFx {win.scene.root.center}
+    def js={String expr->onFx{web.engine.executeScript(expr)}}
+    def click={String selector->js("setTimeout(()=>document.querySelector('${selector}').click(),40);true");Thread.sleep(750)}
+    assert waitFor(15){web.engine.executeScript("document.querySelectorAll('.fold').length")==1}
+    println "FOLDED "+js("document.querySelector('.fold').innerText")
+    assert js("document.querySelectorAll('.route.point').length")==1
+    click('.fold .node-tools button')
+    assert js("document.querySelectorAll('.fold').length")==0
+    assert js("document.querySelector('[data-node=prep]').offsetWidth")==340
+    def simulate={String selector,int dx,int dy->
+        js("""setTimeout(()=>{
+            const b=document.querySelector('${selector}');
+            b.setPointerCapture=()=>{};
+            const rect=b.getBoundingClientRect();
+            const fire=(type,x,y)=>b.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,clientX:rect.left+x,clientY:rect.top+y}));
+            fire('pointerdown',0,0);fire('pointermove',${dx},${dy});fire('pointerup',${dx},${dy});
+        },30);true""")
+        Thread.sleep(800)
+    }
+    simulate('[data-node=prep] .grip-size',38,35)
+    assert js("document.querySelector('[data-node=prep]').offsetWidth")>340
+    simulate('.new-point',6,35)
+    assert js("document.querySelectorAll('.route.point').length")==2
+    onFx { win.scene.root.lookup('#workflow-undo').fire() }
+    Thread.sleep(600)
+    assert js("document.querySelectorAll('.route.point').length")==1
+    println 'RESIZE_ROUTE_OK'
+
+    onFx{win.scene.root.lookup('#workflow-reuse').selected=true}
+    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
+    click('[data-node=prep] .until')
+    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
+    println 'STATUS '+onFx{win.scene.root.lookup('#workflow-status').text};assert waitFor(75){win.scene.root.lookup('#workflow-status').text.startsWith('Finished')||win.scene.root.lookup('#workflow-status').text.startsWith('Failed')}
+    println "RUN1 "+onFx{win.scene.root.lookup('#workflow-status').text}
+
+    assert waitFor(10){web.engine.executeScript("document.querySelector('[data-node=prep] .preview img')?.naturalWidth || 0")>0}
+    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
+    click('[data-node=prep] .until')
+    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
+    assert waitFor(30){web.engine.executeScript("document.querySelector('[data-node=prep] .state').textContent")=='Cached'}
+    println 'CACHE_OK'
+    def before=project.imageList.size()
+    assert file.toFile().setLastModified(System.currentTimeMillis()+1000)
+    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
+    click('[data-node=prep] .until')
+    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
+    assert waitFor(45){ project.imageList.size()>before && win.scene.root.lookup('#workflow-status').text.startsWith('Finished')}
+    println 'INVALIDATED_OK'
+    onFx{
+        win.width=1520
+        win.height=880
+    }
+    Thread.sleep(700)
+    if(System.getenv("REPORTDIR")) onFx{
+        def fx=win.scene.root.snapshot(null,null)
+        javax.imageio.ImageIO.write(javafx.embed.swing.SwingFXUtils.fromFXImage(fx,null),"png",new File(System.getenv('REPORTDIR'),'canvas-test.png'))
+    }
+
+    click('[data-node=prep] .eye')
+    assert js("document.querySelectorAll('[data-node=prep] .preview').length")==0
+    onFx{win.scene.root.lookup('#workflow-undo').fire()}
+    Thread.sleep(700)
+    assert js("document.querySelectorAll('[data-node=prep] .preview').length")==1
+    onFx{win.scene.root.lookup('#workflow-redo').fire()}
+    Thread.sleep(700)
+    assert js("document.querySelectorAll('[data-node=prep] .preview').length")==0
+    println 'HISTORY_OK'
+    click('[data-node=prep] .eye')
+    assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep] .preview img')?.naturalWidth || 0")>0}
+    println 'TOGGLE_OK'
+    onFx{win.hide()}
+    println 'EDITOR_OK'
+} finally { Platform.exit() }

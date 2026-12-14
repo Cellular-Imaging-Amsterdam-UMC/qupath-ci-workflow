@@ -88,6 +88,8 @@ function pictogram(kind, size=18) {
   g.fill(); g.fillStyle='#c7f5de'; g.strokeStyle='#c7f5de'; g.lineWidth=1.65;
   g.lineCap='round'; g.lineJoin='round';
   switch(kind){
+    case 'workflow': line(6,12,12,12,12,6,18,6);line(12,12,12,18,18,18);for(const [x,y] of [[6,12],[18,6],[18,18]])g.fillRect(x-2,y-2,4,4);break;
+    case 'eye': g.beginPath();g.moveTo(3,12);g.quadraticCurveTo(12,0,21,12);g.quadraticCurveTo(12,24,3,12);g.stroke();circle(12,12,2.4,true);break;
     case 'guide': circle(12,12,8);g.beginPath();g.arc(12,10,2.4,Math.PI,2.35*Math.PI);g.lineTo(12,13.7);g.stroke();circle(12,16,1,true);break;
     case 'trash': line(6,7,18,7);line(9,5,15,5);line(8,9,9,19,15,19,16,9);line(11,10,11,16);line(13,10,13,16);break;
     case 'unlink': line(7,8,5,10,5,14,8,17);line(17,7,19,9,19,13,16,16);line(9,10,15,14);line(15,10,9,14);break;
@@ -125,8 +127,8 @@ function cardHeights() {
 }
 function contentSize(heights) {
   return {
-    w: Math.max(1, ...nodes.map(node => node.x + width + arrangeMargin)),
-    h: Math.max(1, ...nodes.map(node => node.y + heights.get(node.id) + arrangeMargin))
+    w: Math.max(1, ...nodes.filter(n=>!n.parentBlock).map(node => node.x + cardWidth(node) + arrangeMargin),...edges.flatMap(e=>e.points.map(p=>p.x+24))),
+    h: Math.max(1, ...nodes.filter(n=>!n.parentBlock).map(node => node.y + heights.get(node.id) + arrangeMargin),...edges.flatMap(e=>e.points.map(p=>p.y+24)))
   };
 }
 function layoutBounds(heights) {
@@ -144,6 +146,7 @@ function intrinsic(event) {
 }
 function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
   if (drag || wire?.point || pan) return;
+  if(shaping)return;
   const previous = zoom;
   zoom = Math.max(minZoom, Math.min(1, Math.round(value * 1000) / 1000));
   const left = (viewport.scrollLeft + x) * zoom / previous - x;
@@ -255,6 +258,7 @@ function drawEdges() {
   const pins = pinPositions();
   const rowBottoms = new Map();
   for (const node of nodes) {
+    if(node.parentBlock)continue;
     rowBottoms.set(node.y, Math.max(rowBottoms.get(node.y) ?? 0, node.y + heights.get(node.id)));
   }
   const rows = [...rowBottoms.keys()].sort((a,b) => a - b);
@@ -268,26 +272,38 @@ function drawEdges() {
     const nextRow = rows[rows.indexOf(from.y) + 1];
     const turnY = target.x < origin.x && to.y === nextRow && nextRow - rowBottom >= 30 && target.x >= 19
       ? (rowBottom + nextRow) / 2 : null;
-    curve(context,origin,target,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid,turnY);
+    const path=[origin,...edge.points,target];
+    const mids=[];
+    for(let i=1;i<path.length;i++){
+      const a=path[i-1],b=path[i];
+      const turn=edge.points.length?null:turnY;
+      curve(context,a,b,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid,turn);
+      const mid={x:(a.x+b.x)/2,y:turn??(a.y+b.y)/2};
+      mids.push(mid);
+      if(shaping?.edge!==edge){
+        if(edge.plus?.[i-1])place(edge.plus[i-1],mid);
+        if(edge.handles?.[i-1])place(edge.handles[i-1],b);
+      }
+    }
     const remove = document.getElementById('edge-' + edge.id);
     if (remove) {
-      const x=(origin.x+target.x)/2, y=turnY ?? (origin.y+target.y)/2;
+      const x=mids[0].x+15, y=mids[0].y;
       remove.style.left=x+'px'; remove.style.top=y+'px';
       remove.hidden=nodes.some(node => {
-        return x+8>node.x && x-8<node.x+width && y+8>node.y && y-8<node.y+heights.get(node.id);
+        return !node.parentBlock && x+8>node.x && x-8<node.x+cardWidth(node) && y+8>node.y && y-8<node.y+heights.get(node.id);
       });
     }
   }
   if (wire?.point) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
 }
 function arrange() {
-  if (!model || model.run?.state === 'Running' || drag) return;
+  if (!model || model.run?.state === 'Running' || drag || shaping) return;
   const heights = cardHeights();
-  const ordered = model.arrangeOrder;
+  const ordered = model.arrangeOrder.filter(id=>!nodes.find(n=>n.id===id)?.parentBlock);
   if (!ordered?.length || ordered.some(id => !heights.has(id))) return;
   // Reserve room for a vertical scrollbar even if the current layout does not have one.
   const usableWidth = (viewport.offsetWidth - 16) / zoom - 2 * arrangeMargin;
-  const step = width + horizontalGap;
+  const step = Math.max(...nodes.map(cardWidth)) + horizontalGap;
   const maxColumns = Math.floor((8000 - arrangeMargin) / step) + 1;
   let columns = Math.max(1, Math.min(ordered.length, maxColumns, Math.floor((usableWidth + horizontalGap) / step)));
   const minRowGap = 48;
@@ -314,6 +330,10 @@ function arrange() {
     y += rowHeights[index] + gap;
   });
   clearWire();
+  for (const n of nodes.filter(n=>n.parentBlock)){
+    const [,x,y]=positions.find(v=>v[0]===n.parentBlock.id);
+    positions.push([n.id,Math.max(0,Math.min(8000,x+n.x-n.parentBlock.x)),Math.max(0,Math.min(8000,y+n.y-n.parentBlock.y))]);
+  }
   command('arrange', positions);
   viewport.scrollLeft = viewport.scrollTop = 0;
 }
@@ -323,7 +343,7 @@ function nextLocation() {
     const y = viewport.scrollTop / zoom + 42 + row*180;
     for (let col = 0; col < 3; col++) {
       const x = viewport.scrollLeft / zoom + 30 + col*238;
-      if (!nodes.some(node => Math.abs(node.x-x)<width+15 && Math.abs(node.y-y)<150)) return {x,y};
+      if (!nodes.some(node => !node.parentBlock && x+width+15>node.x && x<node.x+cardWidth(node)+15 && y+165>node.y && y<node.y+(cardHeights().get(node.id)||160)+15)) return {x,y};
     }
   }
   return {x:viewport.scrollLeft / zoom + 30,y:viewport.scrollTop / zoom + 42};
@@ -394,6 +414,8 @@ function labelStatus(node) {
   return node.configured ? 'Ready' : 'Set parameters';
 }
 function update(card,node) {
+  if(node.fold){updateFold(card,node);return;}
+  updatePreview(card,node);
   const current = model.run?.steps?.[node.id];
   const label=card.querySelector('.state');
   label.textContent=labelStatus(node);
@@ -403,7 +425,7 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
-  for (const control of card.querySelectorAll('button')) control.disabled = !control.classList.contains('guide') && model.run?.state === 'Running';
+  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.grip-size') && model.run?.state === 'Running';
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
@@ -484,9 +506,11 @@ viewport.addEventListener('pointermove',event => {
 });
 viewport.addEventListener('pointerup',event => {
   if (drag) {
-    const {node,moved}=drag;
+    const {node,moved,x:dragStartX,y:dragStartY}=drag;
     drag=null;
-    if (moved) command('move',node.id,node.x,node.y);
+    if(moved&&node.fold){
+      command('arrange',nodes.map(n=>[n.id,Math.max(0,Math.min(8000,n.x+(n.parentBlock===node?node.x-dragStartX:0))),Math.max(0,Math.min(8000,n.y+(n.parentBlock===node?node.y-dragStartY:0)))]));
+    }else if (moved) command('move',node.id,node.x,node.y);
     paint();
   }
   if (wire?.point) {
@@ -501,16 +525,21 @@ document.addEventListener('keydown',event=>{if(event.key==='Escape' && wire) cle
 function draw() {
   board.replaceChildren(element('canvas','wires'));
   for (const node of nodes) {
+    if(node.parentBlock)continue;
     const [label,mark] = kinds[node.kind];
     const card = element('article','node');
     card.dataset.node=node.id;
+    card.style.width=cardWidth(node)+'px';
+    card.classList.toggle('fold',!!node.fold);
+    if(node.fold)card.addEventListener('dblclick',e=>{if(!e.target.closest('button'))command('group','toggle',node.id);});
+    if(node.group&&!node.fold)card.classList.add('member');
     card.dataset.category=model.categories[node.kind];
     card.setAttribute('aria-label',label);
     card.style.transform='translate('+node.x+'px,'+node.y+'px)';
-    card.addEventListener('click',()=>command('select',node.id));
+    card.addEventListener('click',e=>e.ctrlKey||e.metaKey?togglePick(node):command('select',node.id));
     const head=element('div','head');
-    head.append(pictogram(mark,25),element('strong','',label));
-    {
+    head.append(pictogram(node.fold?'workflow':mark,25),element('strong','',node.fold?node.group.title:label));
+    if(!node.fold){
       const actions=element('span','node-actions');
       actions.append(button('guide','Help · '+label,()=>command('guide',node.id),'icon-btn guide'));
       if(node.canBypass) actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
@@ -518,12 +547,21 @@ function draw() {
       head.append(actions);
     }
     head.addEventListener('pointerdown',event=>{
-      if(event.button!==0 || model.run?.state==='Running') return;
+      if(event.ctrlKey||event.metaKey||event.button!==0 || running()) return;
       event.preventDefault();
       head.setPointerCapture(event.pointerId);
       drag={node,card,x:node.x,y:node.y,cx:event.clientX,cy:event.clientY,moved:false};
     });
     card.append(head);
+    if(node.fold){
+      const count=Math.max(foldedPorts(card,node,'input'),foldedPorts(card,node,'output'));
+      const label=element('div','state');
+      label.style.marginTop=(count*26+6)+'px';
+      card.append(label);
+      addControls(card,node);
+      const meter=element('progress');meter.max=100;card.append(meter);
+      board.append(card);updateFold(card,node);continue;
+    }
     Object.keys(node.inputs).forEach((type,index)=>card.append(makePort(node,type,'input',index)));
     Object.keys(node.outputs).forEach((type,index)=>card.append(makePort(node,type,'output',index)));
     const foot=element('div','node-footer');
@@ -555,6 +593,7 @@ function draw() {
       option.append(keep,element('span','','Keep images in project'));
       card.append(option);
     }
+    addControls(card,node);
     card.append(meter);
     update(card,node);
     board.append(card);
@@ -565,7 +604,11 @@ function draw() {
     drop.id='edge-'+edge.id;
     drop.disabled=model.run?.state==='Running';
     board.append(drop);
+    edge.handles=edge.points.map((p,i)=>routePin(edge,i,false));
+    edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
+    for (const handle of [...edge.handles,...edge.plus])handle.disabled=running();
   }
+  markPicked();
   updateStatus();
   drawEdges();
 }
@@ -579,7 +622,8 @@ async function render(raw) {
   if(model?.key===key) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
-    for(const drop of board.querySelectorAll('.unlink'))drop.disabled=model.run?.state==='Running';
+    markPicked();
+    for(const drop of board.querySelectorAll('.unlink,.route'))drop.disabled=running();
     drawEdges();
     return;
   }
@@ -608,6 +652,7 @@ async function render(raw) {
   model={...next,key};
   nodes=rete.getNodes();
   edges=[...rete.getConnections(), ...invalidLinks];
+  foldNodes();
   draw();
   if(firstPaint && window.innerWidth<1030) scheduleFit();
   send('rendered',String(nodes.length)).catch(()=>{});
@@ -623,7 +668,6 @@ async function poll() {
   }catch(error){message(String(error.message));}
   finally{setTimeout(poll,200);}
 }
-poll();
 const findStep = document.querySelector('#find');
 function filterSteps() {
   if(model) updatePalette(model.availableKinds ?? Object.keys(kinds), model.workflow.steps.some(s=>s.kind==='INPUT'), model.categories);
@@ -636,3 +680,190 @@ findStep.addEventListener('keydown',e=>{
 document.addEventListener('keydown',e=>{
   if(e.key==='/' && e.target!==findStep){e.preventDefault();findStep.focus();findStep.select();}
 });
+
+// Subworkflows keep the original Rete graph and expose real pins on the compact card.
+const picked=new Set();
+let shaping=null;
+function running(){return model?.run?.state==='Running';}
+function boxFor(n){return model?.workflow.editor?.boxes?.[n.id] || {width,extra:0,preview:false};}
+function cardWidth(n){return n.fold?300:boxFor(n).width;}
+function routeKey(e){return [e.source,e.target,e.sourceOutput].join('/');}
+function mini(text,title,fn,cls=''){
+  const b=button('',title,fn,'mini '+cls);
+  b.textContent=text;
+  return b;
+}
+const grouping=mini('Group','Group selected steps · Ctrl-click steps to select',()=>{
+  command('group','create',[...picked]);
+},'group-selection');
+const insert=mini('Insert…','Insert a subworkflow from this project',()=>{
+  const p=nextLocation();command('group','insert',p.x,p.y);
+});
+const groupTools=element('div','group-tools');
+groupTools.append(grouping,insert);
+palette.before(groupTools);
+function markPicked(){
+  grouping.textContent=picked.size?'Group ('+picked.size+')':'Group';
+  grouping.disabled=picked.size<2 || running();
+  insert.disabled=running();
+  for(const el of board.querySelectorAll('.node')){
+    el.classList.toggle('picked',picked.has(el.dataset.node));
+    el.querySelector('.pick')?.setAttribute('aria-pressed',String(picked.has(el.dataset.node)));
+  }
+}
+function togglePick(n){
+  if(n.group||n.kind==='INPUT'||n.kind==='HCS_PLATE'||running())return;
+  if(picked.has(n.id))picked.delete(n.id);else picked.add(n.id);
+  markPicked();
+}
+function foldNodes(){
+  const groups=model.workflow.editor?.groups||[];
+  const byId=new Map(nodes.map(n=>[n.id,n]));
+  for(const group of groups){
+    const members=group.members.map(id=>byId.get(id)).filter(Boolean);
+    const anchor=members[0];
+    for(const n of members){n.group=group;picked.delete(n.id);}
+    if(!group.collapsed)continue;
+    anchor.fold=members;
+    for(const n of members.slice(1))n.parentBlock=anchor;
+  }
+  for(const e of edges){
+    e.from=byId.get(e.source);e.to=byId.get(e.target);
+    e.points=(model.workflow.editor?.routes?.[routeKey(e)]||[]).map(p=>({...p}));
+  }
+  edges=edges.filter(e=>(e.from.parentBlock||e.from)!==(e.to.parentBlock||e.to));
+  for (const id of picked)if(!byId.has(id))picked.delete(id);
+}
+function foldedPorts(card,n,side){
+  let index=0;
+  for(const child of n.fold){
+    for(const type of Object.keys(side==='input'?child.inputs:child.outputs)){
+      const participates=edges.some(e=>side==='input'?e.target===child.id&&e.targetInput===type:e.source===child.id&&e.sourceOutput===type);
+      const internal=model.workflow.links.some(l=>n.group.members.includes(l.source)&&n.group.members.includes(l.target)
+        && (side==='input'?l.target:l.source)===child.id && (l.port||'IMAGES')===type);
+      if(internal&&!participates)continue;
+      const p=makePort(child,type,side,index++);
+      const label=p.querySelector('.port-name');
+      label.textContent=child.label.replace(/^CI /,'')+' · '+(type==='OBJECTS'?'Objects':ports[type][0]);
+      label.title=child.id+' · '+ports[type][0];card.append(p);
+    }
+  }
+  return index;
+}
+function updateFold(card,n){
+  const progress=n.fold.map(c=>model.run?.steps?.[c.id]);
+  const active=progress.findIndex(v=>v?.state==='Running'||v?.state==='Failed');
+  const done=progress.filter(v=>v?.fraction===1).length;
+  card.querySelector('.state').textContent=active>=0?n.fold[active].label+' · '+progress[active].state:
+    done?done+' / '+progress.length+' complete':n.fold.length+' steps';
+  card.querySelector('progress').value=100*progress.reduce((s,v)=>s+(v?.fraction||0),0)/progress.length;
+  card.title=n.group.title+'\n'+n.fold.map(c=>c.label+' · '+labelStatus(c)).join('\n');
+  card.dataset.quality=progress.some(v=>v?.state==='Failed')||n.fold.some(c=>c.issues.some(i=>i.level==='error'))?'error':n.fold.some(c=>c.issues.length)?'warning':'';
+  for(const btn of card.querySelectorAll('button'))btn.disabled=running();
+}
+function updatePreview(card,n){
+  const image=card.querySelector('.preview img');
+  if(!image)return;
+  const src=model.previews?.[n.id];
+  if(src && image.getAttribute('src')!==src)image.src=src;
+  image.hidden=!src;
+  const caption=card.querySelector('.preview small');
+  caption.textContent=!src?'':model.run?.inputPreviews?.includes(n.id)?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Last output';
+  image.nextElementSibling.hidden=!!src;
+  image.nextElementSibling.textContent=running()?'Waiting for output…':model.run?.steps?.[n.id]?'No preview available':'Preview on next run';
+}
+function addControls(card,n){
+  const box=boxFor(n);
+  const controls=element('div','node-tools');
+  const group=n.group;
+  if(group){
+    controls.append(mini(n.fold?'Expand':'Collapse','Subworkflow · '+group.title,()=>command('group','toggle',n.id)),
+        mini('Ungroup','Keep the steps as individual blocks',()=>command('group','ungroup',n.id)));
+  }else if(!['INPUT','HCS_PLATE'].includes(n.kind)){
+    controls.append(mini('✓','Select for subworkflow',()=>togglePick(n),'pick'));
+  }
+  if(!n.fold){
+    const canPreview=!['SAVE_RESULTS','OMERO_RESULTS','EXPORT'].includes(n.kind);
+    if(canPreview) {
+      const eye=button('eye','Toggle live preview · first field or plot',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
+      eye.setAttribute('aria-pressed',String(box.preview));
+      if(!group)eye.append(element('span','','Preview'));
+      controls.append(eye);
+    }
+    if(!['INPUT','HCS_PLATE'].includes(n.kind)){
+      const until=mini('▶ Until here','Run this step and only its upstream dependencies',()=>command('until',n.id),'until');
+      controls.append(until);
+    }
+    if(box.preview){
+      const area=element('div','preview');
+      const photo=element('img');photo.alt='Last output · '+n.label;
+      area.title='Last output · first field or plot · detection dots on Z0/T0';
+      area.append(photo,element('span'),element('small'));
+      area.style.height=(135+box.extra)+'px';
+      card.append(area);
+    }else if(box.extra){
+      const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
+    }
+    const grip=mini('◢','Drag to enlarge · double-click for default size',()=>{},'grip-size');
+    grip.addEventListener('dblclick',()=>command('box',n.id,box.preview,width,0));
+    grip.addEventListener('pointerdown',e=>{
+      if(e.button!==0)return;
+      e.preventDefault();grip.setPointerCapture(e.pointerId);
+      shaping={box,n,card,x:e.clientX,y:e.clientY};
+    });
+    controls.append(grip);
+  }
+  card.append(controls);
+}
+function routePin(e,index,insert){
+  const pin=mini('',insert?'Drag to add a routing point':'Drag to move · double-click to remove',()=>{},'route '+(insert?'new-point':'point'));
+  pin.style.setProperty('--pin',ports[e.sourceOutput][1]);
+  pin.addEventListener('pointerdown',ev=>{
+    if(running()||ev.button!==0)return;
+    ev.preventDefault();pin.setPointerCapture(ev.pointerId);
+    shaping={edge:e,insert,index,pin,x:ev.clientX,y:ev.clientY};
+  });
+  if(!insert)pin.addEventListener('dblclick',()=>command('route',routeKey(e),e.points.filter((p,i)=>i!==index)));
+  board.append(pin);
+  return pin;
+}
+function place(el,p){
+  el.style.left=p.x+'px';el.style.top=p.y+'px';
+}
+function shapeMove(e){
+  const s=shaping;
+  if(!s)return;
+  const dx=Math.round((e.clientX-s.x)/zoom),dy=Math.round((e.clientY-s.y)/zoom);
+  if(!s.moved && Math.abs(dx)+Math.abs(dy)<3)return;
+  if(s.edge){
+    if(!s.moved && s.insert)s.edge.points.splice(s.index,0,intrinsic(e));
+    const p=intrinsic(e);
+    s.edge.points[s.index]={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
+    place(s.pin,s.edge.points[s.index]);
+  }else{
+    s.width=Math.max(width,Math.min(1200,s.box.width+dx));
+    s.extra=Math.max(0,Math.min(900,s.box.extra+dy));
+    s.card.style.width=s.width+'px';
+    let area=s.card.querySelector('.preview,.extension-space');
+    if(!area){area=element('div','extension-space');s.card.querySelector('.node-tools').before(area);}
+    area.style.height=(s.extra+(s.box.preview?135:0))+'px';
+  }
+  s.moved=true;
+  paint();
+}
+viewport.addEventListener('pointermove',shapeMove);
+viewport.addEventListener('pointerup',()=>{
+  const s=shaping;shaping=null;
+  if(!s?.moved)return;
+  if(s.edge)command('route',routeKey(s.edge),s.edge.points);
+  else command('box',s.n.id,s.box.preview,s.width,s.extra);
+});
+viewport.addEventListener('pointercancel',()=>{if(shaping){shaping=null;last='';model.key='';}});
+document.addEventListener('keydown',e=>{
+  if(e.target===findStep)return;
+  if(e.key==='Escape'){picked.clear();markPicked();}
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){e.preventDefault();grouping.click();}
+});
+
+
+poll();

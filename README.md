@@ -1,8 +1,18 @@
 # CI Workflow for QuPath 0.7
 
+## Editor shortcuts
+
+The workflow name is next to the title. Ctrl-click two or more processing steps and choose Group (Ctrl+G). Expand to edit individual steps. Insert copies a group from the current graph or another saved workflow in the same project. Sources stay outside groups. Connections, settings and layout are saved in the workflow JSON. Grouping does not change execution order.
+
+Use Until here to run only the selected step and its upstream dependencies. Check any cleanup, script or export settings before you run. Enable Preview on a card to see the first input image during processing and the first output image or plot when ready. Drag the lower-right corner to enlarge, double-click to reset. Pull the hollow dot on a wire to place a routing point and double-click a solid point to remove it. Undo and Redo track 60 graph edits. They do not reverse operations on images or files.
+
+Select Reuse unchanged before both runs to cache eligible retained local steps in the same editor session. The cache matches upstream configuration and connections, selected entries, metadata, file sizes and modification times. It does not hash raw data or monitor external model weights. Disable reuse after changing models, external resources or runtimes. Results, scripts and exports run again.
+
+Run `tools/Test-Editor.groovy` with the QuPath script CLI, the installed extension, a separate diagnostics preferences profile and Standalone environment variables. It creates a temporary project and synthetic image and checks grouping, partial execution, preview, history and cache invalidation.
+
 ## Compact OME-Zarr storage
 
-With the Standalone Python environment, CI Workflow 0.1.20 finalizes new image and
+With the Standalone Python environment, CI Workflow 0.1.22 finalizes new image and
 label stores with [ngff-zarr](https://github.com/fideus-labs/ngff-zarr). Install
 `ngff-zarr==0.38.0` with `numpy==2.0.2`, `zarr==3.1.5` and `ome-zarr==0.18.0`
 in the interpreter selected by `QUPATH_FULL_PYTHON` (otherwise python on PATH).
@@ -27,7 +37,7 @@ The script processes fields and labels individually. It retains existing
 metadata and trims excessive levels. HCS plates and workflow outputs downstream of HCS Plate use Blosc Zstandard
 level 3. For individual fields use --hcs. A typical 2008 px field has four
 resolutions down to 251 px. Existing levels take priority. Missing levels
-use 2 × 2 XY averaging with replicated odd edges until the longest side
+use 2 x 2 XY averaging with replicated odd edges until the longest side
 is at most 256 px or four levels are present. Labels retain full resolution.
 Standalone images use LZ4. OMERO thumbnail generation is a separate importer
 feature and is not installed with this JAR.

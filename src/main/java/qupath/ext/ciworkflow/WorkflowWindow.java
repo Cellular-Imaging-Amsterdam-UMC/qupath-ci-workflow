@@ -45,6 +45,11 @@ public final class WorkflowWindow {
     private final Button rerunAnalysis = CiUi.button("Run analysis only");
     private GraphEndpoint endpoint;
     private boolean dirty;
+    private final Deque<Workflow> undo=new ArrayDeque<>(), redo=new ArrayDeque<>();
+    private Workflow baseline;
+    private final CheckBox reuse=new CheckBox("Reuse unchanged");
+    private final RunMemory memory=new RunMemory();
+    private final Button back=CiUi.button("Undo"), forward=CiUi.button("Redo");
     private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
         while (change.next()) {
             for (var window : change.getAddedSubList()) {
@@ -64,7 +69,7 @@ public final class WorkflowWindow {
         stage.setMinWidth(510);
         stage.setMinHeight(390);
         name.setAccessibleText("Workflow name");
-        name.setWrapText(true);
+        name.setWrapText(false);
         name.setMaxWidth(Double.MAX_VALUE);
         name.getStyleClass().add("workflow-name");
         name.setId("workflow-name");
@@ -103,12 +108,28 @@ public final class WorkflowWindow {
         overall.setId("workflow-progress");
         var spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        var identity = new HBox(9, WorkflowIcon.view(28), heading, spacer, CiGuide.help(), help, mcp);
+        name.setMinWidth(0);
+        name.setTextOverrun(OverrunStyle.CENTER_ELLIPSIS);
+        var fullName=new Tooltip();
+        fullName.textProperty().bind(name.textProperty());
+        name.setTooltip(fullName);
+        HBox.setHgrow(name,Priority.ALWAYS);
+        name.setStyle("-fx-text-fill: #41af98;");
+        var identity = new HBox(9, WorkflowIcon.view(28), heading, name, CiGuide.help(), help, mcp);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        var controls = new HBox(8, newButton, load, recent, save, saveAs, arrange);
-        var header = new VBox(9, identity, name, controls);
+        back.setGraphic(new Label("↶"));
+        forward.setGraphic(new Label("↷"));
+        back.setOnAction(e -> history(undo,redo));
+        forward.setOnAction(e -> history(redo,undo));
+        reuse.setTooltip(new Tooltip("Reuse verified project intermediates from this session. Clear to force a fresh run."));
+        var controls = new HBox(6, newButton, load, recent, save, saveAs, arrange, back, forward);
+        controls.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        var header = new VBox(8, identity, controls);
         header.getStyleClass().add("workflow-header");
-        var actions = new HBox(8, results, stop, rerunAnalysis, run);
+        reuse.setId("workflow-reuse");
+        back.setId("workflow-undo");
+        forward.setId("workflow-redo");
+        var actions = new HBox(6, reuse, spacer, results, stop, rerunAnalysis, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
         run.getStyleClass().add("workflow-run");
         var footer = new VBox(7, overall, status, actions);
@@ -117,10 +138,10 @@ public final class WorkflowWindow {
         var scene = new Scene(root, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         CiUi.decorate(recent);
-        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, results, stop, rerunAnalysis, help, mcp)) {
+        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, back, forward, results, stop, rerunAnalysis, help, mcp)) {
             b.setTooltip(new Tooltip(b.getText()));
             b.setAccessibleText(b.getText());
-            b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(840))
+            b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(980))
                     .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
         }
         header.spacingProperty().bind(javafx.beans.binding.Bindings.when(scene.heightProperty().lessThan(540)).then(2).otherwise(9));
@@ -129,6 +150,9 @@ public final class WorkflowWindow {
         var details = new Tooltip();
         details.textProperty().bind(status.textProperty());
         status.setTooltip(details);
+        scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Z"),back::fire);
+        scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Shift+Z"),forward::fire);
+        scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Y"),forward::fire);
         stage.setScene(scene);
         WorkflowWindowSize.remember(stage, gui.getStage());
         CiUi.decorate(root);
@@ -220,6 +244,7 @@ public final class WorkflowWindow {
 
     private void replace(Workflow next, String filename) {
         resetMetadata();
+        undo.clear(); redo.clear(); baseline=next; memory.clear();
         workflow = next;
         setSavedName(filename);
         dirty = false;
@@ -233,9 +258,72 @@ public final class WorkflowWindow {
 
     private void changed(Workflow next, String id) {
         if (isRunning()) throw new IllegalStateException("Stop the run before editing the graph.");
-        workflow = next;
-        dirty = true;
+        commitEdit(next.view(workflow.editor()),id);
+    }
+
+    private void commitEdit(Workflow next,String id) {
+        if(isRunning() && (!next.steps().equals(workflow.steps()) || !next.links().equals(workflow.links())))
+            throw new IllegalStateException("Wait for the run to finish.");
+        if(workflow.equals(next)) return;
+        undo.push(workflow);
+        if(undo.size()>60) undo.removeLast();
+        redo.clear();
+        workflow=next;
+        dirty=!workflow.equals(baseline);
         refreshSteps(id);
+    }
+
+    private void history(Deque<Workflow> from,Deque<Workflow> to) {
+        if(from.isEmpty() || isRunning()) return;
+        closeStepWindows();
+        to.push(workflow);
+        workflow=from.pop();
+        if(active!=null)for(var step:workflow.steps()) {
+            var box=workflow.editor().boxes().get(step.id());
+            active.togglePreview(step.id(),box!=null && box.preview());
+        }
+        dirty=!workflow.equals(baseline);
+        refreshSteps(null);
+    }
+
+    private void subworkflow(JsonArray args) throws IOException {
+        if(isRunning()) return;
+        var op=args.get(1).getAsString();
+        var view=workflow.editor();
+        if("create".equals(op)) {
+            var members=args.get(2).getAsJsonArray().asList().stream().map(JsonElement::getAsString).distinct().toList();
+            if(members.size()<2 || members.stream().anyMatch(id -> workflow.step(id).kind().isSource()))
+                throw new IllegalArgumentException("Select at least two steps, excluding image sources.");
+            var dialog=new TextInputDialog("Subworkflow "+(view.groups().size()+1));
+            dialog.initOwner(stage);
+            dialog.setTitle("Group steps");
+            dialog.setHeaderText("Name this reusable block of "+members.size()+" steps");
+            var title=dialog.showAndWait().orElse(null);
+            if(title!=null) commitEdit(workflow.view(view.group(null,new CanvasLayout.Group(title,members,true))),null);
+        } else if("insert".equals(op)) {
+            record Part(Workflow source,CanvasLayout.Group group,String file){
+                public String toString(){return group.title()+"  ·  "+file;}
+            }
+            var parts=new ArrayList<Part>();
+            for(var g:view.groups()) parts.add(new Part(workflow,g,"Current graph"));
+            for(var file:saved()) {
+                if(file.equals(savedName)) continue;
+                try {
+                    var source=Workflow.read(project().getPath(),file);
+                    for(var g:source.editor().groups()) parts.add(new Part(source,g,file));
+                } catch (Exception ex) { org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot read {}",file,ex); }
+            }
+            if(parts.isEmpty()) throw new IllegalArgumentException("Ctrl-click two or more processing steps and choose Group first.");
+            var choose=new ChoiceDialog<>(parts.getFirst(),parts);
+            choose.initOwner(stage); choose.setTitle("Insert subworkflow");
+            choose.setHeaderText("Insert an independent copy. Review scripts and destinations before running.");
+            var part=choose.showAndWait().orElse(null);
+            if(part!=null) commitEdit(CanvasLayout.insert(workflow,part.source(),part.group(),position(args.get(2)),position(args.get(3))),null);
+        } else {
+            var old=view.find(args.get(2).getAsString());
+            commitEdit(workflow.view(view.group(old, "ungroup".equals(op) ? null :
+                    new CanvasLayout.Group(old.title(),old.members(),!old.collapsed()))),null);
+        }
     }
 
     private void refreshSteps(String id) {
@@ -457,6 +545,7 @@ public final class WorkflowWindow {
             }
         }
         workflow.save(current.getPath(), filename);
+        baseline=workflow;
         setSavedName(filename);
         dirty = false;
         WorkflowRecent.remember(current.getPath(), filename);
@@ -575,6 +664,7 @@ public final class WorkflowWindow {
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
             throw new IllegalStateException("Save the active image before starting the workflow.");
         active = new WorkflowRun(gui, project, graph, workflowName, entries, this::updateProgress);
+        active.enableEditor(memory,reuse.isSelected());
         updateProgress();
         active.start();
     }
@@ -595,6 +685,9 @@ public final class WorkflowWindow {
     }
 
     private void render() {
+        back.setDisable(isRunning()||undo.isEmpty());
+        forward.setDisable(isRunning()||redo.isEmpty());
+        reuse.setDisable(isRunning());
         rerunAnalysis.setDisable(active == null || !active.canRerunAnalysis(workflow));
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
@@ -643,6 +736,9 @@ public final class WorkflowWindow {
             node.add("issues", Workflow.JSON.toJsonTree(problems.getOrDefault(step.id(), List.of())));
             nodes.add(node);
         }
+        canvas.add("editor",Workflow.JSON.toJsonTree(workflow.editor()));
+        if(active!=null) data.add("previews",active.previews(endpoint));
+        else endpoint.previews(Map.of());
         canvas.add("steps", nodes);
         canvas.add("links", Workflow.JSON.toJsonTree(workflow.links()));
         data.add("workflow", canvas);
@@ -681,6 +777,23 @@ public final class WorkflowWindow {
         switch (args.get(0).getAsString()) {
             case "guide" -> QuPathGUI.openInBrowser(CiGuide.BASE + "workflow.html#step-" +
                     workflow.step(args.get(1).getAsString()).kind().name().toLowerCase(java.util.Locale.ROOT).replace('_','-'));
+            case "undo" -> history(undo,redo);
+            case "redo" -> history(redo,undo);
+            case "group" -> subworkflow(args);
+            case "box" -> {
+                var id=workflow.step(args.get(1).getAsString()).id();
+                var box=new CanvasLayout.Box(args.get(2).getAsBoolean(),args.get(3).getAsInt(),args.get(4).getAsInt());
+                commitEdit(workflow.view(workflow.editor().box(id,box)),id);
+                if(active!=null) active.togglePreview(id,box.preview());
+            }
+            case "route" -> {
+                var points=Arrays.asList(Workflow.JSON.fromJson(args.get(2),CanvasLayout.Point[].class));
+                commitEdit(workflow.view(workflow.editor().route(args.get(1).getAsString(),points)),selection);
+            }
+            case "until" -> {
+                var partial=workflow.through(args.get(1).getAsString());
+                start(partial,name.getText(),partial.has(Workflow.Kind.INPUT)?selectedImages():List.of());
+            }
             case "select" -> refreshSteps(workflow.step(args.get(1).getAsString()).id());
             case "configure" -> configure(args.get(1).getAsString());
             case "results" -> openResults(args.get(1).getAsString());

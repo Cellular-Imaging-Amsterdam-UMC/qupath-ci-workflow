@@ -45,6 +45,63 @@ final class WorkflowRun {
     private String stoppedAt;
     private OutputCleanup outputCleanup;
     private long lastUpdate;
+    private RunMemory.Pass pass;
+    private final Map<String,byte[]> pictures=new java.util.concurrent.ConcurrentHashMap<>();
+    private final String runToken=UUID.randomUUID().toString();
+    void enableEditor(RunMemory memory,boolean reuse) {
+        if(!reuse) {memory.clear();return;}
+        pass=memory.new Pass(workflow,project);
+    }
+    JsonObject previews(GraphEndpoint endpoint) {
+        var index=new JsonObject();
+        var images=new HashMap<String,byte[]>();
+        pictures.forEach((id,bytes)->{
+            String key=runToken+"-"+id+"-"+System.identityHashCode(bytes);
+            images.put(key,bytes);
+            index.addProperty(id,"preview/"+key);
+        });
+        endpoint.previews(images);
+        return index;
+    }
+    private record Frame(ProjectImageEntry<BufferedImage> entry,Path archive,boolean objects,boolean input){}
+    private final Map<String,Frame> frames=new java.util.concurrent.ConcurrentHashMap<>();
+    private final Set<String> enabled=java.util.concurrent.ConcurrentHashMap.newKeySet();
+
+    void togglePreview(String id,boolean show) {
+        if(!show){enabled.remove(id);pictures.remove(id);return;}
+        enabled.add(id);
+        var frame=frames.get(id);
+        if(frame!=null && !pictures.containsKey(id)) Thread.ofVirtual().start(()->{
+            createPreview(id,frame);
+            notifyChanged();
+        });
+    }
+
+    private void createPreview(String id,Frame frame) {
+        try {
+            var bytes=StepPreview.render(frame.entry(),frame.archive(),frame.objects());
+            if(frames.get(id)==frame && enabled.contains(id)){
+                if(bytes!=null)pictures.put(id,bytes);
+                else pictures.remove(id);
+            }
+        } catch(Exception | LinkageError e) {
+            org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).debug("Cannot preview "+id,e);
+        }
+    }
+
+    private void preview(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive) {
+        frame(step,entries,archive,false);
+    }
+
+    private void frame(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input) {
+        if(gui==null)return;
+        var frame=new Frame(entries.isEmpty()?null:entries.iterator().next(),archive,
+                !input && step.outputs().contains(Workflow.Port.OBJECTS),input);
+        var id=step.id();
+        frames.put(id,frame);
+        pictures.remove(id);
+        if(enabled.contains(id))createPreview(id,frame);
+    }
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
                 List<ProjectImageEntry<BufferedImage>> input, Runnable changed) {
@@ -56,6 +113,7 @@ final class WorkflowRun {
         this.gui = gui; this.project = project; this.workflow = workflow;
         this.input = List.copyOf(input); this.changed = changed;
         this.workflowName = WorkflowRunDirectory.name(workflowName);
+        workflow.editor().boxes().forEach((id,box)->{ if(box.preview())enabled.add(id); });
         analysisOnly = previous != null;
         var ordered = workflow.order();
         if (analysisOnly) {
@@ -105,6 +163,8 @@ final class WorkflowRun {
         var json = new JsonObject();
         json.addProperty("state", state);
         json.addProperty("workflowName", workflowName);
+        if(gui!=null) json.add("inputPreviews",Workflow.JSON.toJsonTree(frames.entrySet().stream()
+                .filter(e->e.getValue().input()).map(Map.Entry::getKey).toList()));
         if (analysisOnly) json.addProperty("analysisOnly", true);
         json.addProperty("message", message);
         if (stoppedAt != null) json.addProperty("step", stoppedAt);
@@ -154,6 +214,8 @@ final class WorkflowRun {
                     ImageGroups.updateObjects(gui, project, input, cancelled::get);
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
+                    if(pass!=null && !cleanup.enabled())pass.source(current);
+                    preview(step,input,null);
                     progress(current, "Done", 1, detail, 0);
                     continue;
                 }
@@ -176,6 +238,7 @@ final class WorkflowRun {
                         fields = invoke(step, List.of(), folder, notify);
                     }
                     outputs.put(id, fields);
+                    preview(step,fields,null);
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     var detail = Files.isRegularFile(folder.resolve("hcs-input.json")) && sourceSummary.get() != null
                             ? sourceSummary.get() : fields.size() + " fields selected";
@@ -224,8 +287,21 @@ final class WorkflowRun {
                 }
                 if (step.bypass()) {
                     outputs.put(current, List.copyOf(selected.values()));
+                    preview(step,selected.values(),null);
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
+                }
+                if(pass!=null && RunMemory.eligible(step)){
+                    var cached=pass.get(step,List.copyOf(selected.values()));
+                    if(cached!=null) {
+                        var involved=new ArrayList<>(selected.values());
+                        involved.addAll(cached);
+                        WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,involved,"reusing step outputs"));
+                        outputs.put(current,cached);
+                        preview(step,cached,null);
+                        progress(current,"Cached",1,"Reused verified project output",0);
+                        continue;
+                    }
                 }
                 if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS) {
                     synchronized (this) { interactiveInputs.put(current, List.copyOf(selected.values())); }
@@ -236,6 +312,7 @@ final class WorkflowRun {
                 }
                 var id = current;
                 long start = System.nanoTime();
+                frame(step,selected.values(),null,true);
                 progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);
                 var folder = Files.createDirectory(output.resolve(step.id()));
                 if (step.kind() == Workflow.Kind.EXPORT) exportFolders.add(folder);
@@ -285,6 +362,8 @@ final class WorkflowRun {
                     if (Files.isRegularFile(report)) qualityResults.put(id, report);
                     if (Files.isRegularFile(archive)) analysisResults.put(id, archive);
                 }
+                preview(step,result.isEmpty() ? selected.values() : result,analysisResults.get(id));
+                if(pass!=null)pass.store(step,List.copyOf(selected.values()),result);
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
@@ -338,6 +417,11 @@ final class WorkflowRun {
                 } catch (java.io.IOException e) {
                     org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).warn("Could not save workflow export summary", e);
                 }
+            }
+            if(pass!=null && "Finished".equals(outcome)) {
+                pass.publish();
+                long count=states.values().stream().filter(item->item.state().equals("Cached")).count();
+                if(count>0)summary+=" Reused "+count+(count==1?" step.":" steps.");
             }
             finish(outcome, summary);
         }

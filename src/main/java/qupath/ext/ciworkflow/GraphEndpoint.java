@@ -15,6 +15,8 @@ final class GraphEndpoint implements AutoCloseable {
     private final Consumer<String> command;
     private volatile byte[] state = "{}".getBytes(StandardCharsets.UTF_8);
     private volatile int rendered;
+    private volatile java.util.Map<String,byte[]> images=java.util.Map.of();
+    void previews(java.util.Map<String,byte[]> images) {this.images=images;}
 
     GraphEndpoint(byte[] html, Consumer<String> command) throws IOException {
         this.html = html;
@@ -66,6 +68,10 @@ final class GraphEndpoint implements AutoCloseable {
             if (!host.equals("127.0.0.1:" + server.getLocalPort())) return;
             if (first[0].equals("GET") && first[1].equals(base)) {
                 response(out, "200 OK", "text/html", html);
+            } else if (first[0].equals("GET") && first[1].startsWith(base+"preview/")) {
+                var image=images.get(first[1].substring((base+"preview/").length()));
+                if(image==null) response(out,"404 Not Found","text/plain",new byte[0]);
+                else response(out,"200 OK","image/jpeg",image);
             } else if (first[0].equals("GET") && first[1].equals(base + "state")) {
                 response(out, "200 OK", "application/json", state);
             } else if (first[0].equals("GET") && first[1].equals(base + "rendered")) {

@@ -4,7 +4,23 @@ import com.google.gson.*;
 import java.nio.file.*;
 import java.util.*;
 
-record Workflow(int version, List<Step> steps, List<Link> links) {
+record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout editor) {
+    Workflow(int version,List<Step> steps,List<Link> links) { this(version,steps,links,new CanvasLayout()); }
+
+    Workflow through(String id) {
+        if(step(id).kind().isSource()) throw new IllegalArgumentException("Select a processing step.");
+        var ids=new HashSet<String>();
+        ids.add(id);
+        for (var node:sort(steps,links).reversed()) {
+            if(ids.contains(node.id()))
+                for(var edge:links) if(edge.target().equals(node.id())) ids.add(edge.source());
+        }
+        return new Workflow(version,steps.stream().filter(s->ids.contains(s.id())).toList(),
+                links.stream().filter(e->ids.contains(e.target())).toList(),editor);
+    }
+
+    Workflow view(CanvasLayout layout) {return new Workflow(version,steps,links,layout);}
+
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
     static final String KEEP_OUTPUT = "keepOutputInProject";
 
@@ -163,6 +179,7 @@ record Workflow(int version, List<Step> steps, List<Link> links) {
                 || steps.stream().anyMatch(step -> !ids.add(step.id())))
             throw new IllegalArgumentException("The workflow needs an image source, at most one Project images step, and unique steps.");
         sort(steps, links);
+        editor=editor==null ? new CanvasLayout() : editor.retain(steps,links);
     }
 
     List<Step> order() {
