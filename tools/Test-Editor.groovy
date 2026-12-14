@@ -155,6 +155,29 @@ try {
     click('[data-node=prep] .eye')
     assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep] .preview img')?.naturalWidth || 0")>0}
     println 'TOGGLE_OK'
+    def checkDialog = { title ->
+        def dialog = waitFor(8){window(title)}
+        assert dialog
+        onFx {
+            assert !dialog.icons.empty
+            assert dialog.scene.root.header.graphic
+            dialog.scene.root.lookupButton(javafx.scene.control.ButtonType.CANCEL).fire()
+        }
+        println "ICONS_OK "+title
+    }
+    click('.group-tools button:last-child')
+    checkDialog('Insert subworkflow')
+    click('[data-node=prep] .node-tools button:nth-child(2)')
+    click('[data-node=prep] .pick')
+    click('[data-node=measure] .pick')
+    click('.group-selection')
+    checkDialog('Group steps')
+    js("document.querySelector('#zoom-reset').click();true")
+    assert js("document.querySelector('#zoom-reset').textContent")=='100%'
+    js("for(let i=0;i<5;i++)document.querySelector('#zoom-out').click();true")
+    assert js("document.querySelector('#board').classList.contains('overview')")
+    assert js("document.querySelectorAll('.route.point').length") == 1
+    println 'OVERVIEW_OK'
     onFx{win.hide()}
     println 'EDITOR_OK'
 } finally { Platform.exit() }

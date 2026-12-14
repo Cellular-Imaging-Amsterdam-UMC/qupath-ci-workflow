@@ -12,7 +12,7 @@ Run `tools/Test-Editor.groovy` with the QuPath script CLI, the installed extensi
 
 ## Compact OME-Zarr storage
 
-With the Standalone Python environment, CI Workflow 0.1.22 finalizes new image and
+With the Standalone Python environment, CI Workflow 0.1.23 finalizes new image and
 label stores with [ngff-zarr](https://github.com/fideus-labs/ngff-zarr). Install
 `ngff-zarr==0.38.0` with `numpy==2.0.2`, `zarr==3.1.5` and `ome-zarr==0.18.0`
 in the interpreter selected by `QUPATH_FULL_PYTHON` (otherwise python on PATH).

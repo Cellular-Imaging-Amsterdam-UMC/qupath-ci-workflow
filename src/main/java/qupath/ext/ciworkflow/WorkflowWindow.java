@@ -297,7 +297,9 @@ public final class WorkflowWindow {
             var dialog=new TextInputDialog("Subworkflow "+(view.groups().size()+1));
             dialog.initOwner(stage);
             dialog.setTitle("Group steps");
-            dialog.setHeaderText("Name this reusable block of "+members.size()+" steps");
+            CiUi.stepHeader(dialog,"Group "+members.size()+" steps");
+            dialog.setContentText("Name");
+            CiUi.decorate(dialog.getDialogPane());
             var title=dialog.showAndWait().orElse(null);
             if(title!=null) commitEdit(workflow.view(view.group(null,new CanvasLayout.Group(title,members,true))),null);
         } else if("insert".equals(op)) {
@@ -316,7 +318,10 @@ public final class WorkflowWindow {
             if(parts.isEmpty()) throw new IllegalArgumentException("Ctrl-click two or more processing steps and choose Group first.");
             var choose=new ChoiceDialog<>(parts.getFirst(),parts);
             choose.initOwner(stage); choose.setTitle("Insert subworkflow");
-            choose.setHeaderText("Insert an independent copy. Review scripts and destinations before running.");
+            CiUi.stepHeader(choose,"Insert an independent copy");
+            choose.setContentText("Subworkflow");
+            choose.getDialogPane().setExpandableContent(new Label("Review scripts and destinations before running."));
+            CiUi.decorate(choose.getDialogPane());
             var part=choose.showAndWait().orElse(null);
             if(part!=null) commitEdit(CanvasLayout.insert(workflow,part.source(),part.group(),position(args.get(2)),position(args.get(3))),null);
         } else {
