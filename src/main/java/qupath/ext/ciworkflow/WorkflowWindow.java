@@ -61,8 +61,8 @@ public final class WorkflowWindow {
         stage.initOwner(gui.getStage());
         stage.setTitle("CI Workflow");
         WorkflowIcon.apply(stage);
-        stage.setMinWidth(720);
-        stage.setMinHeight(520);
+        stage.setMinWidth(510);
+        stage.setMinHeight(390);
         name.setAccessibleText("Workflow name");
         name.setWrapText(true);
         name.setMaxWidth(Double.MAX_VALUE);
@@ -103,7 +103,7 @@ public final class WorkflowWindow {
         overall.setId("workflow-progress");
         var spacer = new Region();
         HBox.setHgrow(spacer, Priority.ALWAYS);
-        var identity = new HBox(9, WorkflowIcon.view(28), heading, spacer, help, mcp);
+        var identity = new HBox(9, WorkflowIcon.view(28), heading, spacer, CiGuide.help(), help, mcp);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var controls = new HBox(8, newButton, load, recent, save, saveAs, arrange);
         var header = new VBox(9, identity, name, controls);
@@ -116,6 +116,19 @@ public final class WorkflowWindow {
         var root = new BorderPane(graph, header, null, footer, null);
         var scene = new Scene(root, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
+        CiUi.decorate(recent);
+        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, results, stop, rerunAnalysis, help, mcp)) {
+            b.setTooltip(new Tooltip(b.getText()));
+            b.setAccessibleText(b.getText());
+            b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(840))
+                    .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
+        }
+        header.spacingProperty().bind(javafx.beans.binding.Bindings.when(scene.heightProperty().lessThan(540)).then(2).otherwise(9));
+        footer.spacingProperty().bind(header.spacingProperty());
+        status.maxHeightProperty().bind(scene.heightProperty().multiply(0.13));
+        var details = new Tooltip();
+        details.textProperty().bind(status.textProperty());
+        status.setTooltip(details);
         stage.setScene(scene);
         WorkflowWindowSize.remember(stage, gui.getStage());
         CiUi.decorate(root);
@@ -139,6 +152,7 @@ public final class WorkflowWindow {
             active = null;
             refreshImages();
             replace(Workflow.example(), null);
+            if (stage.isShowing()) restoreRecent();
             updateProgress();
         });
         graph.getEngine().setJavaScriptEnabled(true);
@@ -152,7 +166,28 @@ public final class WorkflowWindow {
         replace(workflow, null);
     }
 
+    private void restoreRecent() {
+        var current = gui.getProject();
+        if (current == null || current.getPath() == null || isRunning()) return;
+        var list = WorkflowRecent.read(current.getPath());
+        if (list.isEmpty()) {
+            if (dirty) resetEditor(Workflow.example(), null);
+            return;
+        }
+        try {
+            var file = list.getFirst();
+            if (saved().contains(file)) {
+                if (!dirty && file.equals(savedName) && active != null) return;
+                open(file);
+            } else if (savedName != null || dirty) resetEditor(Workflow.example(), null);
+        } catch (Exception ex) {
+            resetEditor(Workflow.example(), null);
+            status.setText("Could not reopen the last workflow. " + ex.getMessage());
+        }
+    }
+
     void show() {
+        if (!stage.isShowing()) restoreRecent();
         stage.show();
         stage.toFront();
         if (endpoint == null) guard(this::startGraph);
@@ -644,6 +679,8 @@ public final class WorkflowWindow {
         if (!stage.isShowing()) return;
         var args = JsonParser.parseString(message).getAsJsonArray();
         switch (args.get(0).getAsString()) {
+            case "guide" -> QuPathGUI.openInBrowser(CiGuide.BASE + "workflow.html#step-" +
+                    workflow.step(args.get(1).getAsString()).kind().name().toLowerCase(java.util.Locale.ROOT).replace('_','-'));
             case "select" -> refreshSteps(workflow.step(args.get(1).getAsString()).id());
             case "configure" -> configure(args.get(1).getAsString());
             case "results" -> openResults(args.get(1).getAsString());

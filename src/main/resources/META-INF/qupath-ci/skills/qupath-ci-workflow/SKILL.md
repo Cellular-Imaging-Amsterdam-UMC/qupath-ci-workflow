@@ -7,7 +7,7 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 Check ngff-storage.log for per-store compact output. Use tools/compact_ngff.py with a new destination and --verify to process an existing NGFF 0.4 plate or image. Keep previously registered data in place. Use --omero only for a single image with OME XML. Never assume QuPath can directly open ZIP stores.
 
-OME-Zarr outputs from Image Preparation, CI Spectral Unmixing and Export retain available acquisition fields in OME/METADATA.ome.xml. Check channel order after selection. Use ci-deconvolve 3.1.2 for correct immersion and sample RI in deconvolved outputs. Use ci-timepoints.json for exact per-frame times when present.
+OME-Zarr outputs from Image Preparation, CI Spectral Unmixing and Export retain available acquisition fields in OME/METADATA.ome.xml. Check channel order after selection. Use ci-deconvolve 3.1.3 for correct immersion and sample RI in deconvolved outputs. Use ci-timepoints.json for exact per-frame times when present.
 
 For `DECONVOLVE`, read `qupath-ci-deconvolve`. Settings previews source metadata before upstream processing. Inspect metadata-report.json for the final per-image values and warnings. CI Denoise 0.4.2 preserves microscope fields in OME-Zarr. Other upstream steps can change the channel order or calibration.
 
@@ -46,3 +46,34 @@ Use `workflow_run` only for one intended project image. If multiple images are s
 report that in chat and ask the user to start the saved workflow with **Run workflow** in QuPath.
 Poll `workflow_status` for progress and the result folder. A manual multi-image analysis runs once
 on combined measurements with project image names and IDs.
+
+## Current editor and storage
+Opening the editor can restore a recent workflow for the current project. Check workflow_context and workflow_read before writing or running. A bypassed step has a dark grey background. Do not execute HCS runs through workflow_run. Start them with Run workflow in QuPath. HCS downstream outputs use up to four levels with Blosc Zstandard. Use --hcs for individual fields with compact_ngff.py. Verify ngff-storage.log. OMERO thumbnail generation depends on the importer, not the workflow.
+
+
+## Reference
+
+https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.html#workflow
+
+- INPUT (source → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-input
+- HCS_PLATE (source → IMAGES, OBJECTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-hcs-plate
+- CALIBRATION (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-calibration
+- IMAGE_CHECK (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-image-check
+- HCS_PLATE_QUALITY (IMAGES, OBJECTS → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-hcs-plate-quality
+- IMAGE_PREPARATION (IMAGES, OBJECTS → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-image-preparation
+- UNMIX (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-unmix
+- DENOISE (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-denoise
+- DECONVOLVE (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-deconvolve
+- PIXELS (IMAGES → IMAGES, OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-pixels
+- SEGMENTATION (IMAGES → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-segmentation
+- OBJECT_CLASSIFIER (IMAGES, OBJECTS, MEASUREMENTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-object-classifier
+- FILTER_OBJECTS (IMAGES, OBJECTS, MEASUREMENTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-filter-objects
+- MEASURE_OBJECTS (IMAGES, OBJECTS, MEASUREMENTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-measure-objects
+- EXTRA_MEASUREMENTS (IMAGES, OBJECTS, MEASUREMENTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-extra-measurements
+- GROOVY (IMAGES, OBJECTS, MEASUREMENTS → IMAGES, OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-groovy
+- CONFLUENCE (IMAGES, OBJECTS → IMAGES, RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-confluence
+- INTERACTIVE_ANALYSIS (IMAGES, OBJECTS, MEASUREMENTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-interactive-analysis
+- ANALYSIS (IMAGES, OBJECTS, MEASUREMENTS, RESULTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-analysis
+- EXPORT (IMAGES, OBJECTS, MEASUREMENTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-export
+- SAVE_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-save-results
+- OMERO_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-omero-results

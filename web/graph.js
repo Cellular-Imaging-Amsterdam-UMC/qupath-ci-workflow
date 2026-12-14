@@ -9,6 +9,14 @@ const zoomOut = document.querySelector('#zoom-out');
 const zoomReset = document.querySelector('#zoom-reset');
 const minZoom = 0.1;
 let zoom = 1;
+let autoFit = true;
+let resizing;
+function scheduleFit(){
+  clearTimeout(resizing);
+  resizing=setTimeout(()=>{
+    if (autoFit && nodes.length && !drag && !wire && !pan && viewport.clientHeight>0) fitGraph();
+  },100);
+}
 let pan = null;
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
@@ -80,6 +88,7 @@ function pictogram(kind, size=18) {
   g.fill(); g.fillStyle='#c7f5de'; g.strokeStyle='#c7f5de'; g.lineWidth=1.65;
   g.lineCap='round'; g.lineJoin='round';
   switch(kind){
+    case 'guide': circle(12,12,8);g.beginPath();g.arc(12,10,2.4,Math.PI,2.35*Math.PI);g.lineTo(12,13.7);g.stroke();circle(12,16,1,true);break;
     case 'trash': line(6,7,18,7);line(9,5,15,5);line(8,9,9,19,15,19,16,9);line(11,10,11,16);line(13,10,13,16);break;
     case 'unlink': line(7,8,5,10,5,14,8,17);line(17,7,19,9,19,13,16,16);line(9,10,15,14);line(15,10,9,14);break;
     case 'bypass': line(5,17,8,17,15,8,19,8);circle(5,17,1.7,true);circle(19,8,1.7,true);line(6,8,9,8);line(15,17,18,17);break;
@@ -152,11 +161,13 @@ function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight 
   drawEdges();
 }
 function fitGraph() {
+  autoFit=true;
   const size = contentSize(cardHeights());
   setZoom(Math.min((viewport.offsetWidth - 16) / size.w, (viewport.offsetHeight - 16) / size.h), 0, 0);
   viewport.scrollLeft = viewport.scrollTop = 0;
   paint();
 }
+for(const control of [zoomIn,zoomOut,zoomReset])control.addEventListener('click',()=>autoFit=false);
 zoomIn.addEventListener('click', () => setZoom(zoom * 1.2));
 zoomOut.addEventListener('click', () => setZoom(zoom / 1.2));
 zoomReset.addEventListener('click', () => setZoom(1));
@@ -165,6 +176,7 @@ viewport.addEventListener('wheel', event => {
   if (!event.deltaY || event.shiftKey) return;
   event.preventDefault();
   const bounds = viewport.getBoundingClientRect();
+  autoFit=false;
   setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX - bounds.left, event.clientY - bounds.top);
 }, {passive:false});
 viewport.addEventListener('pointerdown', event => {
@@ -324,7 +336,7 @@ function compose(kind, point) {
 const categoryOrder = ['input', 'prepare', 'segment', 'measure', 'script', 'analysis', 'export'];
 
 function updatePalette(available, hasProjectInput, categories) {
-  const key = JSON.stringify([available, hasProjectInput, categories]);
+  const key = JSON.stringify([available, hasProjectInput, categories, document.querySelector('#find').value]);
   if (key === paletteKey) return;
   paletteKey = key;
   palette.replaceChildren();
@@ -332,9 +344,11 @@ function updatePalette(available, hasProjectInput, categories) {
     available.includes(kind) && !(kind === 'INPUT' && hasProjectInput));
   const order = kind => categoryOrder.indexOf(categories[kind]);
   visible.sort((a, b) => order(a) - order(b));
+  const term = document.querySelector('#find').value.trim().toLowerCase();
   let previous;
   for (const kind of visible) {
     const [label, mark] = kinds[kind];
+    if (!label.toLowerCase().includes(term)) continue;
     const add = button('', 'Add ' + label, () => compose(kind,nextLocation()), 'palette-card');
     add.dataset.category = categories[kind];
     if (previous !== categories[kind]) add.classList.add('category-start');
@@ -389,7 +403,7 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
-  for (const control of card.querySelectorAll('button')) control.disabled = model.run?.state === 'Running';
+  for (const control of card.querySelectorAll('button')) control.disabled = !control.classList.contains('guide') && model.run?.state === 'Running';
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
@@ -496,8 +510,9 @@ function draw() {
     card.addEventListener('click',()=>command('select',node.id));
     const head=element('div','head');
     head.append(pictogram(mark,25),element('strong','',label));
-    if (node.canRemove || node.canBypass) {
+    {
       const actions=element('span','node-actions');
+      actions.append(button('guide','Help · '+label,()=>command('guide',node.id),'icon-btn guide'));
       if(node.canBypass) actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
       if (node.canRemove) actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
       head.append(actions);
@@ -589,14 +604,16 @@ async function render(raw) {
   if(version!==revision)return;
   wire=null;
   delete board.dataset.wiring;
+  const firstPaint=!model;
   model={...next,key};
   nodes=rete.getNodes();
   edges=[...rete.getConnections(), ...invalidLinks];
   draw();
+  if(firstPaint && window.innerWidth<1030) scheduleFit();
   send('rendered',String(nodes.length)).catch(()=>{});
 }
 window.addEventListener('resize', paint);
-new ResizeObserver(paint).observe(viewport);
+new ResizeObserver(()=>{paint();scheduleFit();}).observe(viewport);
 async function poll() {
   try{
     const response=await fetch('state',{cache:'no-store'});
@@ -607,3 +624,15 @@ async function poll() {
   finally{setTimeout(poll,200);}
 }
 poll();
+const findStep = document.querySelector('#find');
+function filterSteps() {
+  if(model) updatePalette(model.availableKinds ?? Object.keys(kinds), model.workflow.steps.some(s=>s.kind==='INPUT'), model.categories);
+}
+findStep.addEventListener('input',filterSteps);
+findStep.addEventListener('keydown',e=>{
+  if(e.key==='Escape'){findStep.value='';filterSteps();findStep.blur();}
+  if(e.key==='Enter' && palette.childElementCount===1)palette.firstElementChild.click();
+});
+document.addEventListener('keydown',e=>{
+  if(e.key==='/' && e.target!==findStep){e.preventDefault();findStep.focus();findStep.select();}
+});

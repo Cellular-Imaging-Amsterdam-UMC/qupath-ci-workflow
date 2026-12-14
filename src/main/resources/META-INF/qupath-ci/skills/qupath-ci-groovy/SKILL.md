@@ -45,3 +45,9 @@ compilation and execution occur during the run.
 
 Use MCP to run one selected image. If several images are selected, tell
 the user to start the workflow with **Run workflow** in QuPath.
+
+## Reference
+
+https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.html#workflow
+
+- GROOVY (IMAGES, OBJECTS, MEASUREMENTS → IMAGES, OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-groovy

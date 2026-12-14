@@ -19,6 +19,8 @@ public final class CIWorkflowExtension implements QuPathExtension {
             window.show();
         });
         menu.getItems().add(action);
+        CiGuide.install(qupath, menu);
+        QuickAccess.install(qupath, action);
     }
 
     @Override public String getName() { return "CI Workflow"; }
