@@ -27,7 +27,17 @@ public final class WorkflowWindow {
     private final Stage stage = new Stage();
     private final Label name = new Label("Untitled");
     private String savedName;
-    private final Map<String,java.nio.file.Path> previousAssignments=new LinkedHashMap<>();
+    private final Map<String,java.nio.file.Path> previousAnalysis=new LinkedHashMap<>();
+    private PreviewSeries restored;
+    private int opening;
+    private boolean loading;
+    private boolean preparing;
+    private final javafx.animation.PauseTransition idleClose=new javafx.animation.PauseTransition(javafx.util.Duration.seconds(1));
+    private final javafx.animation.PauseTransition startup = new javafx.animation.PauseTransition(javafx.util.Duration.millis(120));
+    private final javafx.animation.PauseTransition ready = new javafx.animation.PauseTransition(javafx.util.Duration.millis(120));
+    private final Button reload = new Button("Reload editor");
+    private long loadTime;
+    private int retries;
     private List<ProjectImageEntry<BufferedImage>> images = List.of();
     private String selection;
     private final WebView graph = new WebView();
@@ -133,7 +143,12 @@ public final class WorkflowWindow {
         var actions = new HBox(6, reuse, spacer, results, stop, rerunAnalysis, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
         run.getStyleClass().add("workflow-run");
-        var footer = new VBox(7, overall, status, actions);
+        reload.setVisible(false);
+        reload.managedProperty().bind(reload.visibleProperty());
+        reload.setOnAction(e -> guard(()->{retries=0;loadCanvas(true);}));
+        var feedback=new HBox(8,status,reload);
+        HBox.setHgrow(status,Priority.ALWAYS);
+        var footer = new VBox(7, overall, feedback, actions);
         footer.getStyleClass().add("workflow-footer");
         var root = new BorderPane(graph, header, null, footer, null);
         var scene = new Scene(root, 1210, 690);
@@ -161,25 +176,38 @@ public final class WorkflowWindow {
             if (isRunning() || !discard()) event.consume();
         });
         stage.setOnShowing(event -> javafx.stage.Window.getWindows().addListener(stepIcons));
+        startup.setOnFinished(e -> prepare(opening));
+        ready.setOnFinished(e -> checkCanvas());
+        controls.disableProperty().bind(graph.disableProperty());
+        actions.disableProperty().bind(graph.disableProperty());
+        idleClose.setOnFinished(event -> {
+            if(!stage.isShowing() && endpoint!=null){
+                guard(endpoint::close);
+                endpoint=null;
+                graph.getEngine().load(null);
+            }
+        });
         stage.setOnHidden(event -> {
+            opening++;
+            startup.stop();
+            ready.stop();
+            loading=false;
             resetMetadata();
             javafx.stage.Window.getWindows().removeListener(stepIcons);
             closeStepWindows();
             unregister();
-            if (endpoint != null) {
-                guard(endpoint::close);
-                endpoint = null;
-                graph.getEngine().load(null);
-            }
+            idleClose.playFromStart();
         });
         gui.projectProperty().addListener((obs, previous, current) -> {
-            if (active != null) active.cancel();
+            if (active != null) {active.cancel();active.series.close();}
             active = null;
+            if (stage.isShowing()) beginOpen();
             refreshImages();
             replace(Workflow.example(), null);
-            if (stage.isShowing()) restoreRecent();
             updateProgress();
         });
+        graph.setStyle("-fx-background-color: transparent;");
+        graph.setPageFill(javafx.scene.paint.Color.TRANSPARENT);
         graph.getEngine().setJavaScriptEnabled(true);
         graph.setContextMenuEnabled(false);
         graph.getEngine().locationProperty().addListener((obs, before, after) -> {
@@ -191,43 +219,117 @@ public final class WorkflowWindow {
         replace(workflow, null);
     }
 
-    private void restoreRecent() {
-        var current = gui.getProject();
-        if (current == null || current.getPath() == null || isRunning()) return;
-        var list = WorkflowRecent.read(current.getPath());
-        if (list.isEmpty()) {
-            if (dirty) resetEditor(Workflow.example(), null);
-            return;
-        }
-        try {
-            var file = list.getFirst();
-            if (saved().contains(file)) {
-                if (!dirty && file.equals(savedName) && active != null) return;
-                open(file);
-            } else if (savedName != null || dirty) resetEditor(Workflow.example(), null);
-        } catch (Exception ex) {
-            resetEditor(Workflow.example(), null);
-            status.setText("Could not reopen the last workflow. " + ex.getMessage());
-        }
-    }
-
     void show() {
-        if (!stage.isShowing()) restoreRecent();
+        if (stage.isShowing()) {stage.toFront();return;}
+        beginOpen();
         stage.show();
-        stage.toFront();
-        if (endpoint == null) guard(this::startGraph);
-        else render();
-        if (mcpRegistration == null) guard(this::register);
     }
 
-    private void startGraph() throws IOException {
-        try (var html = WorkflowWindow.class.getResourceAsStream("graph/index.html")) {
-            if (html == null) throw new IOException("The Rete graph bundle is missing from this JAR.");
-            endpoint = new GraphEndpoint(html.readAllBytes(), message ->
-                    Platform.runLater(() -> guard(() -> fromCanvas(message))));
-        }
+    private void beginOpen() {
+        idleClose.stop();
+        preparing=true;
+        opening++;
+        loading=true;
+        retries=0;
+        ready.stop();
+        graph.setDisable(true);
+        graph.setOpacity(0.02);
+        reload.setVisible(false);
+        status.setText("Opening workflow…");
+        startup.playFromStart();
+    }
+
+    // Project selection and extension loading can be in flight in the same JavaFX pulse.
+    // Read workflow files and bind the local graph server outside that pulse.
+    private void prepare(int generation) {
+        if (!stage.isShowing()) return;
+        var current = gui.getProject();
+        var path = current==null ? null : current.getPath();
+        var existing=endpoint;
+        Thread.ofVirtual().name("ci-workflow-open").start(()->{
+            Workflow next=null;
+            String name=null;
+            String problem=null;
+            GraphEndpoint created=null;
+            try {
+                if(existing==null)try(var stream=WorkflowWindow.class.getResourceAsStream("graph/index.html")){
+                    if(stream==null)throw new IOException("Missing graph/index.html");
+                    created=new GraphEndpoint(stream.readAllBytes(), message ->
+                            Platform.runLater(()->{if(!loading && stage.isShowing())guard(()->fromCanvas(message));}));
+                }
+                if(path!=null){
+                    var recent=WorkflowRecent.read(path);
+                    if(!recent.isEmpty()){
+                        name=recent.getFirst();
+                        var file=Workflow.file(path,name);
+                        if(Files.isRegularFile(file,java.nio.file.LinkOption.NOFOLLOW_LINKS))next=Workflow.read(file);
+                    }
+                }
+            }catch(Exception|LinkageError ex){problem=detail(ex);}
+            var reader=created;
+            var saved=next;
+            var file=name;
+            var warning=problem;
+            Platform.runLater(()->{
+                if(generation!=opening||current!=gui.getProject()||!stage.isShowing()){
+                    if(reader!=null)guard(reader::close);
+                    return;
+                }
+                if(reader!=null)endpoint=reader;
+                if(endpoint==null){
+                    status.setText("Could not start the editor. "+warning);
+                    reload.setVisible(true);
+                    return;
+                }
+                try{
+                    if(saved!=null){
+                        if(dirty||!file.equals(savedName)||active==null){
+                            restoreImages(saved);
+                            resetEditor(saved,file);
+                        }
+                    }else if(dirty||savedName!=null)resetEditor(Workflow.example(),null);
+                    loadCanvas(false);
+                    if(warning!=null)status.setText("Could not reopen the workflow. "+warning);
+                }catch(Exception|LinkageError ex){
+                    status.setText(detail(ex));reload.setVisible(true);
+                }
+            });
+        });
+    }
+
+    private void loadCanvas(boolean force){
+        if(endpoint==null){beginOpen();return;}
+        loading=true;
+        graph.setDisable(true);
+        reload.setVisible(false);
+        loadTime=System.nanoTime();
+        preparing=false;
+        endpoint.resetRendered(opening);
         render();
-        graph.getEngine().load(endpoint.page());
+        var engine=graph.getEngine();
+        if(force || !endpoint.page().equals(engine.getLocation()) ||
+                engine.getLoadWorker().getState()!=javafx.concurrent.Worker.State.SUCCEEDED)
+            engine.load(endpoint.page());
+        ready.playFromStart();
+    }
+
+    private void checkCanvas(){
+        if(endpoint==null||!stage.isShowing())return;
+        if(endpoint.rendered()>0){
+            loading=false;
+            graph.setOpacity(1);
+            graph.setDisable(false);
+            reload.setVisible(false);
+            if(status.getText().startsWith("Opening workflow"))status.setText("");
+            if(mcpRegistration==null) Platform.runLater(()->{
+                if(stage.isShowing()&&!loading&&mcpRegistration==null)guard(this::register);
+            });
+            render();
+        }else if(System.nanoTime()-loadTime>12_000_000_000L){
+            if(retries++==0){loadCanvas(true);return;}
+            status.setText("The editor did not respond. Reload to try again.");
+            reload.setVisible(true);
+        }else ready.playFromStart();
     }
 
     private void closeStepWindows() {
@@ -238,6 +340,7 @@ public final class WorkflowWindow {
 
     private void resetEditor(Workflow next, String filename) {
         closeStepWindows();
+        if(active!=null)active.series.close();
         active = null;
         replace(next, filename);
         updateProgress();
@@ -248,18 +351,54 @@ public final class WorkflowWindow {
         undo.clear(); redo.clear(); baseline=next; memory.clear();
         workflow = next;
         setSavedName(filename);
-        previousAssignments.clear();
-        if(filename!=null && gui.getProject()!=null)for(var step:next.steps()){
-            if(step.kind()!=Workflow.Kind.EXTRA_MEASUREMENTS)continue;
-            try {
-                var report=WorkflowRunDirectory.latestAssignment(project().getPath(),filename,step.id());
-                if(report!=null)previousAssignments.put(step.id(),report);
-            } catch(IOException ex) {
-                org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot load previous assignments",ex);
-            }
-        }
+        previousAnalysis.clear();
+        if(restored!=null)restored.close();
+        restored=null;
+        if(filename!=null && gui.getProject()!=null && active==null) restoreArchives(next,filename);
         dirty = false;
         refreshSteps(null);
+    }
+
+    private PreviewSeries series(){return active==null?restored:active.series;}
+
+    private void restoreArchives(Workflow next,String filename){
+        var project=gui.getProject();
+        var path=project.getPath();
+        var previews=new PreviewSeries(next,this::render);
+        restored=previews;
+        Thread.ofVirtual().name("ci-workflow-archives").start(()->{
+            var results=new HashMap<String,java.nio.file.Path>();
+            var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
+            try{refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
+            catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
+            for(var step:next.steps()) {
+                if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
+                try {
+                    var archive=WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id());
+                    if(archive!=null)results.put(step.id(),archive);
+                } catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot read archive",ex);}
+            }
+            Platform.runLater(()->{
+                if(project!=gui.getProject()||restored!=previews||active!=null||dirty)return;
+                previousAnalysis.putAll(results);
+                var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
+                if(!refs.isEmpty())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
+                for(var step:next.steps()){
+                    var archive=results.get(step.id());
+                    if(archive!=null)previews.set(step,List.of(),archive,false);
+                    else if(step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
+                    else if(refs.containsKey(step.id())){
+                        var entries=new ArrayList<ProjectImageEntry<BufferedImage>>();
+                        for(var ref:refs.get(step.id())){
+                            var e=catalog.get(ref.id());
+                            if(e!=null && e.getImageName().equals(ref.name()))entries.add(e);
+                        }
+                        if(!entries.isEmpty())previews.set(step,entries,null,false);
+                    }
+                }
+                render();
+            });
+        });
     }
 
     private void setSavedName(String filename) {
@@ -291,9 +430,9 @@ public final class WorkflowWindow {
         workflow=from.pop();
         if(workflow.steps().stream().anyMatch(s->s.kind()==Workflow.Kind.INPUT && s.settings().has("projectImages")))
             restoreImages(workflow);
-        if(active!=null)for(var step:workflow.steps()) {
+        if(series()!=null)for(var step:workflow.steps()) {
             var box=workflow.editor().boxes().get(step.id());
-            active.togglePreview(step.id(),box!=null && box.preview());
+            series().toggle(step.id(),box!=null && box.preview());
         }
         dirty=!workflow.equals(baseline);
         refreshSteps(null);
@@ -690,6 +829,7 @@ public final class WorkflowWindow {
                 throw new IllegalStateException("Wait for the current operation before choosing images.");
             ImageGroups.save(current, chosen);
             images = chosen.images();
+            if(restored!=null && active==null)restored.set(step,images,null,false);
             if (chosen.cleanup().equals(cleanup) && !step.settings().has("projectImages")) {
                 render();
                 return;
@@ -712,8 +852,11 @@ public final class WorkflowWindow {
         var previous = active;
         if (previous == null || !previous.canRerunAnalysis(workflow))
             throw new IllegalStateException("Configure Interactive Analysis after a workflow run with measurements.");
-        active = new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
+        var next=new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
                 List.of(), this::updateProgress, previous);
+        previous.series.copyImagesTo(next.series);
+        previous.series.close();
+        active=next;
         updateProgress();
         active.start();
     }
@@ -723,7 +866,9 @@ public final class WorkflowWindow {
         var project = project();
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
             throw new IllegalStateException("Save the active image before starting the workflow.");
-        active = new WorkflowRun(gui, project, graph, workflowName, entries, this::updateProgress);
+        var nextRun=new WorkflowRun(gui,project,graph,workflowName,entries,this::updateProgress);
+        if(series()!=null)series().close();
+        active=nextRun;
         active.enableEditor(memory,reuse.isSelected());
         updateProgress();
         active.start();
@@ -745,6 +890,7 @@ public final class WorkflowWindow {
     }
 
     private void render() {
+        if(endpoint==null || preparing || !stage.isShowing())return;
         back.setDisable(isRunning()||undo.isEmpty());
         forward.setDisable(isRunning()||redo.isEmpty());
         reuse.setDisable(isRunning());
@@ -797,16 +943,17 @@ public final class WorkflowWindow {
             nodes.add(node);
         }
         canvas.add("editor",Workflow.JSON.toJsonTree(workflow.editor()));
-        if(active!=null) data.add("previews",active.previews(endpoint));
+        if(series()!=null) data.add("previews",series().snapshot(endpoint));
         else endpoint.previews(Map.of());
         canvas.add("steps", nodes);
         canvas.add("links", Workflow.JSON.toJsonTree(workflow.links()));
+        data.addProperty("session",opening);
         data.add("workflow", canvas);
         data.add("arrangeOrder", Workflow.JSON.toJsonTree(workflow.layoutOrder()));
         if (selection != null) data.addProperty("selection", selection);
         data.addProperty("imageCount", images.size());
         if (active != null) data.add("run", active.snapshot());
-        else if(!dirty) data.add("previousAssignments",Workflow.JSON.toJsonTree(previousAssignments.keySet()));
+        else if(!dirty) data.add("previousAnalysis",Workflow.JSON.toJsonTree(previousAnalysis.keySet()));
         data.addProperty("dark", qupath.lib.gui.prefs.QuPathStyleManager.getStyleColorScheme() == javafx.application.ColorScheme.DARK);
         endpoint.update(Workflow.JSON.toJson(data));
     }
@@ -838,6 +985,10 @@ public final class WorkflowWindow {
         switch (args.get(0).getAsString()) {
             case "guide" -> QuPathGUI.openInBrowser(CiGuide.BASE + "workflow.html#step-" +
                     workflow.step(args.get(1).getAsString()).kind().name().toLowerCase(java.util.Locale.ROOT).replace('_','-'));
+            case "preview" -> {
+                if(series()!=null)series().select(args.get(1).getAsString(),args.get(2).getAsInt());
+                render();
+            }
             case "undo" -> history(undo,redo);
             case "redo" -> history(redo,undo);
             case "group" -> subworkflow(args);
@@ -845,7 +996,7 @@ public final class WorkflowWindow {
                 var id=workflow.step(args.get(1).getAsString()).id();
                 var box=new CanvasLayout.Box(args.get(2).getAsBoolean(),args.get(3).getAsInt(),args.get(4).getAsInt());
                 commitEdit(workflow.view(workflow.editor().box(id,box)),id);
-                if(active!=null) active.togglePreview(id,box.preview());
+                if(series()!=null) series().toggle(id,box.preview());
             }
             case "route" -> {
                 var points=Arrays.asList(Workflow.JSON.fromJson(args.get(2),CanvasLayout.Point[].class));
@@ -903,13 +1054,12 @@ public final class WorkflowWindow {
 
     private void openResults(String id) throws ReflectiveOperationException {
         var kind = workflow.step(id).kind();
-        if (kind == Workflow.Kind.EXTRA_MEASUREMENTS) {
-            var report=active==null?previousAssignments.get(id):active.qualityReport(id);
-            if(report==null || !Files.isRegularFile(report))throw new IllegalStateException("Run the assignment again.");
-            AssignmentReport.show(stage,report);
+        if(active==null){
+            var archive=previousAnalysis.get(id);
+            if(!dirty && archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS))
+                WorkflowRun.showResults(gui,stage,archive);
             return;
         }
-        if (active == null) return;
         if (kind == Workflow.Kind.HCS_PLATE_QUALITY || kind == Workflow.Kind.CONFLUENCE) {
             var report = active.qualityReport(id);
             if (report == null) throw new IllegalStateException("This step has no report.");
@@ -1015,7 +1165,7 @@ public final class WorkflowWindow {
             }
             case "workflow_status" -> active == null ? Workflow.JSON.toJsonTree(Map.of("state", "Idle")) : active.snapshot();
             case "workflow_cancel" -> {
-                if (active != null) active.cancel();
+                if (active != null) {active.cancel();active.series.close();}
                 yield Workflow.JSON.toJsonTree(Map.of("stop_requested", isRunning()));
             }
             default -> throw new IllegalArgumentException("Unknown workflow tool.");

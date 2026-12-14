@@ -425,7 +425,7 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
-  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.grip-size') && model.run?.state === 'Running';
+  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.grip-size,.browse-preview') && model.run?.state === 'Running';
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
@@ -435,9 +435,9 @@ function update(card,node) {
   const results = card.querySelector('.results');
   if (results) {
     const available = model.run?.results?.includes(node.id) === true ||
-      (node.kind==='EXTRA_MEASUREMENTS' && model.previousAssignments?.includes(node.id));
+      model.previousAnalysis?.includes(node.id);
     results.disabled = node.missing || !available;
-    const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'EXTRA_MEASUREMENTS' || node.kind === 'CONFLUENCE';
+    const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE';
     results.title = available ? (report ? 'Open the report' : 'Open the script results')
       : (report ? 'Run the step to create a report' : 'Run the analysis step to see its script results');
   }
@@ -572,7 +572,7 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'EXTRA_MEASUREMENTS' || node.kind === 'CONFLUENCE') {
+    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
               ()=>command('results',node.id),'settings results'));
@@ -619,7 +619,7 @@ async function render(raw) {
   if(!next.workflow)return;
   document.documentElement.classList.toggle('light',!next.dark);
   updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'), next.categories);
-  const key=JSON.stringify(next.workflow);
+  const key=JSON.stringify([next.session,next.workflow]);
   if(model?.key===key) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
@@ -649,14 +649,15 @@ async function render(raw) {
   if(version!==revision)return;
   wire=null;
   delete board.dataset.wiring;
-  const firstPaint=!model;
+  const firstPaint=!model || model.session!==next.session;
+  if(firstPaint){picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
   nodes=rete.getNodes();
   edges=[...rete.getConnections(), ...invalidLinks];
   foldNodes();
   draw();
   if(firstPaint && window.innerWidth<1030) scheduleFit();
-  send('rendered',String(nodes.length)).catch(()=>{});
+  send('rendered',next.session+':'+nodes.length).catch(()=>{});
 }
 window.addEventListener('resize', paint);
 new ResizeObserver(()=>{paint();scheduleFit();}).observe(viewport);
@@ -679,7 +680,7 @@ findStep.addEventListener('keydown',e=>{
   if(e.key==='Enter' && palette.childElementCount===1)palette.firstElementChild.click();
 });
 document.addEventListener('keydown',e=>{
-  if(e.key==='/' && e.target!==findStep){e.preventDefault();findStep.focus();findStep.select();}
+  if(e.key==='/' && e.target.tagName!=='INPUT'){e.preventDefault();findStep.focus();findStep.select();}
 });
 
 // Subworkflows keep the original Rete graph and expose real pins on the compact card.
@@ -763,15 +764,51 @@ function updateFold(card,n){
   for(const btn of card.querySelectorAll('button'))btn.disabled=running();
 }
 function updatePreview(card,n){
-  const image=card.querySelector('.preview img');
-  if(!image)return;
-  const src=model.previews?.[n.id];
+  const area=card.querySelector('.preview');
+  if(!area)return;
+  const image=area.querySelector('img');
+  const view=model.previews?.[n.id];
+  const src=view?.url;
   if(src && image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
-  const caption=card.querySelector('.preview small');
-  caption.textContent=!src?'':model.run?.inputPreviews?.includes(n.id)?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Last output';
+  const caption=area.querySelector('small');
+  caption.textContent=!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
+  if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src;
-  image.nextElementSibling.textContent=running()?'Waiting for output…':model.run?.steps?.[n.id]?'No preview available':'Preview on next run';
+  image.nextElementSibling.textContent=view?.loading?'Loading…':running()?'Waiting for output…':view?'No preview available':'Preview on next run';
+  const strip=card.querySelector('.preview-nav');
+  strip.hidden=!view || view.count<2;
+  if(!view)return;
+  area.title=view.name+' · Z1, T1 · thumbnail for display';
+  const field=strip.querySelector('input');
+  if(document.activeElement!==field)field.value=String(view.index+1);
+  field.max=view.count;
+  strip.querySelector('.total').textContent='/ '+view.count;
+  const title=strip.querySelector('.field-name');
+  title.title=title.textContent=view.name;
+  strip.querySelector('.live').hidden=!running();
+  strip.querySelector('.live').setAttribute('aria-pressed',String(view.follow));
+}
+function previewControls(n){
+  const strip=element('div','preview-nav');
+  strip.hidden=true;
+  const move=delta=>{
+    const v=model.previews?.[n.id];
+    if(v?.count) command('preview',n.id,(v.index+delta+v.count)%v.count);
+  };
+  const entry=element('input');
+  entry.type='number';entry.min=1;entry.setAttribute('aria-label','Image number');
+  entry.title='Jump to image · linked previews';
+  entry.addEventListener('pointerdown',e=>e.stopPropagation());
+  entry.addEventListener('click',e=>e.stopPropagation());
+  entry.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')entry.blur()});
+  entry.addEventListener('change',()=>{
+    if(entry.value)command('preview',n.id,Math.min(+entry.max,Math.max(1,Math.trunc(+entry.value)))-1);
+  });
+  const live=mini('Live','Follow the latest completed field',()=>command('preview',n.id,-1),'live browse-preview');
+  strip.append(mini('‹','Previous image',()=>move(-1),'browse-preview'),entry,element('span','total'),
+    mini('›','Next image',()=>move(1),'browse-preview'),live,element('span','field-name'));
+  return strip;
 }
 function addControls(card,n){
   const box=boxFor(n);
@@ -786,7 +823,7 @@ function addControls(card,n){
   if(!n.fold){
     const canPreview=!['SAVE_RESULTS','OMERO_RESULTS','EXPORT'].includes(n.kind);
     if(canPreview) {
-      const eye=button('eye','Toggle live preview · first field or plot',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
+      const eye=button('eye','Toggle linked field preview or analysis plot',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
       if(!group)eye.append(element('span','','Preview'));
       controls.append(eye);
@@ -798,10 +835,10 @@ function addControls(card,n){
     if(box.preview){
       const area=element('div','preview');
       const photo=element('img');photo.alt='Last output · '+n.label;
-      area.title='Last output · first field or plot · detection dots on Z0/T0';
+      area.title='Step preview';
       area.append(photo,element('span'),element('small'));
       area.style.height=(135+box.extra)+'px';
-      card.append(area);
+      card.append(area,previewControls(n));
     }else if(box.extra){
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
     }
@@ -861,7 +898,7 @@ viewport.addEventListener('pointerup',()=>{
 });
 viewport.addEventListener('pointercancel',()=>{if(shaping){shaping=null;last='';model.key='';}});
 document.addEventListener('keydown',e=>{
-  if(e.target===findStep)return;
+  if(e.target===findStep||e.target.tagName==='INPUT')return;
   if(e.key==='Escape'){picked.clear();markPicked();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){e.preventDefault();grouping.click();}
 });

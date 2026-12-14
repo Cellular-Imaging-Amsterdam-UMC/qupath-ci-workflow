@@ -9,7 +9,7 @@ import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
 
 final class StepPreview {
-    static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, boolean objects) throws Exception {
+    static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input) throws Exception {
         BufferedImage image=null;
         if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
             image=ImageIO.read(archive.toFile());
@@ -31,13 +31,20 @@ final class StepPreview {
                 }
             }
         }
-        boolean overlay=image==null && objects;
+        boolean overlay=image==null && !input && !step.kind().isSource() && !step.bypass()
+                && step.outputs().contains(Workflow.Port.OBJECTS);
         if(image==null && entry!=null) {
-            image=entry.getThumbnail();
-            if(image==null || dark(image)) {
+            var channel=channel(step);
+            if(channel!=null) {
+                try(var server=entry.getServerBuilder().build()){
+                    image=contrast(server,channel);
+                }
+            }
+            if(image==null)image=entry.getThumbnail();
+            if(image==null || dark(image) && channel==null) {
                 try(var server=entry.getServerBuilder().build()) {
                     if(image==null) image=qupath.lib.gui.commands.ProjectCommands.getThumbnailRGB(server);
-                    if(image==null || dark(image)) image=contrast(server);
+                    if(image==null || dark(image)) image=contrast(server,null);
                 }
             }
         }
@@ -53,22 +60,45 @@ final class StepPreview {
             g.drawImage(image,0,0,w,h,null);
             if(overlay && entry.hasImageData()) {
                 var meta=entry.getServerBuilder().getMetadata().orElse(null);
-                if(meta!=null) {
-                    var hierarchy=entry.readHierarchy();
-                    g.setColor(new Color(70,255,190,185));
-                    int count=0;
-                    for(var obj:hierarchy.getDetectionObjects()){
-                        var roi=obj.getROI();
-                        if(roi==null || roi.getZ()!=0 || roi.getT()!=0)continue;
-                        g.fillOval((int)(roi.getCentroidX()*w/meta.getWidth())-1,(int)(roi.getCentroidY()*h/meta.getHeight())-1,3,3);
-                        if(++count==10000) break;
-                    }
+                if(meta==null)try(var server=entry.getServerBuilder().build()){meta=server.getMetadata();}
+                var hierarchy=entry.readHierarchy();
+                double sx=(double)w/meta.getWidth(),sy=(double)h/meta.getHeight();
+                var transform=java.awt.geom.AffineTransform.getScaleInstance(sx,sy);
+                g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
+                g.setStroke(new BasicStroke(1.6f));
+                String measure=step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS
+                        ?ObjectAssignment.read(step.settings()).prefix()+": Positive":null;
+                int count=0;
+                for(var obj:hierarchy.getFlattenedObjectList(null)){
+                    var roi=obj.getROI();
+                    if(roi==null||roi.getZ()!=0||roi.getT()!=0)continue;
+                    if(step.kind()==Workflow.Kind.SEGMENTATION) {
+                        if(!step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
+                    } else if(!obj.isDetection() && (measure==null||!obj.getMeasurementList().containsKey(measure)))continue;
+                    double value=measure==null?Double.NaN:obj.getMeasurementList().get(measure);
+                    var color=Double.isFinite(value)?(value>0?new Color(255,199,57):new Color(76,190,228,175)):
+                            obj.isCell()?new Color(81,245,183,210):new Color(255,118,92);
+                    g.setColor(color);
+                    if(roi.isPoint() || roi.getBoundsWidth()*sx<4 || roi.getBoundsHeight()*sy<4)
+                        g.fillOval((int)Math.round(roi.getCentroidX()*sx)-4,(int)Math.round(roi.getCentroidY()*sy)-4,8,8);
+                    else g.draw(transform.createTransformedShape(roi.getShape()));
+                    if(++count==10000)break;
                 }
             }
         }finally{g.dispose();}
         var bytes=new ByteArrayOutputStream();
         ImageIO.write(thumb,"jpg",bytes);
         return bytes.toByteArray();
+    }
+
+    static String channel(Workflow.Step step) {
+        if(step.kind()!=Workflow.Kind.SEGMENTATION || step.bypass()
+                || !(step.settings().get("channels") instanceof com.google.gson.JsonObject channels)
+                || !(channels.get("primary") instanceof com.google.gson.JsonObject first))return null;
+        for(var key:java.util.List.of("secondary","third"))
+            if(channels.get(key) instanceof com.google.gson.JsonObject extra && extra.has("index") && extra.get("index").getAsInt()>=0)
+                return null;
+        return first.has("name")?first.get("name").getAsString():null;
     }
 
     private static boolean dark(BufferedImage image) {
@@ -79,22 +109,25 @@ final class StepPreview {
     }
 
     /** Display-only stretch for floating point or low-signal thumbnails. */
-    private static BufferedImage contrast(qupath.lib.images.servers.ImageServer<BufferedImage> server) throws IOException {
+    private static BufferedImage contrast(qupath.lib.images.servers.ImageServer<BufferedImage> server,String only) throws IOException {
         double down=Math.max(1,Math.max(server.getWidth(),server.getHeight())/720.0);
         var req=qupath.lib.regions.RegionRequest.createInstance(server.getPath(),down,0,0,
                 server.getWidth(),server.getHeight(),0,0);
         var sample=server.readRegion(req);
-        if(server.isRGB())return sample;
+        if(server.isRGB() && only==null)return sample;
         int w=sample.getWidth(),h=sample.getHeight();
         var rgb=new int[w*h];
         var raster=sample.getRaster();
+        boolean matched=false;
         for(int band=0;band<Math.min(server.nChannels(),raster.getNumBands());band++){
+            if(only!=null&&!only.equals(server.getChannel(band).getName()))continue;
+            matched=true;
             var values=raster.getSamples(0,0,w,h,band,(float[])null);
             float min=Float.POSITIVE_INFINITY,max=Float.NEGATIVE_INFINITY;
             for(float v:values)if(Float.isFinite(v)){min=Math.min(v,min);max=Math.max(v,max);}
             if(!(max>min))continue;
             var channel=server.getChannel(band).getColor();
-            int color=channel==null || (channel&0xffffff)==0 ? 0xffffff : channel;
+            int color=only!=null || channel==null || (channel&0xffffff)==0 ? 0xffffff : channel;
             for(int i=0;i<values.length;i++){
                 double fraction=(values[i]-min)/(max-min);
                 for(int bit=0;bit<=16;bit+=8){
@@ -103,6 +136,7 @@ final class StepPreview {
                 }
             }
         }
+        if(!matched)return null;
         var result=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
         result.setRGB(0,0,w,h,rgb,0,w);
         return result;

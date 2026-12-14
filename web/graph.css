@@ -167,3 +167,14 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .node-tools .pick{min-width:20px}
 .node-tools .eye[aria-pressed=false] canvas{opacity:.74}
 .node-tools .until{font-size:10px}
+
+.preview-nav{display:flex;align-items:center;gap:4px;padding:0 7px 6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
+.preview-nav[hidden],.preview-nav .live[hidden]{display:none}
+.preview-nav .mini{min-width:24px;padding:0 5px;font-size:17px}
+.preview-nav .live{font-size:11px;margin-left:auto}
+.preview-nav input{width:53px;color:var(--text);background:var(--panel);text-align:center;border:1px solid var(--line);border-radius:4px;padding:3px}
+.preview-nav .field-name{flex:1 0 100%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#board.compact .preview-nav .field-name{display:none}
+#board.compact .preview-nav .mini{min-height:31px;min-width:31px;font-size:18px}
+#board.compact .preview-nav .live{font-size:13px}
+#board.compact .preview-nav input{font-size:15px}

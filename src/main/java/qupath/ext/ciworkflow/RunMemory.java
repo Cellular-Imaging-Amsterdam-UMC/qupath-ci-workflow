@@ -16,8 +16,7 @@ final class RunMemory {
     static boolean eligible(Workflow.Step step) {
         return !step.bypass() && (step.kind().producesProjectImages() && step.keepOutputInProject()
                 || switch(step.kind()) {
-                    case SEGMENTATION, MEASURE_OBJECTS -> true;
-                    case EXTRA_MEASUREMENTS -> !ObjectAssignment.read(step.settings()).enabled();
+                    case SEGMENTATION, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> true;
                     default -> false;
                 });
     }

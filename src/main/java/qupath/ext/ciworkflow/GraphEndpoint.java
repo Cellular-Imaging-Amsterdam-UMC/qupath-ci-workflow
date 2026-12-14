@@ -33,6 +33,16 @@ final class GraphEndpoint implements AutoCloseable {
     String page() { return origin + base; }
     void update(String data) { state = data.getBytes(StandardCharsets.UTF_8); }
     int rendered() { return rendered; }
+    private int generation;
+    synchronized void resetRendered(int generation) {
+        this.generation=generation;
+        rendered=0;
+    }
+    private synchronized void acknowledge(String payload){
+        var fields=payload.split(":",2);
+        if(fields.length==2 && Integer.parseInt(fields[0])==generation)
+            rendered=Math.clamp(Integer.parseInt(fields[1]),0,40);
+    }
 
     private void serve() {
         while (!server.isClosed()) {
@@ -81,7 +91,7 @@ final class GraphEndpoint implements AutoCloseable {
                 if (body.length != length) return;
                 var payload = new String(body, StandardCharsets.UTF_8);
                 if (first[1].equals(base + "command")) command.accept(payload);
-                else if (first[1].equals(base + "rendered")) rendered = Math.clamp(Integer.parseInt(payload), 0, 40);
+                else if (first[1].equals(base + "rendered")) acknowledge(payload);
                 else return;
                 response(out, "200 OK", "application/json", new byte[]{'{', '}'});
             } else {

@@ -120,8 +120,7 @@ public final class WorkflowExtraMeasurements {
             List<ProjectImageEntry<BufferedImage>> entries, JsonObject config, Path folder,
             BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
         var settings = settings(config);
-        var counts=new ArrayList<ObjectAssignment.Counts>();
-        var output=WorkflowImageObjects.process(gui, project, entries, folder.resolve("extra-measurements.json"),
+        return WorkflowImageObjects.process(gui, project, entries, folder.resolve("extra-measurements.json"),
                 "adding extra measurements", cancelled, progress, data -> {
                     var metrics = new LinkedHashMap<String, Object>();
                     int count = 0;
@@ -138,14 +137,11 @@ public final class WorkflowExtraMeasurements {
                     }
                     if(settings.assignment().enabled()){
                         var result=ObjectAssignment.measure(data.getHierarchy(),settings.assignment(),cancelled);
-                        counts.add(result);
                         metrics.put("assignment",result);
                         changed |= result.targets()>0 || result.detections()>0;
                     }
                     return new WorkflowImageObjects.Processed(changed, metrics);
                 });
-        if(settings.assignment().enabled())AssignmentReport.write(folder,entries,counts,settings.assignment());
-        return output;
     }
 
     private static WorkflowImageObjects.Processed measureDistances(ImageData<BufferedImage> data, Settings settings,

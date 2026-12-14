@@ -4,7 +4,7 @@
 
 Connect one image source to two CI DL Segmentation steps. Produce cells with one and detections with the other. Connect both Objects outputs to Extra Measurements and enable **Assign detections to cells or other objects**. Select the detection and target step IDs, choose a region, assignment rule, prefix and minimum count. Optional filters match exact classes. Leave other measurement families off if you only need assignments.
 
-The Results button opens a local report. The step directory contains fields.csv, summary.csv, assignment.html and, when applicable, plate heatmaps and group plots as SVG and PNG. Percentages pool all target objects in each well or group. They are undefined for zero targets. [Measurement definitions](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/measurements.html#assignment)
+Extra Measurements writes measurements to objects. Connect its Measurements output to Interactive Analysis (CI Analysis 0.5.12 or later). Choose **Positive objects (%)** grouped by image group or **Plate heatmap · positive objects (%)** for HCS wells. Use the prefix followed by `: Positive`. The Results button on the analysis step opens plots and tables. [Measurement definitions](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/measurements.html#assignment)
 
 ## Saved project selections
 
@@ -14,7 +14,7 @@ A desktop workflow can include an ordered `projectImages` list in the Project im
 
 The workflow name is next to the title. Ctrl-click two or more processing steps and choose Group (Ctrl+G). Expand to edit individual steps. Insert copies a group from the current graph or another saved workflow in the same project. Sources stay outside groups. Connections, settings and layout are saved in the workflow JSON. Grouping does not change execution order.
 
-Use Until here to run only the selected step and its upstream dependencies. Check any cleanup, script or export settings before you run. Enable Preview on a card to see the first input image during processing and the first output image or plot when ready. Drag the lower-right corner to enlarge, double-click to reset. Pull the hollow dot on a wire to place a routing point and double-click a solid point to remove it. Undo and Redo track 60 graph edits. They do not reverse operations on images or files.
+Use Until here to run only the selected step and its upstream dependencies. Check any cleanup, script or export settings before you run. Use the preview arrows or type an image number to navigate linked image cards. Live resumes following completed fields during a run. Segmentation cards show the selected channel for single-channel steps and draw only detections from that step. A batch plot summarizes the full selection. Drag the lower-right corner to enlarge, double-click to reset. Pull the hollow dot on a wire to place a routing point and double-click a solid point to remove it. Undo and Redo track 60 graph edits. They do not reverse operations on images or files.
 
 Select Reuse unchanged before both runs to cache eligible retained local steps in the same editor session. The cache matches upstream configuration and connections, selected entries, metadata, file sizes and modification times. It does not hash raw data or monitor external model weights. Disable reuse after changing models, external resources or runtimes. Results, scripts and exports run again.
 

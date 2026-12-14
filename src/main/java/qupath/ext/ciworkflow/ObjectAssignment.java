@@ -72,7 +72,7 @@ final class ObjectAssignment {
                     field("Target step",to),field("Target class filter",targetClass),field("Assignment rule",rule),
                     field("Measurement prefix",prefix),field("Minimum count for a positive target",minimum),
                     classify,field("New detection class (optional)",childLabel),
-                    note("Results includes field counts, pooled percentages by image group and heatmaps for HCS wells."));
+                    note("Connect Measurements to Interactive Analysis. Choose the Positive measurement for group percentages or a plate heatmap."));
             details.managedProperty().bind(enabled.selectedProperty());
             details.visibleProperty().bind(enabled.selectedProperty());
             body=new VBox(8,enabled,details);

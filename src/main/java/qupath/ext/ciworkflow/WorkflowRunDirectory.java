@@ -37,9 +37,22 @@ final class WorkflowRunDirectory {
         return latestFile(project,workflowName,stepId,"analysis.zip");
     }
 
-    static Path latestAssignment(Path project,String workflowName,String stepId) throws IOException {
-        return latestFile(project,workflowName,stepId,"assignment.html");
+    static java.util.Map<String,ListRef[]> latestPreviews(Path project,String workflowName) throws IOException {
+        var index=latestFile(project,workflowName,"","preview-entries.json");
+        var result=new java.util.HashMap<String,ListRef[]>();
+        if(index==null||Files.size(index)>8*1024*1024)return result;
+        var json=Workflow.JSON.fromJson(Files.readString(index),com.google.gson.JsonObject.class);
+        for(var item:json.entrySet()){
+            var refs=new java.util.ArrayList<ListRef>();
+            for(var ref:item.getValue().getAsJsonArray()){
+                var pair=ref.getAsJsonArray();
+                refs.add(new ListRef(pair.get(0).getAsString(),pair.get(1).getAsString()));
+            }
+            result.put(item.getKey(),refs.toArray(ListRef[]::new));
+        }
+        return result;
     }
+    record ListRef(String id,String name){}
 
     private static Path latestFile(Path project,String workflowName,String stepId,String file) throws IOException {
         var workflow = Workflow.projectDirectory(project).resolve(name(workflowName));

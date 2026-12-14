@@ -59,9 +59,19 @@ try {
     entry.setImageName('Sample')
     entry.setThumbnail(testImage)
     entry.saveImageData(new ImageData(server,ImageData.ImageType.FLUORESCENCE))
+    def second=staging.resolve("second.png")
+    def other=new BufferedImage(256,192,BufferedImage.TYPE_INT_RGB)
+    def brush=other.createGraphics()
+    brush.color=Color.RED;brush.fillRect(150,90,75,60);brush.dispose()
+    javax.imageio.ImageIO.write(other,"PNG",second.toFile())
+    def nextServer=qupath.lib.images.servers.ImageServers.buildServer(second.toUri())
+    def nextEntry=project.addImage(nextServer.builder)
+    nextEntry.setImageName('Sample 2')
+    nextEntry.setThumbnail(other)
+    nextEntry.saveImageData(new ImageData(nextServer,ImageData.ImageType.FLUORESCENCE))
     project.syncChanges()
     def spec=[version:1,steps:[
-        [id:'src',kind:'INPUT',x:20,y:80,settings:[projectImages:[[id:entry.getID(),name:entry.getImageName()]]]],
+        [id:'src',kind:'INPUT',x:20,y:80,settings:[projectImages:[entry,nextEntry].collect{[id:it.getID(),name:it.getImageName()]}]],
         [id:'prep',kind:'IMAGE_PREPARATION',x:310,y:80,settings:[channels:[server.getChannel(0).name],projection:'NONE',crop:'NONE']],
         [id:'measure',kind:'MEASURE_OBJECTS',x:750,y:80],
         [id:'unfinished',kind:'ANALYSIS',x:1040,y:80]],
@@ -88,7 +98,7 @@ try {
     def web=onFx {win.scene.root.center}
     def js={String expr->onFx{web.engine.executeScript(expr)}}
     def click={String selector->js("setTimeout(()=>document.querySelector('${selector}').click(),40);true");Thread.sleep(750)}
-    assert waitFor(15){web.engine.executeScript("document.querySelectorAll('.fold').length")==1}
+    assert waitFor(15){web.opacity==1 && !web.disabled && web.engine.executeScript("document.querySelectorAll('.fold').length")==1}
     println "FOLDED "+js("document.querySelector('.fold').innerText")
     assert js("document.querySelectorAll('.route.point').length")==1
     click('.fold .node-tools button')
@@ -126,6 +136,12 @@ try {
     println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
     assert waitFor(30){web.engine.executeScript("document.querySelector('[data-node=prep] .state').textContent")=='Cached'}
     println 'CACHE_OK'
+    assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep] .preview-nav input')?.max")=='2'}
+    def startIndex=js("document.querySelector('[data-node=prep] .preview-nav input').value")
+    click('[data-node=prep] .preview-nav button:nth-of-type(2)')
+    assert waitFor(12){web.engine.executeScript("document.querySelector('[data-node=src] .preview-nav input')?.value")!=startIndex}
+    assert js("document.querySelector('[data-node=src] .preview-nav input').value===document.querySelector('[data-node=prep] .preview-nav input').value")
+    println 'LINKED_PREVIEWS_OK'
     def before=project.imageList.size()
     assert file.toFile().setLastModified(System.currentTimeMillis()+1000)
     assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
