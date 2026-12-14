@@ -40,7 +40,7 @@ final class CiGuide {
                     if (project == null) { println 'Open a project first'; return }
                     def folder = project.getPath().parent.resolve('ci-workflows').toFile()
                     folder.listFiles()?.findAll { it.name.endsWith('.json') }?.each { f ->
-                        def graph = new groovy.json.JsonSlurper().parse(f)
+                        def graph = new com.google.gson.Gson().fromJson(f.getText("UTF-8"), Map.class)
                         println "${f.name} — ${graph.steps*.kind}"
                     }
                     """);

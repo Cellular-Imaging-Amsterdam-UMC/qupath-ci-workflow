@@ -278,6 +278,8 @@ public final class WorkflowWindow {
         closeStepWindows();
         to.push(workflow);
         workflow=from.pop();
+        if(workflow.steps().stream().anyMatch(s->s.kind()==Workflow.Kind.INPUT && s.settings().has("projectImages")))
+            restoreImages(workflow);
         if(active!=null)for(var step:workflow.steps()) {
             var box=workflow.editor().boxes().get(step.id());
             active.togglePreview(step.id(),box!=null && box.preview());
@@ -594,7 +596,9 @@ public final class WorkflowWindow {
     }
 
     private void open(String file) throws IOException {
-        resetEditor(Workflow.read(project().getPath(), file), file);
+        var graph=Workflow.read(project().getPath(), file);
+        restoreImages(graph);
+        resetEditor(graph, file);
         WorkflowRecent.remember(project().getPath(), file);
     }
 
@@ -628,6 +632,29 @@ public final class WorkflowWindow {
         }
     }
 
+    // Only desktop workflows with an explicit project selection restore it.
+    // Headless and MCP callers always supply their own input list.
+    private void restoreImages(Workflow graph) {
+        var source=graph.steps().stream().filter(s -> s.kind()==Workflow.Kind.INPUT).findFirst();
+        if(source.isEmpty() || !source.get().settings().has("projectImages")) {
+            refreshImages();
+            return;
+        }
+        var entries=new LinkedHashMap<String,ProjectImageEntry<BufferedImage>>();
+        for(var entry:project().getImageList())entries.put(entry.getID(),entry);
+        var selected=new ArrayList<ProjectImageEntry<BufferedImage>>();
+        for(var item:source.get().settings().getAsJsonArray("projectImages")){
+            var saved=item.getAsJsonObject();
+            var entry=entries.get(saved.get("id").getAsString());
+            if(entry==null || !entry.getImageName().equals(saved.get("name").getAsString())){
+                images=List.of();
+                return;
+            }
+            if(!selected.contains(entry))selected.add(entry);
+        }
+        images=List.copyOf(selected);
+    }
+
     private void chooseImages(Workflow.Step step) {
         var current = project();
         var cleanup = WorkflowImageObjects.Options.read(step.settings());
@@ -638,12 +665,15 @@ public final class WorkflowWindow {
                 throw new IllegalStateException("Wait for the current operation before choosing images.");
             ImageGroups.save(current, chosen);
             images = chosen.images();
-            if (chosen.cleanup().equals(cleanup)) {
+            if (chosen.cleanup().equals(cleanup) && !step.settings().has("projectImages")) {
                 render();
                 return;
             }
             updateStep(step.id(), old -> {
                 var settings = old.settings().deepCopy();
+                if (settings.has("projectImages"))
+                    settings.add("projectImages",Workflow.JSON.toJsonTree(images.stream()
+                            .map(i -> Map.of("id",i.getID(),"name",i.getImageName())).toList()));
                 settings.addProperty("deleteDetections", chosen.cleanup().detections());
                 settings.addProperty("deleteAnnotations", chosen.cleanup().annotations());
                 return new Workflow.Step(old.id(), old.kind(), old.x(), old.y(), settings, old.bypass());

@@ -81,3 +81,5 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - EXPORT (IMAGES, OBJECTS, MEASUREMENTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-export
 - SAVE_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-save-results
 - OMERO_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-omero-results
+
+When a desktop INPUT step carries an optional projectImages array, preserve its ordered id and name strings. Reopening the graph restores those images only if every entry still matches. Use Choose images to repair a stale selection. MCP and headless inputs remain explicit. For HCS sources use the Plate overview tab to inspect acquired wells and Select acquired to replace the shared selection with wells from the displayed plate.

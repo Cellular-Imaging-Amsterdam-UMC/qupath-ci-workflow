@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Saved project selections
+
+A desktop workflow can include an ordered `projectImages` list in the Project images settings. Each item has string fields `id` and `name`. CI Workflow restores all entries when opening that workflow in the same project. If an entry no longer matches, use Choose images and save the workflow again. Workflows without this list still use the current image. Headless runs and MCP calls use their explicit inputs.
+
 ## Editor shortcuts
 
 The workflow name is next to the title. Ctrl-click two or more processing steps and choose Group (Ctrl+G). Expand to edit individual steps. Insert copies a group from the current graph or another saved workflow in the same project. Sources stay outside groups. Connections, settings and layout are saved in the workflow JSON. Grouping does not change execution order.

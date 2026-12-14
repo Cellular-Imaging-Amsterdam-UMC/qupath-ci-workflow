@@ -61,7 +61,7 @@ try {
     entry.saveImageData(new ImageData(server,ImageData.ImageType.FLUORESCENCE))
     project.syncChanges()
     def spec=[version:1,steps:[
-        [id:'src',kind:'INPUT',x:20,y:80],
+        [id:'src',kind:'INPUT',x:20,y:80,settings:[projectImages:[[id:entry.getID(),name:entry.getImageName()]]]],
         [id:'prep',kind:'IMAGE_PREPARATION',x:310,y:80,settings:[channels:[server.getChannel(0).name],projection:'NONE',crop:'NONE']],
         [id:'measure',kind:'MEASURE_OBJECTS',x:750,y:80],
         [id:'unfinished',kind:'ANALYSIS',x:1040,y:80]],
@@ -83,7 +83,7 @@ try {
     def different=gson.fromJson(gson.toJson(spec),workflowType)
     assert memory.key(graph,graph.step('prep'))!=memory.key(different,different.step('prep'))
     recentType.remember(project.path,'Saved A.json')
-    onFx {gui.setProject(project);gui.viewer.setImageData(entry.readImageData());gui.imageData.setChanged(false);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
+    onFx {gui.setProject(project);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
     def win=waitFor(12){window('CI Workflow')}
     def web=onFx {win.scene.root.center}
     def js={String expr->onFx{web.engine.executeScript(expr)}}
