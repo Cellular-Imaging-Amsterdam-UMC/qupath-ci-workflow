@@ -136,6 +136,7 @@ final class WorkflowRun {
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
             }
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
+            var plateSteps = new java.util.HashSet<String>();
             var hcsObjects = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             for (var step : order) {
                 check();
@@ -157,6 +158,7 @@ final class WorkflowRun {
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.HCS_PLATE) {
+                    plateSteps.add(current);
                     var id = current;
                     var folder = Files.createDirectory(output.resolve(id));
                     progress(id, "Running", 0, "Reading selected wells", -1);
@@ -201,6 +203,7 @@ final class WorkflowRun {
                 }
                 for (var link : workflow.links()) {
                     if (!link.target().equals(current)) continue;
+                    if (plateSteps.contains(link.source())) plateSteps.add(current);
                     if (link.port() == Workflow.Port.RESULTS) {
                         var archive = resultsArchive(link.source());
                         if (archive != null) incomingResults.put(link.source(), archive);
@@ -263,7 +266,7 @@ final class WorkflowRun {
                 if (step.kind() == Workflow.Kind.EXPORT)
                     WorkflowAcquisition.completeExport(folder, selected);
                 if (step.kind().producesProjectImages() || step.kind() == Workflow.Kind.EXPORT) {
-                    WorkflowStorage.compact(folder, cancelled::get, detail -> progress(id,"Running",1,detail,-1));
+                    WorkflowStorage.compact(folder, plateSteps.contains(current), cancelled::get, detail -> progress(id,"Running",1,detail,-1));
                     check();
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS

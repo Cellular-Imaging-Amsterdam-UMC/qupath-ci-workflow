@@ -15,7 +15,7 @@ import java.util.function.Consumer;
 final class WorkflowStorage {
     private static final org.slf4j.Logger LOG = org.slf4j.LoggerFactory.getLogger(WorkflowStorage.class);
 
-    static void compact(Path folder, BooleanSupplier cancelled, Consumer<String> progress) {
+    static void compact(Path folder, boolean hcs, BooleanSupplier cancelled, Consumer<String> progress) {
         try {
             var root = folder.toRealPath();
             var stores = new ArrayList<Path>();
@@ -29,7 +29,7 @@ final class WorkflowStorage {
                     return FileVisitResult.SKIP_SUBTREE;
                 }
             });
-            if (!stores.isEmpty()) compact(root,stores,cancelled,progress);
+            if (!stores.isEmpty()) compact(root,stores,hcs,cancelled,progress);
         } catch (CancellationException ex) {
             throw ex;
         } catch (IOException ex) {
@@ -37,7 +37,7 @@ final class WorkflowStorage {
         }
     }
 
-    private static void compact(Path root, List<Path> stores, BooleanSupplier cancelled, Consumer<String> progress)
+    private static void compact(Path root, List<Path> stores, boolean hcs, BooleanSupplier cancelled, Consumer<String> progress)
             throws IOException {
         var python = System.getenv("QUPATH_FULL_PYTHON");
         if (python == null || python.isBlank()) python = "python";
@@ -59,7 +59,7 @@ final class WorkflowStorage {
                     var source = stores.get(i);
                     var staged = work.resolve("output-"+i+".ome.zarr");
                     progress.accept("Compact OME-Zarr · "+(i+1)+" / "+stores.size());
-                    out.write(new com.google.gson.Gson().toJson(List.of(source.toString(),staged.toString())));
+                    out.write(new com.google.gson.Gson().toJson(List.of(source.toString(),staged.toString(),hcs)));
                     out.newLine();
                     out.flush();
                     var response = new FutureTask<>(in::readLine);

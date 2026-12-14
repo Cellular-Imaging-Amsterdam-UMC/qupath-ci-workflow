@@ -2,11 +2,11 @@
 
 ## Compact OME-Zarr storage
 
-With the Standalone Python environment, CI Workflow 0.1.19 finalizes new image and
+With the Standalone Python environment, CI Workflow 0.1.20 finalizes new image and
 label stores with [ngff-zarr](https://github.com/fideus-labs/ngff-zarr). Install
 `ngff-zarr==0.38.0` with `numpy==2.0.2`, `zarr==3.1.5` and `ome-zarr==0.18.0`
 in the interpreter selected by `QUPATH_FULL_PYTHON` (otherwise python on PATH).
-QuPath reads OME-Zarr 0.4 with Zarr v2 arrays, Blosc LZ4 compression and flat
+QuPath reads OME-Zarr 0.4 with Zarr v2 arrays, Blosc compression and flat
 chunk keys. Each time point is separate. A 2008 Ã— 2008 image normally uses
 one chunk per time point including channels and Z, up to 64 MiB uncompressed.
 Larger images use bounded XY tiles. The processing tile size stays independent.
@@ -24,7 +24,13 @@ python tools/compact_ngff.py image.ome.zarr import.ome.zarr --verify --omero
 ```
 
 The script processes fields and labels individually. It retains existing
-metadata and trims excessive levels. It does not invent missing pyramid levels.
+metadata and trims excessive levels. HCS plates and workflow outputs downstream of HCS Plate use Blosc Zstandard
+level 3. For individual fields use --hcs. A typical 2008 px field has four
+resolutions down to 251 px. Existing levels take priority. Missing levels
+use 2 × 2 XY averaging with replicated odd edges until the longest side
+is at most 256 px or four levels are present. Labels retain full resolution.
+Standalone images use LZ4. OMERO thumbnail generation is a separate importer
+feature and is not installed with this JAR.
 Keep all source resolutions with --keep-levels. Use --nested for consumers
 requiring slash-separated keys. The optional --omero wrapper is for one image
 with OME/METADATA.ome.xml and uses bioformats2raw layout 3. It improves optical

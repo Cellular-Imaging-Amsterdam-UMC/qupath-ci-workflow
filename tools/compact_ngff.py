@@ -75,11 +75,50 @@ def verify_level(src, dst):
         raise ValueError("Shape or dtype changed")
     for start in itertools.product(*(range(0,n,k) for n,k in zip(dst.shape,dst.chunks))):
         sel = tuple(slice(i,min(i+k,n)) for i,k,n in zip(start,dst.chunks,dst.shape))
-        if not np.array_equal(src[sel],dst[sel],equal_nan=True):
+        if not np.array_equal(np.asarray(src[sel]),dst[sel],equal_nan=True):
             raise ValueError(f"Pixel mismatch at {start}")
 
 
-def image(source, target, attrs, *, verify, nested, keep_levels):
+def add_previews(target, datasets, dims, codec, nested, verify):
+    """Extend a short HCS pyramid by 2x XY averaging, one bounded chunk at a time."""
+    import dask.array as da
+    while len(datasets)<4:
+        last=child(target,datasets[-1]["path"])
+        array=zarr.open_array(str(last),mode="r")
+        if max(array.shape[-2:])<=256 or min(array.shape[-2:])<2:
+            break
+        spec=deepcopy(datasets[-1])
+        prefix="s" if datasets[0]["path"].startswith("s") else ""
+        spec["path"]=prefix+str(len(datasets))
+        path=child(target,spec["path"])
+        transforms=spec["coordinateTransformations"]
+        scale=next(t["scale"] for t in transforms if t["type"]=="scale")
+        offset=next((t["translation"] for t in transforms if t["type"]=="translation"),None)
+        if offset is None:
+            offset=[0.0]*len(dims)
+            transforms.append({"type":"translation","translation":offset})
+        for axis in (-2,-1):
+            offset[axis]+=scale[axis]/2
+            scale[axis]*=2
+        data=da.from_zarr(array)
+        padded=da.pad(data,[(0,0)]*(data.ndim-2)+[(0,n%2) for n in data.shape[-2:]],mode="edge")
+        avg=da.coarsen(np.mean,padded,{data.ndim-1:2,data.ndim-2:2})
+        if np.issubdtype(data.dtype,np.integer):
+            avg=da.rint(avg)
+        shape=chunks(avg.shape,dims,data.dtype.itemsize)
+        output=zarr.create_array(str(path),shape=avg.shape,chunks=shape,dtype=data.dtype,
+                zarr_format=2,compressors=codec,chunk_key_encoding={"name":"v2","separator":"/" if nested else "."},
+                config={"write_empty_chunks":True})
+        preview=avg.astype(data.dtype).rechunk(shape)
+        da.store(preview,output,scheduler="synchronous")
+        if verify:
+            with dask.config.set(scheduler="synchronous"):
+                verify_level(preview,output)
+        if (last/'.zattrs').is_file(): shutil.copyfile(last/'.zattrs',path/'.zattrs')
+        datasets.append(spec)
+
+
+def image(source, target, attrs, *, verify, nested, keep_levels, hcs):
     layout = attrs["multiscales"]
     if len(layout)!=1 or layout[0].get('version','0.4')!='0.4':
         raise ValueError(f"Expected one NGFF 0.4 multiscale image in {source}")
@@ -94,7 +133,12 @@ def image(source, target, attrs, *, verify, nested, keep_levels):
     if len(ms.images)!=len(datasets):
         raise ValueError("Unexpected level count")
     keep=len(datasets)
-    if not keep_levels:
+    preview=hcs and 'image-label' not in attrs and not keep_levels
+    if preview:
+        keep=1
+        while keep<min(4,len(datasets)) and max(ms.images[keep-1].data.shape[-2:])>256:
+            keep+=1
+    elif not keep_levels:
         keep=1
         if 'image-label' not in attrs and max(ms.images[0].data.shape[-2:])>FIELD:
             while keep<len(datasets) and max(ms.images[keep-1].data.shape[-2:])>1024:
@@ -107,8 +151,9 @@ def image(source, target, attrs, *, verify, nested, keep_levels):
             raise ValueError("Expected Y and X as the last axes")
         arr.data=arr.data.rechunk(chunks(arr.data.shape,arr.dims,arr.data.dtype.itemsize))
     # Write through the public NGFF library and retain vendor metadata independently.
+    codec=Blosc(cname="zstd" if hcs else "lz4",clevel=3,shuffle=Blosc.SHUFFLE)
     with dask.config.set(scheduler="synchronous"), zarr.config.set({'array.write_empty_chunks': True}):
-        ng.to_ngff_zarr(target,ms,version='0.4',compressor=Blosc(cname="lz4",clevel=3,shuffle=Blosc.SHUFFLE))
+        ng.to_ngff_zarr(target,ms,version='0.4',compressor=codec)
     (target/'.zmetadata').unlink(missing_ok=True)
     layout[0]["datasets"]=datasets[:keep]
     dump(target/'.zattrs',attrs)
@@ -122,12 +167,17 @@ def image(source, target, attrs, *, verify, nested, keep_levels):
         if tuple(meta["shape"])!=ms.images[i].data.shape:
             raise ValueError("NGFF output changed dimensions")
         if verify: verify_level(zarr.open_array(str(a),mode='r'),zarr.open_array(str(b),mode='r'))
+    if preview:
+        add_previews(target,layout[0]["datasets"],ms.images[0].dims,codec,nested,verify)
+        dump(target/'.zattrs',attrs)
     return {Path(ds['path']).parts[0] for ds in datasets}
 
 
 def group(source, target, options):
     if source.is_symlink(): raise ValueError("Symlinks not supported")
     attrs=load(source/'.zattrs') if (source/'.zattrs').is_file() else {}
+    if 'plate' in attrs or 'well' in attrs:
+        options=dict(options,hcs=True)
     skip=set()
     if 'multiscales' in attrs:
         skip=image(source,target,deepcopy(attrs),**options)
@@ -144,7 +194,7 @@ def group(source, target, options):
         else: shutil.copytree(path,out)
 
 
-def convert(source, dest, *, verify=False, nested=False, keep_levels=False, omero=False):
+def convert(source, dest, *, verify=False, nested=False, keep_levels=False, omero=False, hcs=False):
     source, dest = source.resolve(), dest.resolve()
     if dest.exists() or dest.is_relative_to(source) or not (source/'.zgroup').is_file():
         raise ValueError("Use an existing v2 store and a new destination outside it")
@@ -155,7 +205,7 @@ def convert(source, dest, *, verify=False, nested=False, keep_levels=False, omer
             if not (source/'OME/METADATA.ome.xml').is_file() or 'multiscales' not in load(source/'.zattrs'):
                 raise ValueError("--omero requires a single image with OME/METADATA.ome.xml")
             staged.mkdir()
-            group(source,staged/'0',dict(verify=verify,nested=nested,keep_levels=keep_levels))
+            group(source,staged/'0',dict(verify=verify,nested=nested,keep_levels=keep_levels,hcs=hcs))
             dump(staged/'.zgroup',dict(zarr_format=2))
             dump(staged/'.zattrs',{'bioformats2raw.layout':3})
             folder=staged/'OME'
@@ -164,7 +214,7 @@ def convert(source, dest, *, verify=False, nested=False, keep_levels=False, omer
             dump(folder/'.zgroup',dict(zarr_format=2))
             dump(folder/'.zattrs',{'series':['0']})
         else:
-            group(source,staged,dict(verify=verify,nested=nested,keep_levels=keep_levels))
+            group(source,staged,dict(verify=verify,nested=nested,keep_levels=keep_levels,hcs=hcs))
         staged.rename(dest)
 
 
@@ -173,9 +223,10 @@ def worker():
     # after this process has closed every source handle.
     for line in sys.stdin:
         try:
-            source, dest = map(Path,json.loads(line))
+            src,dst,hcs=json.loads(line)
+            source,dest=Path(src),Path(dst)
             with contextlib.redirect_stdout(sys.stderr):
-                convert(source,dest,keep_levels=True)
+                convert(source,dest,keep_levels=not hcs,hcs=hcs,verify=hcs)
             print("READY",flush=True)
         except Exception as error:
             print("ERROR "+str(error).replace("\n"," ").replace("\r"," "),flush=True)
@@ -187,6 +238,7 @@ elif __name__=="__main__":
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("source",type=Path)
     parser.add_argument("dest",type=Path)
+    parser.add_argument("--hcs",action="store_true",help="Use plate defaults for an individual field")
     parser.add_argument("--verify",action="store_true")
     parser.add_argument("--nested",action="store_true",help="Keep slash-separated chunk paths")
     parser.add_argument("--keep-levels",action="store_true")

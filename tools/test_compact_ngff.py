@@ -36,6 +36,28 @@ def image(path,labels=False):
 
 
 class CompactTest(unittest.TestCase):
+    def test_pyramid(self):
+        with tempfile.TemporaryDirectory() as tmp:
+            src=Path(tmp)/"source"
+            dst=Path(tmp)/"result"
+            axes=[{"name":v,"type":"space"} for v in "yx"]
+            group(src,{"multiscales":[dict(version="0.4",axes=axes,datasets=[
+                dict(path="0",coordinateTransformations=[dict(type="scale",scale=[2,1])])])]})
+            x=np.arange(1025*49,dtype=np.uint16).reshape(1025,49)
+            a=zarr.create_array(str(src/"0"),shape=x.shape,chunks=(256,49),dtype=x.dtype,zarr_format=2)
+            a[:]=x
+            convert(src,dst,hcs=True,verify=True)
+            levels=load(dst/".zattrs")["multiscales"][0]["datasets"]
+            self.assertEqual(len(levels),4)
+            for i,level in enumerate(levels):
+                out=dst/level["path"]
+                self.assertEqual(load(out/".zarray")["compressor"]["cname"],"zstd")
+                np.testing.assert_array_equal(zarr.open_array(str(out),mode="r")[:],x)
+                if i:
+                    self.assertEqual(level["coordinateTransformations"][1]["translation"],[2**i-1,(2**i-1)/2])
+                pad=np.pad(x,[(0,n%2) for n in x.shape],mode="edge")
+                x=np.rint(pad.reshape(pad.shape[0]//2,2,-1,2).mean(axis=(1,3))).astype(x.dtype)
+
     def test_limit(self):
         self.assertEqual(chunks((20,4,1,2008,2008),"tczyx",4),(1,4,1,2008,2008))
         for shape in ((2,4,31,2008,2008),(32,30,10,60000,100000)):
