@@ -34,6 +34,14 @@ final class WorkflowRunDirectory {
     }
 
     static Path latestAnalysisArchive(Path project, String workflowName, String stepId) throws IOException {
+        return latestFile(project,workflowName,stepId,"analysis.zip");
+    }
+
+    static Path latestAssignment(Path project,String workflowName,String stepId) throws IOException {
+        return latestFile(project,workflowName,stepId,"assignment.html");
+    }
+
+    private static Path latestFile(Path project,String workflowName,String stepId,String file) throws IOException {
         var workflow = Workflow.projectDirectory(project).resolve(name(workflowName));
         var runs = workflow.resolve("runs");
         if (!Files.isDirectory(workflow, LinkOption.NOFOLLOW_LINKS)
@@ -43,7 +51,7 @@ final class WorkflowRunDirectory {
                     .sorted(Comparator.reverseOrder())
                     .map(path -> path.resolve(stepId))
                     .filter(path -> Files.isDirectory(path, LinkOption.NOFOLLOW_LINKS))
-                    .map(path -> path.resolve("analysis.zip"))
+                    .map(path -> path.resolve(file))
                     .filter(path -> Files.isRegularFile(path, LinkOption.NOFOLLOW_LINKS))
                     .findFirst().orElse(null);
         }

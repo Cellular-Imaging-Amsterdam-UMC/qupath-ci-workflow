@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Assign detections without scripts
+
+Connect one image source to two CI DL Segmentation steps. Produce cells with one and detections with the other. Connect both Objects outputs to Extra Measurements and enable **Assign detections to cells or other objects**. Select the detection and target step IDs, choose a region, assignment rule, prefix and minimum count. Optional filters match exact classes. Leave other measurement families off if you only need assignments.
+
+The Results button opens a local report. The step directory contains fields.csv, summary.csv, assignment.html and, when applicable, plate heatmaps and group plots as SVG and PNG. Percentages pool all target objects in each well or group. They are undefined for zero targets. [Measurement definitions](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/measurements.html#assignment)
+
 ## Saved project selections
 
 A desktop workflow can include an ordered `projectImages` list in the Project images settings. Each item has string fields `id` and `name`. CI Workflow restores all entries when opening that workflow in the same project. If an entry no longer matches, use Choose images and save the workflow again. Workflows without this list still use the current image. Headless runs and MCP calls use their explicit inputs.

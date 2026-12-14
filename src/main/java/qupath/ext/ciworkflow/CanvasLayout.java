@@ -78,7 +78,19 @@ record CanvasLayout(Map<String,Box> boxes, Map<String,List<Point>> routes, List<
             if(s.kind().isSource()) throw new IllegalArgumentException("Keep image sources outside subworkflows.");
             var id="part-"+UUID.randomUUID().toString().substring(0,12);
             ids.put(s.id(),id);
-            steps.add(new Workflow.Step(id,s.kind(),Math.min(8000,x+s.x()-left),Math.min(8000,y+s.y()-top),s.settings(),s.bypass()));
+        }
+        for(var s:original){
+            var id=ids.get(s.id());
+            var settings=s.settings().deepCopy();
+            if(s.kind()==Workflow.Kind.EXTRA_MEASUREMENTS && settings.get("assignment") instanceof com.google.gson.JsonObject filters){
+                for(String key:List.of("childStep","parentStep")){
+                    if(filters.has(key)){
+                        String value=filters.get(key).getAsString();
+                        filters.addProperty(key,ids.getOrDefault(value,value));
+                    }
+                }
+            }
+            steps.add(new Workflow.Step(id,s.kind(),Math.min(8000,x+s.x()-left),Math.min(8000,y+s.y()-top),settings,s.bypass()));
             var box=source.editor().boxes().get(s.id());
             if(box!=null) layout=layout.box(id,box);
         }

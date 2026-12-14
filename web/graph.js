@@ -434,9 +434,10 @@ function update(card,node) {
   if (keepOutput) keepOutput.disabled = node.missing || model.run?.state === 'Running';
   const results = card.querySelector('.results');
   if (results) {
-    const available = model.run?.results?.includes(node.id) === true;
+    const available = model.run?.results?.includes(node.id) === true ||
+      (node.kind==='EXTRA_MEASUREMENTS' && model.previousAssignments?.includes(node.id));
     results.disabled = node.missing || !available;
-    const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE';
+    const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'EXTRA_MEASUREMENTS' || node.kind === 'CONFLUENCE';
     results.title = available ? (report ? 'Open the report' : 'Open the script results')
       : (report ? 'Run the step to create a report' : 'Run the analysis step to see its script results');
   }
@@ -571,7 +572,7 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
+    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'EXTRA_MEASUREMENTS' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
               ()=>command('results',node.id),'settings results'));

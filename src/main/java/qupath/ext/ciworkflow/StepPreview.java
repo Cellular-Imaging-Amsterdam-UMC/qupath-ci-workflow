@@ -11,7 +11,9 @@ import javax.imageio.ImageIO;
 final class StepPreview {
     static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, boolean objects) throws Exception {
         BufferedImage image=null;
-        if (archive!=null && Files.isRegularFile(archive)) {
+        if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
+            image=ImageIO.read(archive.toFile());
+        } else if (archive!=null && Files.isRegularFile(archive)) {
             try(var zip=new ZipFile(archive.toFile())) {
                 var png=zip.stream().filter(z->z.getName().endsWith(".png") && z.getSize()>0 && z.getSize()<16_000_000).findFirst();
                 if(png.isPresent())try(var in=zip.getInputStream(png.get());var data=ImageIO.createImageInputStream(in)){

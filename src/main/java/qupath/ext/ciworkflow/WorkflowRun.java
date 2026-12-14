@@ -352,6 +352,10 @@ final class WorkflowRun {
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
+                if(step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
+                    var path=folder.resolve("assignment.html");
+                    if(Files.isRegularFile(path))synchronized(this){qualityResults.put(id,path);}
+                }
                 if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
                     var path = folder.resolve("plate-quality.html");
                     if (Files.isRegularFile(path)) synchronized (this) { qualityResults.put(id, path); }
@@ -362,7 +366,10 @@ final class WorkflowRun {
                     if (Files.isRegularFile(report)) qualityResults.put(id, report);
                     if (Files.isRegularFile(archive)) analysisResults.put(id, archive);
                 }
-                preview(step,result.isEmpty() ? selected.values() : result,analysisResults.get(id));
+                Path picture=analysisResults.get(id);
+                if(step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS && qualityResults.containsKey(id))
+                    picture=folder.resolve(Files.exists(folder.resolve("groups.png"))?"groups.png":"plate-1.png");
+                preview(step,result.isEmpty() ? selected.values() : result,picture);
                 if(pass!=null)pass.store(step,List.copyOf(selected.values()),result);
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";

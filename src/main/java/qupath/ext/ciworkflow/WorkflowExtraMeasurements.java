@@ -41,9 +41,9 @@ public final class WorkflowExtraMeasurements {
 
     record Settings(boolean shape, boolean intensity, boolean spatial, double radius, boolean colocalization,
             boolean relationships, boolean distance, ObjectType objectType, String sourceClass, Mode mode,
-            String targetClass, String measurementName) {
+            String targetClass, String measurementName, ObjectAssignment.Options assignment) {
         Settings {
-            if (!shape && !intensity && !spatial && !colocalization && !relationships && !distance)
+            if (!shape && !intensity && !spatial && !colocalization && !relationships && !distance && !assignment.enabled())
                 throw new IllegalArgumentException("Select at least one group of measurements.");
             if (spatial && (!Double.isFinite(radius) || radius <= 0))
                 throw new IllegalArgumentException("Enter a positive neighbor radius in µm.");
@@ -57,12 +57,14 @@ public final class WorkflowExtraMeasurements {
     static Settings settings(JsonObject config) {
         boolean legacy = !config.has("distance") && (config.has("mode") || config.has("measurementName")
                 || config.has("targetClass") || config.has("sourceClass") || config.has("objectType"));
-        return new Settings(flag(config, "shape", !legacy), flag(config, "intensity", !legacy),
+        var assignment=ObjectAssignment.read(config);
+        boolean defaults=!legacy && !assignment.enabled();
+        return new Settings(flag(config, "shape", defaults), flag(config, "intensity", defaults),
                 flag(config, "spatial", false), java.util.Objects.requireNonNullElse(number(config, "radius"), 50.0),
                 flag(config, "colocalization", false), flag(config, "relationships", false), flag(config, "distance", legacy),
                 choice(config, "objectType", ObjectType.CELLS), text(config, "sourceClass", ""),
                 choice(config, "mode", Mode.ANNOTATION_BOUNDARY), text(config, "targetClass", ""),
-                text(config, "measurementName", "Workflow distance"));
+                text(config, "measurementName", "Workflow distance"),assignment);
     }
 
     private static CheckBox option(String label, boolean selected, String description) {
@@ -98,10 +100,11 @@ public final class WorkflowExtraMeasurements {
                 field("Distance", mode), field("Target class (optional)", target), field("Measurement name", name));
         details.visibleProperty().bind(distance.selectedProperty());
         details.managedProperty().bind(details.visibleProperty());
-        var form = new VBox(10, shape, intensity, colocalization, relationships, spatial, radiusField, distance, details);
+        var assignment = new ObjectAssignment.Form(config,old.assignment());
+        var form = new VBox(10, assignment.body, shape, intensity, colocalization, relationships, spatial, radiusField, distance, details);
         var scroll = new javafx.scene.control.ScrollPane(form);
         scroll.setFitToWidth(true);
-        scroll.setPrefViewportHeight(365);
+        scroll.setPrefViewportHeight(455);
         scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
         form.setPadding(new javafx.geometry.Insets(8));
         return WorkflowImageSettings.show(owner, "Extra Measurements", new VBox(scroll), () -> {
@@ -109,7 +112,7 @@ public final class WorkflowExtraMeasurements {
             return Workflow.JSON.toJsonTree(new Settings(shape.isSelected(), intensity.isSelected(), spatial.isSelected(),
                     value == null ? 0 : value, colocalization.isSelected(), relationships.isSelected(), distance.isSelected(),
                     type.getValue(), source.getText().strip(), mode.getValue(), target.getText().strip(),
-                    name.getText().strip())).getAsJsonObject();
+                    name.getText().strip(),assignment.value())).getAsJsonObject();
         });
     }
 
@@ -117,7 +120,8 @@ public final class WorkflowExtraMeasurements {
             List<ProjectImageEntry<BufferedImage>> entries, JsonObject config, Path folder,
             BooleanSupplier cancelled, BiConsumer<Double, String> progress) throws Exception {
         var settings = settings(config);
-        return WorkflowImageObjects.process(gui, project, entries, folder.resolve("extra-measurements.json"),
+        var counts=new ArrayList<ObjectAssignment.Counts>();
+        var output=WorkflowImageObjects.process(gui, project, entries, folder.resolve("extra-measurements.json"),
                 "adding extra measurements", cancelled, progress, data -> {
                     var metrics = new LinkedHashMap<String, Object>();
                     int count = 0;
@@ -132,8 +136,16 @@ public final class WorkflowExtraMeasurements {
                         metrics.putAll(distances.details());
                         changed |= distances.changed();
                     }
+                    if(settings.assignment().enabled()){
+                        var result=ObjectAssignment.measure(data.getHierarchy(),settings.assignment(),cancelled);
+                        counts.add(result);
+                        metrics.put("assignment",result);
+                        changed |= result.targets()>0 || result.detections()>0;
+                    }
                     return new WorkflowImageObjects.Processed(changed, metrics);
                 });
+        if(settings.assignment().enabled())AssignmentReport.write(folder,entries,counts,settings.assignment());
+        return output;
     }
 
     private static WorkflowImageObjects.Processed measureDistances(ImageData<BufferedImage> data, Settings settings,

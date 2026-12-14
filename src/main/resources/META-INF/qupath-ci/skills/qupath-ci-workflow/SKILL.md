@@ -51,6 +51,12 @@ on combined measurements with project image names and IDs.
 
 Preserve the optional top-level `editor` object when editing workflow JSON. Its boxes, groups and routes are display settings. Groups contain ordinary step IDs, not nested executable steps. Keep the existing typed links and never add routing points as processing nodes. Until here runs the target and its transitive inputs in the UI. Reuse unchanged is session-only and opt-in. Do not promise cache reuse through MCP. Undo/redo is limited to editor changes and cannot restore deleted objects or undo exports. Preview thumbnails are for inspection only.
 
+## Script-free object assignment
+
+Connect both SEGMENTATION steps to the same image source. Both OBJECTS outputs feed EXTRA_MEASUREMENTS. Use `replacePrevious` on each segmentation step to replace its own tagged detections when requested. Preserve unrelated project edits. Project images delete flags are broader and are not necessary for this pattern. Use new projects for untagged legacy results or review them first.
+
+For assignment only, use `{"shape":false,"intensity":false,"assignment":{"enabled":true,"target":"CELLS","rule":"CENTROID","childStep":"aggregates","parentStep":"nuclei","prefix":"Aggregates","minimum":1,"classify":true,"childLabel":"Aggregate"}}`. Adapt step IDs to the graph. Targets can be CELLS, NUCLEI, CYTOPLASM, ANNOTATIONS or DETECTIONS. MAX_OVERLAP chooses the largest intersected area. Optional childClass and parentClass select exact classes. Avoid class filtering when reclassifying. Counts and positivity are stored on targets. Detections carry assignment and target IDs. Inspect fields.csv, summary.csv and assignment.html in the step directory. Results is a report button, not a RESULTS port. Do not send plate or multi-image runs through workflow_run.
+
 ## Current editor and storage
 Opening the editor can restore a recent workflow for the current project. Check workflow_context and workflow_read before writing or running. A bypassed step has a dark grey background. Do not execute HCS runs through workflow_run. Start them with Run workflow in QuPath. HCS downstream outputs use up to four levels with Blosc Zstandard. Use --hcs for individual fields with compact_ngff.py. Verify ngff-storage.log. OMERO thumbnail generation depends on the importer, not the workflow.
 

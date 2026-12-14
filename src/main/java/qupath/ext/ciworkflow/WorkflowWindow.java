@@ -27,6 +27,7 @@ public final class WorkflowWindow {
     private final Stage stage = new Stage();
     private final Label name = new Label("Untitled");
     private String savedName;
+    private final Map<String,java.nio.file.Path> previousAssignments=new LinkedHashMap<>();
     private List<ProjectImageEntry<BufferedImage>> images = List.of();
     private String selection;
     private final WebView graph = new WebView();
@@ -247,6 +248,16 @@ public final class WorkflowWindow {
         undo.clear(); redo.clear(); baseline=next; memory.clear();
         workflow = next;
         setSavedName(filename);
+        previousAssignments.clear();
+        if(filename!=null && gui.getProject()!=null)for(var step:next.steps()){
+            if(step.kind()!=Workflow.Kind.EXTRA_MEASUREMENTS)continue;
+            try {
+                var report=WorkflowRunDirectory.latestAssignment(project().getPath(),filename,step.id());
+                if(report!=null)previousAssignments.put(step.id(),report);
+            } catch(IOException ex) {
+                org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot load previous assignments",ex);
+            }
+        }
         dirty = false;
         refreshSteps(null);
     }
@@ -486,6 +497,20 @@ public final class WorkflowWindow {
         }
         try (var server = data == null ? null : data.getServer()) {
             var configuredStep = step;
+            if (step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
+                var input=step.settings().deepCopy();
+                var parents=workflow.through(id).steps().stream().filter(n->n.kind()==Workflow.Kind.SEGMENTATION)
+                        .map(Workflow.Step::id).toList();
+                input.add("_segmentationSteps",Workflow.JSON.toJsonTree(parents));
+                var labels=new JsonObject();
+                for(var parent:parents){
+                    var config=workflow.step(parent).settings();
+                    var engine=config.get("engine");
+                    if(engine!=null && engine.isJsonPrimitive())labels.addProperty(parent,engine.getAsString());
+                }
+                input.add("_stepLabels",labels);
+                configuredStep=new Workflow.Step(id,step.kind(),step.x(),step.y(),input,step.bypass());
+            }
             if (resultTables) {
                 var input = step.settings().deepCopy();
                 input.addProperty("_resultInputs", true);
@@ -781,6 +806,7 @@ public final class WorkflowWindow {
         if (selection != null) data.addProperty("selection", selection);
         data.addProperty("imageCount", images.size());
         if (active != null) data.add("run", active.snapshot());
+        else if(!dirty) data.add("previousAssignments",Workflow.JSON.toJsonTree(previousAssignments.keySet()));
         data.addProperty("dark", qupath.lib.gui.prefs.QuPathStyleManager.getStyleColorScheme() == javafx.application.ColorScheme.DARK);
         endpoint.update(Workflow.JSON.toJson(data));
     }
@@ -876,8 +902,14 @@ public final class WorkflowWindow {
     }
 
     private void openResults(String id) throws ReflectiveOperationException {
-        if (active == null) return;
         var kind = workflow.step(id).kind();
+        if (kind == Workflow.Kind.EXTRA_MEASUREMENTS) {
+            var report=active==null?previousAssignments.get(id):active.qualityReport(id);
+            if(report==null || !Files.isRegularFile(report))throw new IllegalStateException("Run the assignment again.");
+            AssignmentReport.show(stage,report);
+            return;
+        }
+        if (active == null) return;
         if (kind == Workflow.Kind.HCS_PLATE_QUALITY || kind == Workflow.Kind.CONFLUENCE) {
             var report = active.qualityReport(id);
             if (report == null) throw new IllegalStateException("This step has no report.");
