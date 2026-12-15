@@ -29,6 +29,7 @@ const kinds = {
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
   WATERSHED: ['Watershed Cell Detection', 'cells'],
   OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], FILTER_OBJECTS: ['Filter and Label Objects', 'filter'],
+  TRACKASTRA: ['CI Trackastra', 'tracks'],
   MEASURE_OBJECTS: ['Measurements', 'ruler'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
   GROOVY: ['QuPath Script', 'script'],
   CONFLUENCE: ['CI Confluence', 'pixels'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
@@ -634,7 +635,7 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
+    if (node.kind === 'TRACKASTRA' || node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
               ()=>command('results',node.id),'settings results'));

@@ -75,6 +75,8 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - DENOISE (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-denoise
 - DECONVOLVE (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-deconvolve
 - PIXELS (IMAGES → IMAGES, OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-pixels
+- TRACKASTRA (OBJECTS → OBJECTS, MEASUREMENTS, RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-trackastra
+  Requires 2D + time and saved detections. Read qupath-ci-trackastra for model, device, timing and overlay options.
 - WATERSHED (IMAGES → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-watershed
   Use native QuPath Watershed Cell Detection on the full first Z and T plane. Configure with a representative image and use its visible native parameters (e.g. detectionImageBrightfield, requestedPixelSizeMicrons, minAreaMicrons, maxAreaMicrons, threshold, cellExpansionMicrons, makeMeasurements). Choose a matching fluorescence channel for fluorescence images. Only connect Measurements if makeMeasurements is enabled. Repeated runs append cells unless the source clears previous objects. Ask before clearing user annotations.
 - SEGMENTATION (IMAGES → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-segmentation

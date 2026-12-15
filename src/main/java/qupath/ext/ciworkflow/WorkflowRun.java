@@ -341,6 +341,9 @@ final class WorkflowRun {
                 }
                 if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
+                if (step.kind() == Workflow.Kind.TRACKASTRA) synchronized (this) {
+                    analysisResults.put(id, folder.resolve("analysis.zip"));
+                }
                 if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {
                     var path = folder.resolve("plate-quality.html");
                     if (Files.isRegularFile(path)) synchronized (this) { qualityResults.put(id, path); }
@@ -362,6 +365,7 @@ final class WorkflowRun {
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case CONFLUENCE -> "Confluence report saved";
+                    case TRACKASTRA -> "Track measurements saved";
                     case WATERSHED -> "Watershed cells saved for " + result.size() + " image(s)";
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";

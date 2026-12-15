@@ -103,7 +103,7 @@ final class PreviewSeries {
 
     synchronized void set(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input){
         if(closed)return;
-        if(step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS || step.kind()==Workflow.Kind.ANALYSIS){
+        if(step.kind()==Workflow.Kind.TRACKASTRA || step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS || step.kind()==Workflow.Kind.ANALYSIS){
             // A measurement connection carries entries, but these are never a plot.
             if(archive==null)return;
             entries=List.of();
@@ -207,7 +207,7 @@ final class PreviewSeries {
             try {
                 var entry=frame.entries.isEmpty()?null:frame.entries.get(request.index);
                 String plot=null;
-                if(frame.step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS||frame.step.kind()==Workflow.Kind.ANALYSIS){
+                if(frame.step.kind()==Workflow.Kind.TRACKASTRA||frame.step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS||frame.step.kind()==Workflow.Kind.ANALYSIS){
                     var list=StepPreview.charts(frame.archive);
                     synchronized(this){if(current.get(id)==request&&!closed)charts.put(id,list);}
                     if(request.index<list.size())plot=list.get(request.index).path();

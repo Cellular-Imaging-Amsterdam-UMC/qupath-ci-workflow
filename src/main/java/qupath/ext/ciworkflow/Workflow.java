@@ -46,6 +46,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
+        TRACKASTRA("CI Trackastra", "qupath.ext.citrack.WorkflowTracking"),
         MEASURE_OBJECTS("Measurements", "qupath.ext.ciworkflow.WorkflowMeasureObjects"),
         @com.google.gson.annotations.SerializedName(value = "EXTRA_MEASUREMENTS", alternate = {"SPATIAL_MEASUREMENTS"})
         EXTRA_MEASUREMENTS("Extra Measurements", "qupath.ext.ciworkflow.WorkflowExtraMeasurements"),
@@ -62,6 +63,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         List<Port> inputs() {
             return switch (this) {
                 case INPUT, HCS_PLATE -> List.of();
+                case TRACKASTRA -> List.of(Port.OBJECTS);
                 case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
                 case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS, INTERACTIVE_ANALYSIS ->
@@ -73,6 +75,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         List<Port> outputs() {
             return switch (this) {
                 case ANALYSIS, INTERACTIVE_ANALYSIS -> List.of(Port.RESULTS);
+                case TRACKASTRA -> List.of(Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
                 case CONFLUENCE -> List.of(Port.IMAGES, Port.RESULTS);
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
@@ -88,7 +91,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 case INPUT, HCS_PLATE -> "input";
                 case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
                 case WATERSHED, SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
-                case MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> "measure";
+                case TRACKASTRA, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> "measure";
                 case GROOVY -> "script";
                 case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE -> "analysis";
                 case SAVE_RESULTS, EXPORT, OMERO_RESULTS -> "export";
@@ -106,7 +109,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
                 case ANALYSIS, INTERACTIVE_ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
                 case OMERO_RESULTS -> "CI OMERO";
-                case DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
+                case TRACKASTRA, DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
                 default -> null;
             };
         }
@@ -275,7 +278,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS || step.kind() == Kind.WATERSHED) && !measurements(step))
                     output.remove(Port.MEASUREMENTS);
                 if (step.importsHcsCells() || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
-                        || step.kind() == Kind.OBJECT_CLASSIFIER
+                        || step.kind() == Kind.TRACKASTRA || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
                 if (step.kind().producesProjectImages() && segmented.contains(id)) {

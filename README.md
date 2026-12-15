@@ -295,3 +295,7 @@ Connect Images to this built-in step and open Settings on a representative image
 ### Editing large steps
 
 Drag an edge or corner to see a size outline. Release to redraw the preview or press Escape to cancel. Closing an edited workflow offers Save, Discard and Cancel inside the editor. Open and Save As use the same project-local workflow folder as before.
+
+### Time series
+
+Connect the Objects output of CI DL Segmentation to CI Trackastra. Use a Z projection for stacks before segmentation. Connect Measurements to Interactive Analysis for counts, speed and shape over time. Connect Results to CI Analysis to reuse tracking tables and GIFs. Use CI Analysis 0.5.14+ for movie support.

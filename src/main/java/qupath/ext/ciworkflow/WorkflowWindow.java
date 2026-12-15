@@ -519,7 +519,7 @@ public final class WorkflowWindow {
                         if(report!=null)results.put(step.id(),report);
                     }catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore quality report",ex);}
                 }
-                if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
+                if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.TRACKASTRA && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
                 try {
                     var archive=snapshot==null ? WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id())
                             : WorkflowRunDirectory.archive(snapshot,step.id());
@@ -532,7 +532,7 @@ public final class WorkflowWindow {
                 if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
                     var archive=results.get(step.id());
-                    if(archive!=null && (step.kind()==Workflow.Kind.ANALYSIS||step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS))previews.set(step,List.of(),archive,false);
+                    if(archive!=null && (step.kind()==Workflow.Kind.ANALYSIS||step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS||step.kind()==Workflow.Kind.TRACKASTRA))previews.set(step,List.of(),archive,false);
                     else if(thumbs.containsKey(step.id()))previews.set(step,List.of(),thumbs.get(step.id()),false);
                     else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
                     else if(refs.containsKey(step.id())){
@@ -1488,7 +1488,7 @@ public final class WorkflowWindow {
                 WorkflowRun.showQualityResults(gui,stage,archive);
                 return;
             }
-            if(archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS))
+            if(archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS||kind==Workflow.Kind.TRACKASTRA))
                 WorkflowRun.showResults(gui,stage,archive);
             return;
         }
@@ -1499,7 +1499,7 @@ public final class WorkflowWindow {
             else WorkflowRun.showQualityResults(gui, stage, report);
             return;
         }
-        if (kind != Workflow.Kind.ANALYSIS && kind != Workflow.Kind.INTERACTIVE_ANALYSIS) return;
+        if (kind != Workflow.Kind.ANALYSIS && kind != Workflow.Kind.TRACKASTRA && kind != Workflow.Kind.INTERACTIVE_ANALYSIS) return;
         var archive = active.resultsArchive(id);
         if (archive == null) throw new IllegalStateException("This step has no analysis results.");
         WorkflowRun.showResults(gui, stage, archive);
