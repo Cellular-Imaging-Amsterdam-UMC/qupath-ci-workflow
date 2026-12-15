@@ -222,3 +222,4 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .preview.previous small{color:#ffdc99;max-width:95%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #board.overview .metrics table{visibility:hidden}
 #board.overview .metrics::before{display:block;content:"≡";font-size:52px;text-align:center;color:var(--muted)}
+.size-outline{position:absolute;top:0;left:0;z-index:100;pointer-events:none;display:flex;justify-content:center;align-items:flex-end;padding:12px;box-sizing:border-box;border:2px dashed var(--accent,#39c89d);border-radius:11px;background:rgba(36,172,140,.12);color:var(--text);font-weight:bold;font-variant-numeric:tabular-nums}

@@ -39,6 +39,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
         IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
+        WATERSHED("Watershed Cell Detection", "qupath.ext.ciworkflow.WorkflowWatershed"),
         SEGMENTATION("CI DL Segmentation", "qupath.ext.cidl.WorkflowSegmentation"),
         CALIBRATION("Calibration", "qupath.ext.citools.WorkflowCalibration"),
         DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
@@ -76,7 +77,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
-                case SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
+                case WATERSHED, SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
@@ -86,7 +87,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             return switch (this) {
                 case INPUT, HCS_PLATE -> "input";
                 case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
-                case SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
+                case WATERSHED, SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
                 case MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> "measure";
                 case GROOVY -> "script";
                 case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE -> "analysis";
@@ -261,6 +262,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 output.addAll(step.outputs());
                 try {
                     switch (step.kind()) {
+                        case WATERSHED -> WorkflowWatershed.validate(step.settings());
                         case GROOVY -> WorkflowGroovy.settings(step.settings());
                         case MEASURE_OBJECTS -> WorkflowMeasureObjects.settings(step.settings());
                         case EXTRA_MEASUREMENTS -> WorkflowExtraMeasurements.settings(step.settings());
@@ -270,9 +272,9 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 } catch (IllegalArgumentException error) {
                     nodeIssues.add(new Issue("error", error.getMessage()));
                 }
-                if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS) && !measurements(step))
+                if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS || step.kind() == Kind.WATERSHED) && !measurements(step))
                     output.remove(Port.MEASUREMENTS);
-                if (step.importsHcsCells() || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
+                if (step.importsHcsCells() || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
                         || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
@@ -287,6 +289,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
     }
 
     private static String connectionProblem(Step target, Step source, Port port) {
+        if (port == Port.MEASUREMENTS && source.kind() == Kind.WATERSHED && !measurements(source))
+            return "Enable Make measurements in Watershed Cell Detection.";
         if (port == Port.MEASUREMENTS && target.kind().inputs().contains(port)
                 && !source.bypass() && (source.kind() == Kind.SEGMENTATION || source.kind() == Kind.PIXELS)
                 && !measurements(source))
@@ -298,6 +302,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
     }
 
     private static boolean measurements(Step step) {
+        if (step.kind() == Kind.WATERSHED)
+            return !"false".equalsIgnoreCase(String.valueOf(step.settings().get("makeMeasurements")));
         var engine = step.settings().get("engine");
         if (step.kind() == Kind.SEGMENTATION && engine != null && engine.isJsonPrimitive()
                 && "SPOTIFLOW".equals(engine.getAsString())) return true;

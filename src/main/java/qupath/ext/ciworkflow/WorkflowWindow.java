@@ -101,6 +101,7 @@ public final class WorkflowWindow {
         recent.setOnShowing(event -> guard(this::refreshRecent));
         var newButton = button("New", () -> { if (!isRunning() && discard()) resetEditor(Workflow.example(), null); });
         var load = button("Open…", this::chooseFile);
+        load.setId("workflow-open");
         var save = button("Save", () -> save(false));
         var saveAs = button("Save As…", () -> save(true));
         save.setId("workflow-save");
@@ -185,7 +186,8 @@ public final class WorkflowWindow {
         var footer = new VBox(7, overall, feedback, actions);
         footer.getStyleClass().add("workflow-footer");
         var root = new BorderPane(graph, header, null, footer, null);
-        var scene = new Scene(root, 1210, 690);
+        var layers = new StackPane(root);
+        var scene = new Scene(layers, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         CiUi.decorate(recent);
         for (var b : List.of(newButton, load, recent, save, saveAs, arrange, back, forward, runs, currentFlow, deleteRun, results, stop, rerunAnalysis, help, mcp)) {
@@ -245,7 +247,44 @@ public final class WorkflowWindow {
         stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,e->collapse.setSelected(false));
         CiUi.decorate(root);
         stage.setOnCloseRequest(event -> {
-            if (isRunning() || !discard()) event.consume();
+            if (isRunning() || dirty) event.consume();
+            if (isRunning() || !dirty || layers.getChildren().size() > 1) return;
+            collapse.setSelected(false);
+            // Do not open a nested native modal event loop during a WebView repaint.
+            var closeTitle = new Label("Unsaved workflow", WorkflowIcon.view(28));
+            closeTitle.setGraphicTextGap(10);
+            closeTitle.getStyleClass().add("workflow-name");
+            var yes = CiUi.button("Save");
+            yes.setId("workflow-confirm-save");
+            yes.getStyleClass().add("workflow-run");
+            var no = CiUi.button("Discard");
+            var cancel = CiUi.button("Cancel");
+            cancel.setCancelButton(true);
+            var choices = new HBox(10, cancel, no, yes);
+            choices.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+            var question = new VBox(16, closeTitle, new Label("Save changes to the current workflow?"), choices);
+            question.setMaxSize(Region.USE_PREF_SIZE, Region.USE_PREF_SIZE);
+            question.setStyle("-fx-padding:20; -fx-background-color:-fx-base; -fx-background-radius:10; -fx-border-color:#238879; -fx-border-radius:10;");
+            var shade = new StackPane(question);
+            shade.setId("workflow-close-prompt");
+            shade.setStyle("-fx-background-color:rgba(0,0,0,0.48);");
+            var project = gui.getProject();
+            Runnable dismiss = () -> {
+                layers.getChildren().remove(shade);
+                root.setDisable(false);
+                graph.requestFocus();
+            };
+            cancel.setOnAction(e -> dismiss.run());
+            no.setOnAction(e -> { dismiss.run(); if (project == gui.getProject()) stage.hide(); });
+            yes.setOnAction(e -> {
+                dismiss.run();
+                if (project != gui.getProject()) return;
+                guard(() -> save(false));
+                if (!dirty) stage.hide();
+            });
+            root.setDisable(true);
+            layers.getChildren().add(shade);
+            cancel.requestFocus();
         });
         stage.setOnShowing(event -> javafx.stage.Window.getWindows().addListener(stepIcons));
         startup.setOnFinished(e -> prepare(opening));
@@ -260,6 +299,8 @@ public final class WorkflowWindow {
             }
         });
         stage.setOnHidden(event -> {
+            layers.getChildren().remove(1, layers.getChildren().size());
+            root.setDisable(false);
             opening++;
             startup.stop();
             ready.stop();
@@ -272,6 +313,8 @@ public final class WorkflowWindow {
             idleClose.playFromStart();
         });
         gui.projectProperty().addListener((obs, previous, current) -> {
+            layers.getChildren().remove(1, layers.getChildren().size());
+            root.setDisable(false);
             if (active != null) {active.cancel();active.series.close();}
             active = null;
             if (stage.isShowing()) beginOpen();
@@ -283,6 +326,7 @@ public final class WorkflowWindow {
         graph.setPageFill(javafx.scene.paint.Color.TRANSPARENT);
         graph.getEngine().setJavaScriptEnabled(true);
         graph.setContextMenuEnabled(false);
+        graph.setId("workflow-graph");
         graph.getEngine().locationProperty().addListener((obs, before, after) -> {
             if (endpoint != null && !after.isEmpty() && !after.equals(endpoint.page()))
                 graph.getEngine().getLoadWorker().cancel();
@@ -1032,13 +1076,10 @@ public final class WorkflowWindow {
         var current = project();
         var filename = savedName;
         if (chooseName || filename == null || viewedRun!=null) {
-            var dialog = new TextInputDialog(filename == null ? "" : viewedRun==null?name.getText():WorkflowRunDirectory.name(filename)+" copy");
-            dialog.initOwner(stage);
-            dialog.setTitle(chooseName ? "Save workflow as" : "Save workflow");
-            dialog.setHeaderText("Name this workflow");
-            dialog.setContentText("Workflow name");
-            dialog.getEditor().setPrefColumnCount(32);
-            CiUi.decorate(dialog.getDialogPane());
+            var editor = new TextField(filename == null ? "" : viewedRun==null?name.getText():WorkflowRunDirectory.name(filename)+" copy");
+            editor.setPrefColumnCount(32);
+            var dialog = fileDialog(chooseName ? "Save workflow as" : "Save workflow", "Workflow name", editor, "Save");
+            dialog.setOnShown(e -> { editor.requestFocus(); editor.selectAll(); });
             var entered = dialog.showAndWait();
             if (entered.isEmpty() || gui.getProject() != current) return;
             var target = Workflow.file(current.getPath(), entered.get().strip());
@@ -1049,6 +1090,7 @@ public final class WorkflowWindow {
                         "A workflow named " + filename + " already exists. Replace it?", replace, ButtonType.CANCEL);
                 confirm.initOwner(stage);
                 confirm.setTitle("Replace workflow");
+                CiUi.stepHeader(confirm, "Replace workflow");
                 CiUi.decorate(confirm.getDialogPane());
                 if (confirm.showAndWait().orElse(ButtonType.CANCEL) != replace || gui.getProject() != current) return;
             }
@@ -1074,10 +1116,34 @@ public final class WorkflowWindow {
         if (isRunning() || !discard()) return;
         var files = saved();
         if (files.isEmpty()) { status.setText("This project has no saved workflows."); return; }
-        var dialog = new ChoiceDialog<>(files.getFirst(), files);
+        var choices = new ComboBox<String>();
+        choices.getItems().setAll(files);
+        choices.setVisibleRowCount(14);
+        choices.setMaxWidth(Double.MAX_VALUE);
+        choices.setValue(files.contains(savedName) ? savedName : files.getFirst());
+        var current = gui.getProject();
+        fileDialog("Open workflow", "Project workflow", choices, "Open").showAndWait()
+                .filter(file -> current == gui.getProject()).ifPresent(file -> guard(() -> open(file)));
+    }
+
+    private Dialog<String> fileDialog(String title, String prompt, Control field, String action) {
+        var dialog = CiUi.<String>dialog();
         dialog.initOwner(stage);
-        dialog.setTitle("Open workflow");
-        dialog.showAndWait().ifPresent(file -> guard(() -> open(file)));
+        dialog.setTitle(title);
+        CiUi.stepHeader(dialog, title);
+        var label = new Label(prompt);
+        label.setLabelFor(field);
+        var pane = dialog.getDialogPane();
+        pane.setContent(new VBox(7, label, field));
+        pane.setPrefWidth(480);
+        var accept = new ButtonType(action, ButtonBar.ButtonData.OK_DONE);
+        pane.getButtonTypes().setAll(ButtonType.CANCEL, accept);
+        var button = pane.lookupButton(accept);
+        button.setStyle("-fx-background-color:#176d64; -fx-text-fill:white; -fx-font-weight:bold;");
+        if (field instanceof TextField input) button.disableProperty().bind(input.textProperty().map(String::isBlank));
+        dialog.setResultConverter(t -> t != accept ? null : field instanceof TextField input
+                ? input.getText() : (String)((ComboBox<?>)field).getValue());
+        return dialog;
     }
 
     private void refreshRecent() throws IOException {
@@ -1113,6 +1179,7 @@ public final class WorkflowWindow {
         var dialog = new Alert(Alert.AlertType.CONFIRMATION, "Save changes to the current workflow?", save, discard, ButtonType.CANCEL);
         dialog.initOwner(stage);
         dialog.setTitle("Unsaved workflow");
+        CiUi.stepHeader(dialog, "Unsaved workflow");
         CiUi.decorate(dialog.getDialogPane());
         var chosen = dialog.showAndWait().orElse(ButtonType.CANCEL);
         if (chosen == save) guard(() -> save(false));

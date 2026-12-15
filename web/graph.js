@@ -27,6 +27,7 @@ const kinds = {
   UNMIX: ['CI Spectral Unmixing', 'channels'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'],
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
+  WATERSHED: ['Watershed Cell Detection', 'cells'],
   OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], FILTER_OBJECTS: ['Filter and Label Objects', 'filter'],
   MEASURE_OBJECTS: ['Measurements', 'ruler'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
   GROOVY: ['QuPath Script', 'script'],
@@ -249,7 +250,7 @@ function drawEdges() {
   const w = viewport.clientWidth + 4;
   const h = viewport.clientHeight + 4;
   const left = viewport.scrollLeft / zoom, top = viewport.scrollTop / zoom;
-  const ratio = Math.min(window.devicePixelRatio || 1, 1.5);
+  const ratio = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(3200000 / (w * h)), 4096 / w, 4096 / h);
   const pixelW = Math.round(w * ratio), pixelH = Math.round(h * ratio);
   if (canvas.width !== pixelW || canvas.height !== pixelH) {
     canvas.width = pixelW;
@@ -948,7 +949,8 @@ function addControls(card,n){
         if(e.button!==0)return;
         e.preventDefault();e.stopPropagation();
         handle.setPointerCapture(e.pointerId);
-        shaping={dir,box,n,card,x:e.clientX,y:e.clientY};
+        shaping={dir,box,n,card,x:e.clientX,y:e.clientY,height:card.offsetHeight};
+        handle.addEventListener('lostpointercapture',cancelShape,{once:true});
       });
     }
     for(const dir of ['n','ne','e','se','s','sw','w','nw']){
@@ -993,24 +995,38 @@ function shapeMove(e){
     s.extra=Math.max(0,Math.min(900,s.box.extra+dh));
     s.left=s.n.x+(west?s.box.width-s.width:0);
     s.top=s.n.y+(north?s.box.extra-s.extra:0);
-    s.card.style.transform='translate('+s.left+'px,'+s.top+'px)';
-    s.card.style.width=s.width+'px';
-    let area=s.card.querySelector('.preview,.extension-space');
-    if(!area){area=element('div','extension-space');s.card.querySelector('.node-tools').before(area);}
-    area.style.height=(s.extra+(s.box.preview?135:0))+'px';
+    // Resize an outline only. Resampling a large WebKit texture for every
+    // pointer event can stall the renderer on high-DPI displays.
+    if(!s.outline){
+      s.outline=element('div','size-outline');
+      board.append(s.outline);
+    }
+    const h=s.height+s.extra-s.box.extra;
+    s.outline.style.transform='translate('+s.left+'px,'+s.top+'px)';
+    s.outline.style.width=s.width+'px';
+    s.outline.style.height=h+'px';
+    s.outline.textContent=s.width+' × '+h;
   }
   s.moved=true;
-  paint();
+  if(s.edge)paint();
+}
+function cancelShape(){
+  if(!shaping)return;
+  shaping.outline?.remove();
+  shaping=null;last='';model.key='';
 }
 viewport.addEventListener('pointermove',shapeMove);
 viewport.addEventListener('pointerup',()=>{
   const s=shaping;shaping=null;
+  s?.outline?.remove();
   if(!s?.moved)return;
   if(s.edge)command('route',routeKey(s.edge),s.edge.points);
   else if(running()) command('box',s.n.id,s.box.preview,s.width,s.extra);
   else command('box',s.n.id,s.box.preview,s.width,s.extra,s.left,s.top);
 });
-viewport.addEventListener('pointercancel',()=>{if(shaping){shaping=null;last='';model.key='';}});
+viewport.addEventListener('pointercancel',cancelShape);
+window.addEventListener('blur',cancelShape);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')cancelShape();});
 document.addEventListener('keydown',e=>{
   if(e.target===findStep||e.target.tagName==='INPUT')return;
   if(e.key==='Escape'){picked.clear();markPicked();}

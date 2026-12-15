@@ -157,7 +157,7 @@ try {
     recentType.remember(project.path,'Saved A.json')
     onFx {gui.setProject(project);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
     def win=waitFor(12){window('CI Workflow')}
-    def web=onFx {win.scene.root.center}
+    def web=onFx {win.scene.root.lookup("#workflow-graph")}
     def js={String expr->onFx{web.engine.executeScript(expr)}}
     def click={String selector->js("setTimeout(()=>document.querySelector('${selector}').click(),40);true");Thread.sleep(750)}
     assert waitFor(15){web.opacity==1 && !web.disabled && web.engine.executeScript("document.querySelectorAll('.fold').length")==1}
@@ -188,6 +188,16 @@ try {
     assert js("document.querySelectorAll('.graph-footer #check,.graph-footer .zoom').length")==2
     assert js("document.querySelector('[data-node=prep] .until .pictogram').offsetWidth")>=18
     for(def dir:['ne','nw','se','sw'])assert js("getComputedStyle(document.querySelector('[data-node=prep] .resize.${dir}')).cursor")=="${dir}-resize".toString()
+    def originalWidth=js("document.querySelector('[data-node=prep]').offsetWidth")
+    simulate('[data-node=prep] .resize.se',2400,2400)
+    assert js("document.querySelector('[data-node=prep]').offsetWidth")==1200
+    assert js("document.querySelectorAll('.size-outline').length")==0
+    onFx{win.fireEvent(new javafx.stage.WindowEvent(win,javafx.stage.WindowEvent.WINDOW_CLOSE_REQUEST))}
+    assert onFx{win.scene.root.lookup('#workflow-confirm-save')?.visible}
+    onFx{win.scene.root.lookup('#workflow-close-prompt').lookupAll('.button').find{it.text=='Cancel'}.fire()}
+    assert onFx{win.showing && win.scene.root.lookup('#workflow-close-prompt')==null}
+    onFx{win.scene.root.lookup('#workflow-undo').fire()}
+    assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep]').offsetWidth")==originalWidth}
     println 'RESIZE_ALL_OK'
     def reconnect={String start,String end,String side,String target->
         js("""setTimeout(()=>{

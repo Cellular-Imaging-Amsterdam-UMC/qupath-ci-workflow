@@ -287,3 +287,11 @@ Rete graph, runs a two-image denoise → segmentation → aggregate analysis
 workflow through MCP, and checks the resulting archive. It also verifies
 spectral unmixing, deconvolution, saved pixel classifiers and a CI Analysis
 script run using the same MCP server.
+
+### Watershed Cell Detection
+
+Connect Images to this built-in step and open Settings on a representative image. The native QuPath detector uses the controls and units appropriate to that image. Check stain vectors or the fluorescence channel, resolution, thresholds and cell expansion. The step creates a whole-image annotation and cell objects on the first Z plane and first time point. Use a projection first if needed. Leave Make measurements enabled to connect Measurements. Existing objects are preserved by default, so repeat runs can add duplicates.
+
+### Editing large steps
+
+Drag an edge or corner to see a size outline. Release to redraw the preview or press Escape to cancel. Closing an edited workflow offers Save, Discard and Cancel inside the editor. Open and Save As use the same project-local workflow folder as before.

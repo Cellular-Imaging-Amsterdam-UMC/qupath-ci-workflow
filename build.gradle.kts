@@ -1,12 +1,13 @@
 plugins { java }
 group = "nl.amsterdamumc"
-version = "0.1.32"
+version = "0.1.33"
 java { toolchain.languageVersion.set(JavaLanguageVersion.of(25)) }
 repositories { mavenCentral(); maven("https://maven.scijava.org/content/repositories/releases") }
 dependencies {
     val local = providers.gradleProperty("qupathAppDir")
     if (local.isPresent) compileOnly(fileTree(local.get()) { include("*.jar") })
     else {
+        compileOnly("io.github.qupath:qupath-core-processing:0.7.0")
         compileOnly("io.github.qupath:qupath-gui-fx:0.7.0")
         compileOnly("io.github.qupath:qupath-extension-bioformats:0.7.0")
         compileOnly("com.google.code.gson:gson:2.13.2")

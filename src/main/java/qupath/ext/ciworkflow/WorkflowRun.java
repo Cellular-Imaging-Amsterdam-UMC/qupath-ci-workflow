@@ -327,7 +327,7 @@ final class WorkflowRun {
                     check();
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
-                        || step.kind() == Workflow.Kind.GROOVY)
+                        || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
                 var view=workflow.editor().boxes().get(id);
@@ -362,6 +362,7 @@ final class WorkflowRun {
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case CONFLUENCE -> "Confluence report saved";
+                    case WATERSHED -> "Watershed cells saved for " + result.size() + " image(s)";
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";
                     case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
