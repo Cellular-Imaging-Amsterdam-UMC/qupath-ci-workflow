@@ -97,7 +97,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         boolean offersRetention(){return this==HCS_PLATE || producesProjectImages();}
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
-        boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
+        boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
         String extensionMenu() {
             return switch (this) {
                 case HCS_PLATE, HCS_PLATE_QUALITY -> "CI HCS";
@@ -121,7 +121,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             if (id == null || !id.matches("[a-zA-Z0-9_-]{1,60}") || !Double.isFinite(x) || !Double.isFinite(y) || x < 0 || y < 0 || x > 8000 || y > 8000)
                 throw new IllegalArgumentException("Invalid workflow step.");
             if (bypass && !kind.canBypass())
-                throw new IllegalArgumentException("Only image processing steps can be bypassed.");
+                throw new IllegalArgumentException("This step does not support bypass.");
             settings = settings == null ? new JsonObject() : settings.deepCopy();
             if (kind == Kind.MEASURE_OBJECTS && (settings.has("shapeFeatures") || settings.has("intensityStatistics"))) {
                 settings = Workflow.JSON.toJsonTree(WorkflowMeasureObjects.settings(settings)).getAsJsonObject();

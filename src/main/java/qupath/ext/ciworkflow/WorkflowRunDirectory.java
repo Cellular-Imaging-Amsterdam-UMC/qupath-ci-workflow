@@ -140,10 +140,10 @@ final class WorkflowRunDirectory {
         return result;
     }
 
-    static Path quality(Path project,String filename,Path snapshot,String id)throws IOException{
-        if(snapshot==null)return latestFile(project,filename,id,"plate-quality.html");
+    static Path quality(Path project,String filename,Path snapshot,String id,String file)throws IOException{
+        if(snapshot==null)return latestFile(project,filename,id,file);
         var folder=snapshot.resolve(id);
-        var report=folder.resolve("plate-quality.html");
+        var report=folder.resolve(file);
         return regularFolder(folder) && Files.isRegularFile(report,LinkOption.NOFOLLOW_LINKS)?report:null;
     }
 

@@ -212,7 +212,9 @@ final class PreviewSeries {
                     synchronized(this){if(current.get(id)==request&&!closed)charts.put(id,list);}
                     if(request.index<list.size())plot=list.get(request.index).path();
                 }
-                if(MeasurementPreview.supports(frame.step)){
+                if(frame.step.kind().producesProjectImages() && frame.archive!=null && frame.archive.endsWith("preview.jpg")){
+                    if(java.nio.file.Files.size(frame.archive)<=2_000_000)data=java.nio.file.Files.readAllBytes(frame.archive);
+                }else if(MeasurementPreview.supports(frame.step)){
                     if(!input && entry!=null)rows=MeasurementPreview.read(entry,frame.step);
                 }else if(entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)
                     data=StepPreview.render(entry,frame.archive,frame.step,input,plot);

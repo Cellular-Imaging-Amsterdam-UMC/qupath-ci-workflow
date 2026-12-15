@@ -229,7 +229,8 @@ final class WorkflowRun {
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.OMERO_RESULTS) {
-                    publishOmero(step, exportFolders);
+                    if(step.bypass())progress(step.id(),"Bypassed",1,"Sending to OMERO is off.",0);
+                    else publishOmero(step, exportFolders);
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
@@ -329,6 +330,15 @@ final class WorkflowRun {
                         || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
+                var view=workflow.editor().boxes().get(id);
+                if(temporary && result.size()==1 && view!=null && view.preview()){
+                    try{
+                        var jpeg=StepPreview.render(result.getFirst(),null,step,false,null);
+                        if(jpeg!=null)Files.write(folder.resolve("preview.jpg"),jpeg);
+                    }catch(Exception e){
+                        org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).debug("Could not save step thumbnail",e);
+                    }
+                }
                 if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
                 if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY) {

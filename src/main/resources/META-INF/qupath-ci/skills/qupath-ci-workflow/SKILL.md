@@ -89,3 +89,5 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - OMERO_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-omero-results
 
 When a desktop INPUT step carries an optional projectImages array, preserve its ordered id and name strings. Reopening the graph restores those images only if every entry still matches. Use Choose images to repair a stale selection. MCP and headless inputs remain explicit. For HCS sources use the Plate overview tab to inspect acquired wells and Select acquired to replace the shared selection with wells from the displayed plate.
+
+Use the chevron in the header to collapse the editor. Results can reopen saved outputs during layout edits. A changed workflow must be run again to refresh those results. Dense previews plot all matching objects on the first Z and T plane. Send to OMERO can be bypassed to demonstrate an export branch without contacting a server.

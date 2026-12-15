@@ -1,4 +1,4 @@
-:root{color-scheme:dark;--page:#161e1e;--panel:#202b2a;--card:#263432;--line:#405753;--text:#ecf6f2;--muted:#b3ccc3;--dot:#3c504c;--green:#176d64;--err:#ff9e98;--warn:#ffc77e;font:13px system-ui,sans-serif}
+:root{color-scheme:dark;--page:#161e1e;--panel:#202b2a;--card:#263432;--line:#405753;--text:#ecf6f2;--muted:#b3ccc3;--dot:#3c504c;--green:#176d64;--err:#ff9e98;--warn:#ffc77e;font:13px "Segoe UI","Helvetica Neue",Arial,sans-serif}
 :root.light{color-scheme:light;--page:#edf4f1;--panel:#f7faf8;--card:#fff;--line:#a2bcb3;--text:#17392f;--muted:#49685f;--dot:#b9cfc7;--err:#af302a;--warn:#865000}
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,27vw,350px);color:var(--text);background:var(--page)}

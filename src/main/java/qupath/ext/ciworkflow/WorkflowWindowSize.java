@@ -26,7 +26,7 @@ final class WorkflowWindowSize {
 
         var update = new PauseTransition(Duration.millis(250));
         Runnable persist = () -> {
-            if (window.isIconified() || window.isMaximized() || !valid(window.getWidth()) || !valid(window.getHeight()))
+            if (Boolean.TRUE.equals(window.getProperties().get("ciCompact")) || window.isIconified() || window.isMaximized() || !valid(window.getWidth()) || !valid(window.getHeight()))
                 return;
             WIDTH.set(window.getWidth());
             HEIGHT.set(window.getHeight());

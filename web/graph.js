@@ -460,7 +460,7 @@ function update(card,node) {
       model.previousAnalysis?.includes(node.id);
     results.disabled = node.missing || !available;
     const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE';
-    results.title = available ? (report ? 'Open the report' : 'Open the script results')
+    results.title = available && model.edited ? 'Open the last saved results · changes have not been run' : available ? (report ? 'Open the report' : 'Open the script results')
       : (report ? 'Run the step to create a report' : 'Run the analysis step to see its script results');
   }
 }

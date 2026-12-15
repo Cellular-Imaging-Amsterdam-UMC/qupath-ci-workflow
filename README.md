@@ -1,5 +1,7 @@
 # CI Workflow for QuPath 0.7
 
+Use the chevron in the header to collapse the editor. Results can reopen saved outputs during layout edits. A changed workflow must be run again to refresh those results. Dense previews plot all matching objects on the first Z and T plane. Send to OMERO can be bypassed to demonstrate an export branch without contacting a server.
+
 ## Assign detections without scripts
 
 Connect one image source to two CI DL Segmentation steps. Produce cells with one and detections with the other. Connect both Objects outputs to Extra Measurements and enable **Assign detections to cells or other objects**. Select the detection and target step IDs, choose a region, assignment rule, prefix and minimum count. Optional filters match exact classes. Leave other measurement families off if you only need assignments.

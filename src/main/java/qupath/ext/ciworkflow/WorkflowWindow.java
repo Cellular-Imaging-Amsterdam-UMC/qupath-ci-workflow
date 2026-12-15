@@ -28,6 +28,9 @@ public final class WorkflowWindow {
     private final Stage stage = new Stage();
     private final Label name = new Label("Untitled");
     private String savedName;
+    private double expandedHeight;
+    private boolean expandedMaximized;
+    private final ToggleButton collapse=new ToggleButton();
     private Path viewedRun;
     private final MenuButton runs=new MenuButton("Runs");
     private final Button deleteRun=button("Delete run",this::deleteRun);
@@ -137,7 +140,14 @@ public final class WorkflowWindow {
         name.setTooltip(fullName);
         HBox.setHgrow(name,Priority.ALWAYS);
         name.setStyle("-fx-text-fill: #41af98;");
-        var identity = new HBox(9, WorkflowIcon.view(28), heading, name, CiGuide.help(), help, mcp);
+        var glyph=new javafx.scene.shape.Polyline(0,5,5,0,10,5);
+        glyph.setStyle("-fx-stroke: -fx-text-base-color; -fx-stroke-width: 1.7; -fx-fill: transparent;");
+        collapse.setId("workflow-collapse");
+        collapse.setGraphic(glyph);
+        collapse.setMinWidth(34);
+        collapse.setTooltip(new Tooltip("Collapse workflow window"));
+        collapse.setAccessibleText("Collapse workflow window");
+        var identity = new HBox(9, WorkflowIcon.view(28), heading, name, CiGuide.help(), help, mcp,collapse);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         back.setGraphic(new Label("↶"));
         forward.setGraphic(new Label("↷"));
@@ -195,6 +205,44 @@ public final class WorkflowWindow {
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Y"),forward::fire);
         stage.setScene(scene);
         WorkflowWindowSize.remember(stage, gui.getStage());
+        collapse.selectedProperty().addListener((obs,old,compact)->{
+            var label=compact?"Expand workflow window":"Collapse workflow window";
+            collapse.getTooltip().setText(label);
+            collapse.setAccessibleText(label);
+            glyph.setRotate(compact?180:0);
+            if(compact){
+                expandedHeight=stage.getHeight();
+                expandedMaximized=stage.isMaximized();
+                stage.getProperties().put("ciCompact",true);
+                double chrome=Math.max(0,stage.getHeight()-scene.getHeight());
+                if(expandedMaximized)stage.setMaximized(false);
+                graph.setVisible(false);
+                graph.setManaged(false);
+                controls.setVisible(false);
+                controls.setManaged(false);
+                footer.setVisible(false);
+                footer.setManaged(false);
+                stage.setMinHeight(0);
+                root.applyCss();
+                double height=Math.ceil(chrome+header.prefHeight(scene.getWidth()));
+                stage.setHeight(height);
+                stage.setMaxHeight(height);
+            }else{
+                stage.setMaxHeight(Double.MAX_VALUE);
+                stage.setMinHeight(390);
+                graph.setVisible(true);
+                graph.setManaged(true);
+                controls.setManaged(true);
+                controls.setVisible(true);
+                footer.setManaged(true);
+                footer.setVisible(true);
+                stage.setHeight(expandedHeight);
+                if(expandedMaximized)stage.setMaximized(true);
+                stage.getProperties().remove("ciCompact");
+                render();
+            }
+        });
+        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,e->collapse.setSelected(false));
         CiUi.decorate(root);
         stage.setOnCloseRequest(event -> {
             if (isRunning() || !discard()) event.consume();
@@ -399,6 +447,7 @@ public final class WorkflowWindow {
         restored=previews;
         Thread.ofVirtual().name("ci-workflow-archives").start(()->{
             var results=new HashMap<String,java.nio.file.Path>();
+            var thumbs=new HashMap<String,Path>();
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
             try{if(snapshot==null)refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
             catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
@@ -412,9 +461,17 @@ public final class WorkflowWindow {
                 }
             }
             for(var step:next.steps()) {
-                if(step.kind()==Workflow.Kind.HCS_PLATE_QUALITY){
+                if(step.kind().producesProjectImages() && !step.keepOutputInProject() || step.kind()==Workflow.Kind.CONFLUENCE){
                     try{
-                        var report=WorkflowRunDirectory.quality(path,filename,snapshot,step.id());
+                        var thumb=WorkflowRunDirectory.quality(path,filename,snapshot,step.id(),
+                                step.kind()==Workflow.Kind.CONFLUENCE?"confluence.zip":"preview.jpg");
+                        if(thumb!=null)thumbs.put(step.id(),thumb);
+                    }catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore step preview",ex);}
+                }
+                if(step.kind()==Workflow.Kind.HCS_PLATE_QUALITY || step.kind()==Workflow.Kind.CONFLUENCE){
+                    try{
+                        var report=WorkflowRunDirectory.quality(path,filename,snapshot,step.id(),
+                                step.kind()==Workflow.Kind.CONFLUENCE?"confluence.html":"plate-quality.html");
                         if(report!=null)results.put(step.id(),report);
                     }catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore quality report",ex);}
                 }
@@ -426,12 +483,13 @@ public final class WorkflowWindow {
                 } catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot read archive",ex);}
             }
             Platform.runLater(()->{
-                if(project!=gui.getProject()||restored!=previews||active!=null||dirty)return;
+                if(project!=gui.getProject()||restored!=previews||active!=null)return;
                 previousAnalysis.putAll(results);
                 if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
                     var archive=results.get(step.id());
-                    if(archive!=null && step.kind()!=Workflow.Kind.HCS_PLATE_QUALITY)previews.set(step,List.of(),archive,false);
+                    if(archive!=null && (step.kind()==Workflow.Kind.ANALYSIS||step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS))previews.set(step,List.of(),archive,false);
+                    else if(thumbs.containsKey(step.id()))previews.set(step,List.of(),thumbs.get(step.id()),false);
                     else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
                     else if(refs.containsKey(step.id())){
                         var entries=new ArrayList<ProjectImageEntry<BufferedImage>>();
@@ -1241,7 +1299,10 @@ public final class WorkflowWindow {
         if (selection != null) data.addProperty("selection", selection);
         data.addProperty("imageCount", images.size());
         if (active != null) data.add("run", active.snapshot());
-        else if(!dirty) data.add("previousAnalysis",Workflow.JSON.toJsonTree(previousAnalysis.keySet()));
+        else {
+            data.add("previousAnalysis",Workflow.JSON.toJsonTree(previousAnalysis.keySet()));
+            data.addProperty("edited",dirty);
+        }
         data.addProperty("dark", qupath.lib.gui.prefs.QuPathStyleManager.getStyleColorScheme() == javafx.application.ColorScheme.DARK);
         endpoint.update(Workflow.JSON.toJson(data));
     }
@@ -1352,11 +1413,15 @@ public final class WorkflowWindow {
         var kind = workflow.step(id).kind();
         if(active==null){
             var archive=previousAnalysis.get(id);
-            if(!dirty && archive!=null && kind==Workflow.Kind.HCS_PLATE_QUALITY){
+            if(archive!=null && kind==Workflow.Kind.CONFLUENCE){
+                WorkflowRun.showConfluenceResults(gui,stage,archive);
+                return;
+            }
+            if(archive!=null && kind==Workflow.Kind.HCS_PLATE_QUALITY){
                 WorkflowRun.showQualityResults(gui,stage,archive);
                 return;
             }
-            if(!dirty && archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS))
+            if(archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS))
                 WorkflowRun.showResults(gui,stage,archive);
             return;
         }
