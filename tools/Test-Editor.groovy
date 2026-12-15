@@ -227,6 +227,55 @@ try {
     assert js("document.querySelector('#board').classList.contains('overview')")
     assert js("document.querySelectorAll('.route.point').length") == 1
     println 'OVERVIEW_OK'
+
+    // Only delete synthetic snapshots from this test's temporary project.
+    def directories=loaderW.loadClass('qupath.ext.ciworkflow.WorkflowRunDirectory')
+    def fake=(1..3).collect{n->
+        def folder=directories.create(project.path,'Saved A',java.time.Instant.parse("2001-01-0${n}T10:00:00Z"))
+        assert folder.startsWith(staging.toRealPath())
+        java.nio.file.Files.writeString(folder.resolve('workflow.json'),gson.toJson(graph))
+        java.nio.file.Files.createDirectories(folder.resolve('step/sub'))
+        java.nio.file.Files.write(folder.resolve('step/sub/result.bin'),new byte[1024*n])
+        assert directories.size(folder)==java.nio.file.Files.size(folder.resolve('workflow.json'))+1024*n
+        folder
+    }
+    def chooseTwo={
+        onFx {
+            def menu=win.scene.root.lookup('#workflow-runs')
+            menu.show()
+            def item=menu.items.find{it.id=='manage-runs'}
+            menu.hide()
+            item.fire()
+        }
+        def manager=waitFor(10){window('Manage runs')}
+        assert manager
+        def table=onFx{manager.scene.root.lookup('#runs-table')}
+        assert waitFor(10){table.items.every{row->table.columns[3].getCellData(row)>0}}
+        onFx{
+            assert !manager.icons.empty && manager.scene.root.header.graphic
+            def remove=manager.scene.root.lookup('#runs-delete-selected')
+            assert remove.disabled
+            def stamps=fake.take(2).collect{it.fileName.toString().replace('_',' ')}
+            for(def row:table.items)if(stamps.contains(table.columns[1].getCellData(row)))
+                table.columns[0].getCellObservableValue(row).value=true
+            assert manager.scene.root.lookup('#runs-selected-size').text.startsWith('2 selected')
+            remove.fire()
+        }
+        def question=waitFor(10){window('Delete runs')}
+        assert question
+        assert onFx{question.scene.root.lookup('#runs-confirm-dates').items.size()==2 &&
+                    !question.scene.root.lookup('#runs-confirm-images')}
+        question
+    }
+    def cancel=chooseTwo()
+    onFx{cancel.scene.root.lookupButton(javafx.scene.control.ButtonType.CANCEL).fire()}
+    assert waitFor(10){!web.disabled}
+    assert fake.every{it.toFile().exists()}
+    def confirm=chooseTwo()
+    onFx{confirm.scene.root.lookupAll('.button').find{it.text=='Delete runs'}.fire()}
+    assert waitFor(10){!web.disabled && !fake[0].toFile().exists() && !fake[1].toFile().exists()}
+    assert fake[2].toFile().exists() && project.imageList.size()>=2
+    println 'RUN_SIZES_AND_BATCH_DELETE_OK'
     onFx{win.hide()}
     println 'EDITOR_OK'
 } finally { Platform.exit() }

@@ -439,36 +439,25 @@ public final class WorkflowWindow {
     }
 
     private void refreshRuns() throws IOException {
-        runs.getItems().clear();
-        if(savedName!=null && !isRunning()){
-            var project=project();
-            var filename=savedName;
-            for(var path:WorkflowRunDirectory.history(project.getPath(),filename)){
-                String stamp=path.getFileName().toString().replace('_',' ');
-                String type=Files.exists(path.resolve("error.txt"))?" · Error":
-                        Files.exists(path.resolve("analysis-only.txt"))?" · Analysis only":"";
-                var item=new MenuItem(stamp+type+(path.equals(viewedRun)?"  ✓":""));
-                item.setOnAction(e->guard(()->{
-                    if(project!=gui.getProject() || isRunning() || !discard() || project!=gui.getProject())return;
-                    if(!WorkflowRunDirectory.history(project.getPath(),filename).contains(path))throw new IOException("Run unavailable.");
-                    var snapshot=Workflow.read(path.resolve("workflow.json"));
-                    closeStepWindows();
-                    if(active!=null)active.series.close();
-                    active=null;
-                    restoreImages(snapshot);
-                    replace(snapshot,filename,path);
-                    name.setText(name.getText()+"  ·  "+stamp);
-                    updateProgress();
-                    status.setText("Saved run · Only archived results are shown. Use Save As to work with this version.");
-                }));
-                runs.getItems().add(item);
-            }
-        }
-        if(runs.getItems().isEmpty()){
-            var empty=new MenuItem("No saved runs yet");
-            empty.setDisable(true);
-            runs.getItems().add(empty);
-        }
+        if(savedName==null || isRunning())return;
+        var project=project();
+        var filename=savedName;
+        var history=new RunHistory(WorkflowRunDirectory.history(project.getPath(),filename),viewedRun);
+        history.populate(runs,stage,filename,path->guard(()->{
+            if(project!=gui.getProject() || isRunning() || !discard() || project!=gui.getProject())return;
+            WorkflowRunDirectory.requireRun(project.getPath(),filename,path);
+            var snapshot=Workflow.read(path.resolve("workflow.json"));
+            closeStepWindows();
+            if(active!=null)active.series.close();
+            active=null;
+            restoreImages(snapshot);
+            replace(snapshot,filename,path);
+            name.setText(name.getText()+"  ·  "+path.getFileName().toString().replace('_',' '));
+            updateProgress();
+            status.setText("Saved run · Only archived results are shown. Use Save As to work with this version.");
+        }),(paths,total)->guard(()->{
+            if(project==gui.getProject() && filename.equals(savedName))deleteRuns(paths,total);
+        }));
     }
 
     private void returnToCurrent() throws IOException {
@@ -485,23 +474,35 @@ public final class WorkflowWindow {
         return sources;
     }
 
-    private boolean confirmRemoval(String filename,Path folder,List<ProjectImageEntry<BufferedImage>> affected) {
-        var confirm=new ButtonType(affected.isEmpty()?"Delete run":"Delete run and images",ButtonBar.ButtonData.OK_DONE);
+    private boolean confirmRemoval(String filename,List<Path> folders,String total,Set<ProjectImageEntry<BufferedImage>> affected) {
+        boolean many=folders.size()>1;
+        var title=many?"Delete runs":"Delete run";
+        var confirm=new ButtonType(title+(affected.isEmpty()?"":" and images"),ButtonBar.ButtonData.OK_DONE);
         var ask=new Alert(Alert.AlertType.CONFIRMATION,"",ButtonType.CANCEL,confirm);
         ask.initOwner(stage);
-        ask.setTitle("Delete run");
-        ask.setHeaderText(filename+"  ·  "+folder.getFileName());
-        var message=new Label("Permanently delete the workflow snapshot and all files in this run folder?\n"+folder);
+        ask.setTitle(title);
+        ask.setHeaderText(filename+"  ·  "+(many?folders.size()+" runs":folders.getFirst().getFileName())
+                +(total==null||total.equals("Calculating…")?"":"  ·  "+total));
+        var message=new Label(many?"Permanently delete these workflow snapshots and all files in their run folders?"
+                :"Permanently delete the workflow snapshot and all files in this run folder?\n"+folders.getFirst());
         message.setWrapText(true);
         var content=new VBox(10,message);
-        content.setPrefWidth(470);
+        content.setPrefWidth(490);
+        if(many){
+            var dates=new ListView<String>();
+            dates.setId("runs-confirm-dates");
+            dates.getItems().setAll(folders.stream().map(p->p.getFileName().toString()).toList());
+            dates.setPrefHeight(Math.min(140,folders.size()*30+12));
+            content.getChildren().add(dates);
+        }
         if(!affected.isEmpty()){
-            var warning=new Label(affected.size()+" project image(s) use files in this run. They will be removed from this project, including saved annotations, detections and measurements. Image files inside the run folder will also be deleted.");
+            var warning=new Label(affected.size()+" project image(s) use files in the selected folders. They will be removed from this project, including saved annotations, detections and measurements. Image files inside the selected folders will also be deleted.");
             warning.setWrapText(true);
             warning.setStyle("-fx-font-weight: bold;");
             var list=new ListView<String>();
+            list.setId("runs-confirm-images");
             list.getItems().setAll(affected.stream().map(e->e.getImageName()+"  ·  ID "+e.getID()).toList());
-            list.setPrefHeight(Math.min(180,affected.size()*30+12));
+            list.setPrefHeight(Math.min(155,affected.size()*30+12));
             content.getChildren().addAll(warning,list);
         }
         ask.getDialogPane().setContent(content);
@@ -512,66 +513,121 @@ public final class WorkflowWindow {
     }
 
     private void deleteRun() throws Exception {
-        var folder=viewedRun;
+        if(viewedRun!=null)deleteRuns(List.of(viewedRun),null);
+    }
+
+    private void deleteRuns(List<Path> folders,String total) throws Exception {
+        var viewed=viewedRun;
         var project=project();
         var filename=savedName;
-        if(folder==null || isRunning() || !discard() || project!=gui.getProject() || viewedRun!=folder)return;
+        if(folders.isEmpty() || filename==null || isRunning() || graph.isDisabled())return;
+        var selected=new LinkedHashSet<>(folders);
+        if(selected.contains(viewed) && !discard())return;
+        if(project!=gui.getProject() || viewedRun!=viewed || !filename.equals(savedName))return;
         var path=project.getPath();
         var sources=imageSources(project);
         graph.setDisable(true);
         status.setText("Checking project images…");
-        Thread.ofVirtual().name("ci-delete-run").start(()->{
+        Thread.ofVirtual().name("ci-delete-runs").start(()->{
+            var deleted=new LinkedHashSet<Path>();
+            var removed=new LinkedHashSet<ProjectImageEntry<BufferedImage>>();
             try{
-                if(!WorkflowRunDirectory.history(path,filename).contains(folder))throw new IOException("Run unavailable.");
-                var current=Workflow.read(path,filename);
-                var affected=new ArrayList<ProjectImageEntry<BufferedImage>>();
-                var checked=new HashMap<java.net.URI,Boolean>();
+                for(var folder:selected)WorkflowRunDirectory.requireRun(path,filename,folder);
+                var current=selected.contains(viewed)?Workflow.read(path,filename):null;
+                var byRun=new LinkedHashMap<Path,List<ProjectImageEntry<BufferedImage>>>();
+                for(var folder:selected)byRun.put(folder,new ArrayList<>());
+                var affected=new LinkedHashSet<ProjectImageEntry<BufferedImage>>();
+                var checked=new HashMap<java.net.URI,Path>();
                 for(var source:sources.entrySet())for(var uri:source.getValue()){
-                    if(!checked.containsKey(uri))checked.put(uri,WorkflowRunDirectory.usesRun(folder,uri));
-                    if(checked.get(uri)){affected.add(source.getKey());break;}
-                }
-                boolean confirmed=WorkflowImageObjects.applyOnFx(()->{
-                    if(project!=gui.getProject() || viewedRun!=folder || !stage.isShowing())return false;
-                    if(!confirmRemoval(filename,folder,affected))return false;
-                    if(project!=gui.getProject() || viewedRun!=folder || !stage.isShowing())return false;
-                    if(!sources.equals(imageSources(project)) || !WorkflowRunDirectory.history(path,filename).contains(folder))
-                        throw new IOException("The project or run changed. Review it before deleting.");
-                    closeStepWindows();
-                    if(!affected.isEmpty()){
-                        var viewers=List.copyOf(gui.getViewerManager().getAllViewers());
-                        for(var viewer:viewers){
-                            var data=viewer.getImageData();
-                            if(data!=null && affected.contains(project.getEntry(data)) && data.isChanged())
-                                throw new IOException("Save or close the modified image before deleting the run.");
-                        }
-                        for(var viewer:viewers){
-                            var data=viewer.getImageData();
-                            if(data!=null && affected.contains(project.getEntry(data)))viewer.setImageData(null);
-                        }
-                        project.removeAllImages(affected,true);
-                        project.syncChanges();
-                        gui.refreshProject();
+                    if(!checked.containsKey(uri))checked.put(uri,WorkflowRunDirectory.referencedRun(selected,uri));
+                    var match=checked.get(uri);
+                    if(match!=null){
+                        affected.add(source.getKey());
+                        byRun.get(match).add(source.getKey());
+                        break;
                     }
-                    status.setText("Deleting run…");
+                }
+                // Check the whole selection before removing anything, then each folder just before deletion.
+                boolean confirmed=WorkflowImageObjects.applyOnFx(()->{
+                    if(project!=gui.getProject() || viewedRun!=viewed || !stage.isShowing() || isRunning())return false;
+                    if(!confirmRemoval(filename,folders,total,affected))return false;
+                    if(project!=gui.getProject() || viewedRun!=viewed || !stage.isShowing() || isRunning())return false;
+                    for(var folder:selected)WorkflowRunDirectory.requireRun(path,filename,folder);
+                    if(!sources.equals(imageSources(project)))
+                        throw new IOException("The project or run changed. Review it before deleting.");
+                    for(var viewer:gui.getViewerManager().getAllViewers()){
+                        var data=viewer.getImageData();
+                        if(data!=null && affected.contains(project.getEntry(data)) && data.isChanged())
+                            throw new IOException("Save or close the modified image before deleting the run.");
+                    }
+                    closeStepWindows();
+                    status.setText("Deleting selected runs…");
                     return true;
                 });
-                if(confirmed)WorkflowRunDirectory.delete(path,filename,folder);
+                if(confirmed)for(var folder:selected){
+                    WorkflowRunDirectory.requireRun(path,filename,folder);
+                    var entries=byRun.get(folder);
+                    WorkflowImageObjects.applyOnFx(()->{
+                        if(project!=gui.getProject() || viewedRun!=viewed || isRunning() || !stage.isShowing())
+                            throw new IOException("Workflow or project changed.");
+                        if(!entries.isEmpty()){
+                            if(!sources.equals(imageSources(project)))throw new IOException("Project images changed.");
+                            for(var viewer:List.copyOf(gui.getViewerManager().getAllViewers())){
+                                var data=viewer.getImageData();
+                                if(data!=null && entries.contains(project.getEntry(data))){
+                                    if(data.isChanged())throw new IOException("Save or close the modified image first.");
+                                    viewer.setImageData(null);
+                                }
+                            }
+                            project.removeAllImages(entries,true);
+                            removed.addAll(entries);
+                            entries.forEach(sources::remove);
+                            project.syncChanges();
+                            gui.refreshProject();
+                        }
+                        return null;
+                    });
+                    WorkflowRunDirectory.delete(path,filename,folder);
+                    deleted.add(folder);
+                }
                 Platform.runLater(()->{
-                    if(project!=gui.getProject()||viewedRun!=folder)return;
+                    if(project!=gui.getProject()||viewedRun!=viewed)return;
                     graph.setDisable(false);
-                    if(!confirmed){status.setText("Run kept.");return;}
-                    restoreImages(current);
-                    resetEditor(current,filename);
-                    status.setText("Deleted run "+folder.getFileName()+" · "+affected.size()+" project image(s) removed.");
+                    if(!confirmed){status.setText("No runs deleted.");return;}
+                    if(current!=null){
+                        restoreImages(current);
+                        resetEditor(current,filename);
+                    }else refreshAfterRemoval(deleted,removed);
+                    status.setText("Deleted "+deleted.size()+" run(s) · "+removed.size()+" project image(s) removed.");
                 });
             }catch(Exception ex){
                 Platform.runLater(()->{
-                    if(project!=gui.getProject()||viewedRun!=folder)return;
+                    if(project!=gui.getProject()||viewedRun!=viewed)return;
                     graph.setDisable(false);
-                    status.setText("Could not complete deletion. "+detail(ex));
+                    if(!deleted.isEmpty() || !removed.isEmpty()){
+                        if(deleted.contains(viewed))guard(()->open(filename));
+                        else refreshAfterRemoval(deleted,removed);
+                    }
+                    status.setText("Deleted "+deleted.size()+" of "+selected.size()+" runs · "+removed.size()+" project image(s) removed. "+detail(ex));
                 });
             }
         });
+    }
+
+    private void refreshAfterRemoval(Set<Path> deleted,Set<ProjectImageEntry<BufferedImage>> removed){
+        // Keep unrelated edits, undo history and the currently viewed snapshot.
+        memory.clear();
+        images=images.stream().filter(e->!removed.contains(e)).toList();
+        if(active!=null){
+            var state=active.snapshot();
+            if(removed.isEmpty() && (!state.has("output") || !deleted.contains(Path.of(state.get("output").getAsString()))))return;
+            active.series.close();
+            active=null;
+        }
+        previousAnalysis.clear();
+        if(restored!=null)restored.close();
+        restoreArchives(workflow,savedName);
+        updateProgress();
     }
 
     private void changed(Workflow next, String id) {

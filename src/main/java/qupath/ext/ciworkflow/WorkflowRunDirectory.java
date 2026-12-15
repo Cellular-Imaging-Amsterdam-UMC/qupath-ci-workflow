@@ -39,11 +39,21 @@ final class WorkflowRunDirectory {
         var runs=flow.resolve("runs");
         if(!regularFolder(flow)||!regularFolder(runs))return java.util.List.of();
         try(var stream=Files.list(runs)){
-            return stream.filter(p->p.getFileName().toString().matches("\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d-\\d\\d-\\d{3}(-\\d+)?"))
-                    .filter(WorkflowRunDirectory::regularFolder)
-                    .filter(p->Files.isRegularFile(p.resolve("workflow.json"),LinkOption.NOFOLLOW_LINKS))
+            return stream.filter(WorkflowRunDirectory::isRun)
                     .sorted(Comparator.reverseOrder()).toList();
         }
+    }
+
+    private static boolean isRun(Path p){
+        return p.getFileName().toString().matches("\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d-\\d\\d-\\d{3}(-\\d+)?") && regularFolder(p)
+                && Files.isRegularFile(p.resolve("workflow.json"),LinkOption.NOFOLLOW_LINKS);
+    }
+
+    static void requireRun(Path project,String filename,Path run)throws IOException{
+        var flow=Workflow.projectDirectory(project).resolve(name(filename));
+        var runs=flow.resolve("runs");
+        if(!runs.equals(run.getParent()) || !regularFolder(flow) || !regularFolder(runs) || !isRun(run))
+            throw new IOException("This run is no longer available.");
     }
 
     private static boolean regularFolder(Path p) {
@@ -59,14 +69,39 @@ final class WorkflowRunDirectory {
                 && Files.isRegularFile(zip,LinkOption.NOFOLLOW_LINKS) ? zip : null;
     }
 
-    static boolean usesRun(Path run, java.net.URI uri) throws IOException {
-        if(!"file".equalsIgnoreCase(uri.getScheme()))return false;
+    /** Count logical file bytes recursively, without following symbolic links or directory junctions. */
+    static long size(Path run) throws IOException {
+        var visitor=new SimpleFileVisitor<Path>(){
+            long bytes;
+            private void check() throws IOException {
+                if(Thread.currentThread().isInterrupted())throw new java.io.InterruptedIOException();
+            }
+            @Override public FileVisitResult preVisitDirectory(Path p,java.nio.file.attribute.BasicFileAttributes a)throws IOException{
+                check();
+                if(a.isOther() || !regularFolder(p))throw new IOException("Unexpected linked directory in run.");
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path p,java.nio.file.attribute.BasicFileAttributes a)throws IOException{
+                check();
+                if(a.isRegularFile())bytes+=a.size();
+                return FileVisitResult.CONTINUE;
+            }
+        };
+        Files.walkFileTree(run,visitor);
+        return visitor.bytes;
+    }
+
+    static Path referencedRun(java.util.Set<Path> runs,java.net.URI uri) throws IOException {
+        if(!"file".equalsIgnoreCase(uri.getScheme()))return null;
         var file=Path.of(uri).toAbsolutePath().normalize();
-        return file.startsWith(run) || Files.exists(file) && file.toRealPath().startsWith(run);
+        for(Path p=file;p!=null;p=p.getParent())if(runs.contains(p))return p;
+        if(Files.exists(file))
+            for(Path p=file.toRealPath();p!=null;p=p.getParent())if(runs.contains(p))return p;
+        return null;
     }
 
     static void delete(Path project,String filename,Path run) throws IOException {
-        if(!history(project,filename).contains(run))throw new IOException("This run is no longer available.");
+        requireRun(project,filename,run);
         var snapshot=run.resolve("workflow.json");
         // Never follow a link or junction, even if the directory came from another machine.
         Files.walkFileTree(run,new SimpleFileVisitor<>(){
