@@ -20,7 +20,7 @@ final class StepPreview {
                 var json=com.google.gson.JsonParser.parseReader(in).getAsJsonObject();
                 if(json.has("artifacts"))for(var item:json.getAsJsonArray("artifacts")){
                     var a=item.getAsJsonObject();
-                    if(!a.has("path")||!a.has("kind")||!"plot".equals(a.get("kind").getAsString()))continue;
+                    if(!a.has("path")||!a.has("kind")||!java.util.Set.of("plot","image").contains(a.get("kind").getAsString()))continue;
                     var path=a.get("path").getAsString();
                     if(path.endsWith(".png"))charts.add(new Chart(a.has("title")?a.get("title").getAsString():"Plot",path));
                 }

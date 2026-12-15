@@ -19,6 +19,10 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 links.stream().filter(e->ids.contains(e.target())).toList(),editor);
     }
 
+    boolean separateFields(){
+        return steps.stream().anyMatch(s->s.kind()==Kind.HCS_PLATE && !s.keepOutputInProject());
+    }
+
     Workflow view(CanvasLayout layout) {return new Workflow(version,steps,links,layout);}
 
     static final Gson JSON = new GsonBuilder().setPrettyPrinting().disableHtmlEscaping().create();
@@ -90,6 +94,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             };
         }
 
+        boolean offersRetention(){return this==HCS_PLATE || producesProjectImages();}
         boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
         boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS && this != OMERO_RESULTS; }
@@ -230,9 +235,11 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                     nodeIssues.add(new Issue("error", error.getMessage()));
                 }
             }
+            if(step.kind()==Kind.HCS_PLATE && separateFields() && (has(Kind.INPUT)||step.keepOutputInProject()))
+                nodeIssues.add(new Issue("error","Use the same field storage for all plates. Keep fields in the project when combining plate and project sources."));
             if (step.settings().has(KEEP_OUTPUT)) {
                 var retention = step.settings().get(KEEP_OUTPUT);
-                if (!step.kind().producesProjectImages())
+                if (!step.kind().offersRetention())
                     nodeIssues.add(new Issue("error", "Only steps that create project images can set " + KEEP_OUTPUT + "."));
                 else if (!retention.isJsonPrimitive() || !retention.getAsJsonPrimitive().isBoolean())
                     nodeIssues.add(new Issue("error", KEEP_OUTPUT + " must be true or false."));

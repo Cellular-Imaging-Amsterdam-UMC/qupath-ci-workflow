@@ -122,6 +122,31 @@ final class WorkflowRunDirectory {
         });
     }
 
+    static qupath.lib.projects.Project<java.awt.image.BufferedImage> fieldProject(Path project,String filename,boolean create)throws IOException{
+        var root=Workflow.projectDirectory(project);
+        var flow=root.resolve(name(filename));
+        var fields=flow.resolve("fields");
+        if(create)fields=directory(directory(root,name(filename)),"fields");
+        if(!regularFolder(flow)||!regularFolder(fields))return null;
+        var path=fields.resolve("project.qpproj");
+        if(Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS))
+            return qupath.lib.projects.ProjectIO.loadProject(path.toFile(),java.awt.image.BufferedImage.class);
+        if(!create)return null;
+        try(var contents=Files.list(fields)){
+            if(contents.findAny().isPresent())throw new IOException("Unexpected contents in the field project directory.");
+        }
+        var result=qupath.lib.projects.Projects.createProject(fields.toFile(),java.awt.image.BufferedImage.class);
+        result.syncChanges();
+        return result;
+    }
+
+    static Path quality(Path project,String filename,Path snapshot,String id)throws IOException{
+        if(snapshot==null)return latestFile(project,filename,id,"plate-quality.html");
+        var folder=snapshot.resolve(id);
+        var report=folder.resolve("plate-quality.html");
+        return regularFolder(folder) && Files.isRegularFile(report,LinkOption.NOFOLLOW_LINKS)?report:null;
+    }
+
     static Path latestAnalysisArchive(Path project, String workflowName, String stepId) throws IOException {
         return latestFile(project,workflowName,stepId,"analysis.zip");
     }

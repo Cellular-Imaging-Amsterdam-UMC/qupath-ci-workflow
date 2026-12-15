@@ -28,6 +28,9 @@ final class WorkflowRun {
     private final QuPathGUI gui;
     private final Project<BufferedImage> project;
     private final Workflow workflow;
+    private Project<BufferedImage> fields;
+    private QuPathGUI processingGui(){return fields==null?gui:null;}
+    private Project<BufferedImage> processingProject(){return fields==null?project:fields;}
     private final String workflowName;
     private final List<ProjectImageEntry<BufferedImage>> input;
     private final Runnable changed;
@@ -149,6 +152,11 @@ final class WorkflowRun {
                 output = WorkflowRunDirectory.create(project.getPath(), workflowName, started);
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
                 if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Analysis using previous measurements.");
+            }
+            if(workflow.separateFields()){
+                fields=WorkflowRunDirectory.fieldProject(project.getPath(),workflowName,true);
+                if(fields==null)throw new java.io.IOException("Cannot open the workflow field project.");
+                if(pass!=null)pass.fields(fields);
             }
             if(pass!=null)pass.begin(allowReuse);
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
@@ -287,7 +295,7 @@ final class WorkflowRun {
                 var folder = Files.createDirectory(output.resolve(step.id()));
                 if (step.kind() == Workflow.Kind.EXPORT) exportFolders.add(folder);
                 boolean temporary = step.kind().producesProjectImages() && !step.keepOutputInProject();
-                var earlierImageIds = temporary ? project.getImageList().stream().map(ProjectImageEntry::getID)
+                var earlierImageIds = temporary ? processingProject().getImageList().stream().map(ProjectImageEntry::getID)
                         .collect(java.util.stream.Collectors.toSet()) : Set.<String>of();
                 var settings = step.adapterSettings();
                 if (step.kind() == Workflow.Kind.HCS_PLATE_QUALITY || step.kind() == Workflow.Kind.CONFLUENCE && hasObjectConnection) {
@@ -309,7 +317,7 @@ final class WorkflowRun {
                 }
                 if (WorkflowTiming.followsInputOrder(step.kind())) {
                     WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings, folder);
-                    project.syncChanges();
+                    processingProject().syncChanges();
                 }
                 if (step.kind() == Workflow.Kind.EXPORT)
                     WorkflowAcquisition.completeExport(folder, selected);
@@ -319,7 +327,7 @@ final class WorkflowRun {
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
                         || step.kind() == Workflow.Kind.GROOVY)
-                    ImageGroups.updateObjects(gui, project, result, cancelled::get);
+                    ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
                 if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
                     registerResults(id, folder.resolve("analysis.zip"));
@@ -409,9 +417,9 @@ final class WorkflowRun {
         if (gui != null && gui.getProject() != project)
             throw new CancellationException("The active project changed before output cleanup.");
         var remove = new LinkedHashMap<>(outputs);
-        remove.values().retainAll(project.getImageList());
+        remove.values().retainAll(processingProject().getImageList());
         int retained = 0;
-        if (gui != null) {
+        if (processingGui() != null) {
             var viewers = List.copyOf(gui.getViewerManager().getAllViewers());
             for (var viewer : viewers) {
                 var data = viewer.getImageData();
@@ -426,9 +434,9 @@ final class WorkflowRun {
         }
         if (!remove.isEmpty()) {
             // Drop the project entries while retaining the run's image files and saved image data.
-            project.removeAllImages(remove.values(), false);
-            project.syncChanges();
-            if (gui != null) gui.refreshProject();
+            processingProject().removeAllImages(remove.values(), false);
+            processingProject().syncChanges();
+            if (processingGui() != null) gui.refreshProject();
         }
         return new OutputCleanup(remove.size(), retained);
     }
@@ -573,7 +581,7 @@ final class WorkflowRun {
             BiConsumer<Double, String> progress) throws Exception {
         return (List<ProjectImageEntry<BufferedImage>>) adapter(step.kind()).getMethod("runWithResults",
                 QuPathGUI.class, Project.class, List.class, Map.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
-                .invoke(null, gui, project, entries, archives, settings, folder, (BooleanSupplier) cancelled::get, progress);
+                .invoke(null, processingGui(), processingProject(), entries, archives, settings, folder, (BooleanSupplier) cancelled::get, progress);
     }
 
     static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive) throws ReflectiveOperationException {
@@ -672,7 +680,7 @@ final class WorkflowRun {
     private Map<String, List<ProjectImageEntry<BufferedImage>>> invokeHcsSource(
             Workflow.Step step, Path folder, BiConsumer<Double, String> report) throws Exception {
         return (Map<String, List<ProjectImageEntry<BufferedImage>>>) hcsSourceMethod(adapter(step.kind()))
-                .invoke(null, gui, project, step.adapterSettings(), folder, step.id(),
+                .invoke(null, processingGui(), processingProject(), step.adapterSettings(), folder, step.id(),
                         (BooleanSupplier) cancelled::get, report);
     }
 
@@ -687,6 +695,6 @@ final class WorkflowRun {
             BiConsumer<Double, String> progress) throws Exception {
         return List.copyOf((List<ProjectImageEntry<BufferedImage>>)adapter(step.kind()).getMethod("run", QuPathGUI.class,
                 Project.class, List.class, JsonObject.class, Path.class, BooleanSupplier.class, BiConsumer.class)
-                .invoke(null, gui, project, entries, settings, folder, (BooleanSupplier)cancelled::get, progress));
+                .invoke(null, processingGui(), processingProject(), entries, settings, folder, (BooleanSupplier)cancelled::get, progress));
     }
 }

@@ -402,7 +402,22 @@ public final class WorkflowWindow {
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
             try{if(snapshot==null)refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
             catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
+            var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
+            if(!refs.isEmpty() && next.separateFields()){
+                try {
+                    var fields=WorkflowRunDirectory.fieldProject(path,filename,false);
+                    if(fields!=null)for(var e:fields.getImageList())catalog.put(e.getID(),e);
+                }catch(IOException|RuntimeException ex){
+                    org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).warn("Cannot reopen workflow fields",ex);
+                }
+            }
             for(var step:next.steps()) {
+                if(step.kind()==Workflow.Kind.HCS_PLATE_QUALITY){
+                    try{
+                        var report=WorkflowRunDirectory.quality(path,filename,snapshot,step.id());
+                        if(report!=null)results.put(step.id(),report);
+                    }catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore quality report",ex);}
+                }
                 if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
                 try {
                     var archive=snapshot==null ? WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id())
@@ -413,11 +428,10 @@ public final class WorkflowWindow {
             Platform.runLater(()->{
                 if(project!=gui.getProject()||restored!=previews||active!=null||dirty)return;
                 previousAnalysis.putAll(results);
-                var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
-                if(!refs.isEmpty())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
+                if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
                     var archive=results.get(step.id());
-                    if(archive!=null)previews.set(step,List.of(),archive,false);
+                    if(archive!=null && step.kind()!=Workflow.Kind.HCS_PLATE_QUALITY)previews.set(step,List.of(),archive,false);
                     else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
                     else if(refs.containsKey(step.id())){
                         var entries=new ArrayList<ProjectImageEntry<BufferedImage>>();
@@ -478,7 +492,7 @@ public final class WorkflowWindow {
         return sources;
     }
 
-    private boolean confirmRemoval(String filename,List<Path> folders,String total,Set<ProjectImageEntry<BufferedImage>> affected) {
+    private boolean confirmRemoval(String filename,List<Path> folders,String total,Set<ProjectImageEntry<BufferedImage>> affected,Set<ProjectImageEntry<BufferedImage>> fields) {
         boolean many=folders.size()>1;
         var title=many?"Delete runs":"Delete run";
         var confirm=new ButtonType(title+(affected.isEmpty()?"":" and images"),ButtonBar.ButtonData.OK_DONE);
@@ -500,12 +514,12 @@ public final class WorkflowWindow {
             content.getChildren().add(dates);
         }
         if(!affected.isEmpty()){
-            var warning=new Label(affected.size()+" project image(s) use files in the selected folders. They will be removed from this project, including saved annotations, detections and measurements. Image files inside the selected folders will also be deleted.");
+            var warning=new Label(affected.size()+" project image(s) use files in the selected folders. They will be removed from the listed project, including saved annotations, detections and measurements. Image files inside the selected folders will also be deleted.");
             warning.setWrapText(true);
             warning.setStyle("-fx-font-weight: bold;");
             var list=new ListView<String>();
             list.setId("runs-confirm-images");
-            list.getItems().setAll(affected.stream().map(e->e.getImageName()+"  ·  ID "+e.getID()).toList());
+            list.getItems().setAll(affected.stream().map(e->(fields.contains(e)?"Field project · ":"")+e.getImageName()+"  ·  ID "+e.getID()).toList());
             list.setPrefHeight(Math.min(155,affected.size()*30+12));
             content.getChildren().addAll(warning,list);
         }
@@ -542,7 +556,11 @@ public final class WorkflowWindow {
                 for(var folder:selected)byRun.put(folder,new ArrayList<>());
                 var affected=new LinkedHashSet<ProjectImageEntry<BufferedImage>>();
                 var checked=new HashMap<java.net.URI,Path>();
-                for(var source:sources.entrySet())for(var uri:source.getValue()){
+                var fieldProject=WorkflowRunDirectory.fieldProject(path,filename,false);
+                var fieldSources=fieldProject==null?Map.<ProjectImageEntry<BufferedImage>,Set<java.net.URI>>of():imageSources(fieldProject);
+                var allSources=new LinkedHashMap<>(sources);
+                allSources.putAll(fieldSources);
+                for(var source:allSources.entrySet())for(var uri:source.getValue()){
                     if(!checked.containsKey(uri))checked.put(uri,WorkflowRunDirectory.referencedRun(selected,uri));
                     var match=checked.get(uri);
                     if(match!=null){
@@ -554,7 +572,7 @@ public final class WorkflowWindow {
                 // Check the whole selection before removing anything, then each folder just before deletion.
                 boolean confirmed=WorkflowImageObjects.applyOnFx(()->{
                     if(project!=gui.getProject() || viewedRun!=viewed || !stage.isShowing() || isRunning())return false;
-                    if(!confirmRemoval(filename,folders,total,affected))return false;
+                    if(!confirmRemoval(filename,folders,total,affected,fieldSources.keySet()))return false;
                     if(project!=gui.getProject() || viewedRun!=viewed || !stage.isShowing() || isRunning())return false;
                     for(var folder:selected)WorkflowRunDirectory.requireRun(path,filename,folder);
                     if(!sources.equals(imageSources(project)))
@@ -583,11 +601,20 @@ public final class WorkflowWindow {
                                     viewer.setImageData(null);
                                 }
                             }
-                            project.removeAllImages(entries,true);
-                            removed.addAll(entries);
-                            entries.forEach(sources::remove);
-                            project.syncChanges();
-                            gui.refreshProject();
+                            var local=entries.stream().filter(sources::containsKey).toList();
+                            var hidden=entries.stream().filter(fieldSources::containsKey).toList();
+                            if(!hidden.isEmpty()){
+                                fieldProject.removeAllImages(hidden,true);
+                                fieldProject.syncChanges();
+                                removed.addAll(hidden);
+                            }
+                            if(!local.isEmpty()){
+                                project.removeAllImages(local,true);
+                                removed.addAll(local);
+                                local.forEach(sources::remove);
+                                project.syncChanges();
+                                gui.refreshProject();
+                            }
                         }
                         return null;
                     });
@@ -912,7 +939,7 @@ public final class WorkflowWindow {
                     : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step, data)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
-                if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
+                if (step.kind().offersRetention() && step.settings().has(Workflow.KEEP_OUTPUT))
                     settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
                 boolean saveSettings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && viewedRun==null && savedName != null && !dirty;
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
@@ -1186,7 +1213,7 @@ public final class WorkflowWindow {
             node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY
                     || step.kind() == Workflow.Kind.CONFLUENCE || step.kind() == Workflow.Kind.MEASURE_OBJECTS
                     || step.kind() == Workflow.Kind.EXTRA_MEASUREMENTS || !step.adapterSettings().isEmpty());
-            if (step.kind().producesProjectImages()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
+            if (step.kind().offersRetention()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()
                     || workflow.steps().stream().filter(other -> other.kind().isSource()).count() > 1);
@@ -1290,7 +1317,7 @@ public final class WorkflowWindow {
                     new Workflow.Step(node.id(), node.kind(), node.x(), node.y(), node.settings(), !node.bypass()));
             case "keep-output" -> updateStep(args.get(1).getAsString(), node -> {
                 var keep = args.get(2);
-                if (!node.kind().producesProjectImages() || !keep.isJsonPrimitive() || !keep.getAsJsonPrimitive().isBoolean())
+                if (!node.kind().offersRetention() || !keep.isJsonPrimitive() || !keep.getAsJsonPrimitive().isBoolean())
                     throw new IllegalArgumentException("Invalid output-retention setting.");
                 var settings = node.settings().deepCopy();
                 settings.add(Workflow.KEEP_OUTPUT, keep);
@@ -1325,6 +1352,10 @@ public final class WorkflowWindow {
         var kind = workflow.step(id).kind();
         if(active==null){
             var archive=previousAnalysis.get(id);
+            if(!dirty && archive!=null && kind==Workflow.Kind.HCS_PLATE_QUALITY){
+                WorkflowRun.showQualityResults(gui,stage,archive);
+                return;
+            }
             if(!dirty && archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS))
                 WorkflowRun.showResults(gui,stage,archive);
             return;

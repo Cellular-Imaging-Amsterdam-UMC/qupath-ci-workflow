@@ -105,7 +105,7 @@ final class RunMemory {
         for(var step:graph.steps()){
             if(step.bypass())return false;
             switch(step.kind()){
-                case INPUT, INTERACTIVE_ANALYSIS, SAVE_RESULTS, EXPORT -> {}
+                case INPUT, HCS_PLATE_QUALITY, INTERACTIVE_ANALYSIS, SAVE_RESULTS, EXPORT -> {}
                 case ANALYSIS -> {
                     if(step.settings().has("scriptName") && step.settings().get("scriptName").getAsString().toLowerCase(Locale.ROOT).endsWith(".groovy"))return false;
                 }
@@ -171,6 +171,9 @@ final class RunMemory {
     final class Pass {
         private final Workflow graph;
         private final Project<BufferedImage> project;
+        private Project<BufferedImage> fieldProject;
+        void fields(Project<BufferedImage> entries){fieldProject=entries;}
+        private Project<BufferedImage> entries(){return fieldProject==null?project:fieldProject;}
         private final Map<String,Entry> previous;
         private final Map<String,Entry> fresh=new LinkedHashMap<>();
         private final Set<String> valid=new HashSet<>();
@@ -219,7 +222,7 @@ final class RunMemory {
                 var index=Workflow.JSON.fromJson(json,Index.class);
                 if(index.version()!=1 || !runtime(editor).equals(index.runtime()))return;
                 var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
-                for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
+                for(var entry:entries().getImageList())catalog.put(entry.getID(),entry);
                 if(shared && index.stamp()!=null){
                     var matched=index.images().stream().map(catalog::get).toList();
                     if(matched.contains(null))return;
@@ -259,7 +262,7 @@ final class RunMemory {
         boolean resume(List<ProjectImageEntry<BufferedImage>> input) {
             images=input;
             if(!shared || prior==null || prior.project()!=project || !name.equals(prior.name())
-                    || !input.equals(prior.images()) || !project.getImageList().containsAll(input))return false;
+                    || !input.equals(prior.images()) || !entries().getImageList().containsAll(input))return false;
             try{
                 boolean measured=false;
                 if(graph.steps().stream().anyMatch(s->s.kind()==Workflow.Kind.PIXELS && !prior.writes().containsKey(s.id())))return false;
@@ -290,7 +293,7 @@ final class RunMemory {
             var hit=previous.get(id);
             if(hit==null || !eligible(step) || !hit.inputs.equals(input)
                     || graph.links().stream().anyMatch(l->l.target().equals(id)&&!valid.contains(l.source()))
-                    || !project.getImageList().containsAll(hit.outputs)) return null;
+                    || !entries().getImageList().containsAll(hit.outputs)) return null;
             try {
                 if(!hit.key.equals(identity(project,graph,step)) || !hit.stamp.equals(stamp(input,hit.outputs))) return null;
                 // A later step may have saved objects onto this exact output entry.

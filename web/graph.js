@@ -646,13 +646,14 @@ function draw() {
     card.append(foot);
     if (typeof node.keepOutputInProject === 'boolean') {
       const option = element('label','output-retention');
-      option.title = 'Clear to remove these project entries after a successful run. The image files stay in the run folder.';
+      const plate=node.kind==='HCS_PLATE';
+      option.title = plate?'Clear to use a separate QuPath field project for this workflow. Existing entries stay where they are.':'Clear to remove these project entries after a successful run. The image files stay in the run folder.';
       const keep = element('input');
       keep.type = 'checkbox';
       keep.checked = node.keepOutputInProject;
       keep.addEventListener('change', () => command('keep-output', node.id, keep.checked));
       option.addEventListener('click', event => event.stopPropagation());
-      option.append(keep,element('span','','Keep images in project'));
+      option.append(keep,element('span','',plate?'Keep fields in project':'Keep images in project'));
       card.append(option);
     }
     addControls(card,node);
@@ -876,10 +877,10 @@ function updatePreview(card,n){
   title.title=title.textContent=view.name;
   strip.querySelector('.live').hidden=view.plot||!running()||(!view.input && model.run?.steps?.[n.id]?.state!=='Running' && n.kind!=='INPUT');
   if(view.plot){
-    field.title='Jump to plot';
-    field.setAttribute('aria-label','Plot number');
-    strip.querySelector('button').title='Previous plot';
-    strip.querySelector('button:nth-of-type(2)').title='Next plot';
+    field.title='Jump to result';
+    field.setAttribute('aria-label','Result number');
+    strip.querySelector('button').title='Previous result';
+    strip.querySelector('button:nth-of-type(2)').title='Next result';
   }
   strip.querySelector('.live').setAttribute('aria-pressed',String(view.follow));
 }
