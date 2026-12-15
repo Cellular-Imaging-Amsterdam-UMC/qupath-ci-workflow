@@ -47,9 +47,10 @@ final class WorkflowRun {
     private OutputCleanup outputCleanup;
     private long lastUpdate;
     private RunMemory.Pass pass;
+    private boolean allowReuse;
     final PreviewSeries series;
     void enableEditor(RunMemory memory,boolean reuse,Workflow editor) {
-        if(!reuse) {memory.clear();return;}
+        allowReuse=reuse;
         pass=memory.new Pass(workflow,project,editor,workflowName);
     }
     private void preview(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive) {
@@ -149,6 +150,7 @@ final class WorkflowRun {
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
                 if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Analysis using previous measurements.");
             }
+            if(pass!=null)pass.begin(allowReuse);
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             var plateSteps = new java.util.HashSet<String>();
             var hcsObjects = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
@@ -200,6 +202,10 @@ final class WorkflowRun {
                         hcsObjects.put(id, source.get("OBJECTS"));
                     } else {
                         fields = invoke(step, List.of(), folder, notify);
+                    }
+                    if(pass!=null && !step.importsHcsCells()){
+                        if(pass.resume(fields))WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,fields,"reusing field objects"));
+                        pass.source(id);
                     }
                     outputs.put(id, fields);
                     preview(step,fields,null);
@@ -390,6 +396,7 @@ final class WorkflowRun {
             }
             if(pass!=null && "Finished".equals(outcome)) {
                 pass.publish();
+                pass.persist(output);
                 long count=states.values().stream().filter(item->item.state().equals("Cached")).count();
                 if(count>0)summary+=" Reused "+count+(count==1?" step.":" steps.");
             }

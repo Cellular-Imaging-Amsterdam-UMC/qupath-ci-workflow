@@ -90,6 +90,13 @@ final class StepPreview {
                 for(var obj:hierarchy.getFlattenedObjectList(null)){
                     var roi=obj.getROI();
                     if(roi==null||roi.getZ()!=0||roi.getT()!=0)continue;
+                    if(step.kind()==Workflow.Kind.PIXELS && obj.isAnnotation() && obj.getPathClass()!=null
+                            && obj.getPathClass().getColor()!=null && roi.isArea()){
+                        var color=new Color(obj.getPathClass().getColor());
+                        g.setColor(new Color(color.getRed(),color.getGreen(),color.getBlue(),170));
+                        g.fill(transform.createTransformedShape(roi.getShape()));
+                        continue;
+                    }
                     if(step.kind()==Workflow.Kind.SEGMENTATION) {
                         if(!step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
                     } else if(!obj.isDetection())continue;

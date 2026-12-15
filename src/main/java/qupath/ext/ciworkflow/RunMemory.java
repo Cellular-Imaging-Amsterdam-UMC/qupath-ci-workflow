@@ -5,8 +5,11 @@ import qupath.lib.projects.Project;
 import java.awt.image.BufferedImage;
 import java.nio.file.*;
 import java.util.*;
+import qupath.lib.gui.prefs.PathPrefs;
+import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
 
-/** One editor session only. Never deserialize results or trust a path from a graph as a cached result. */
+/** Cache only project entry references and fingerprints. Resolve IDs against the open project. */
 final class RunMemory {
     private record Entry(String key, List<ProjectImageEntry<BufferedImage>> inputs,
                          List<ProjectImageEntry<BufferedImage>> outputs, String stamp, Map<String,String> mutations) {}
@@ -22,7 +25,7 @@ final class RunMemory {
     static boolean eligible(Workflow.Step step) {
         return !step.bypass() && (step.kind().producesProjectImages() && step.keepOutputInProject()
                 || switch(step.kind()) {
-                    case SEGMENTATION, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> true;
+                    case SEGMENTATION, PIXELS, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> true;
                     default -> false;
                 });
     }
@@ -38,6 +41,7 @@ final class RunMemory {
         var digest=java.security.MessageDigest.getInstance("SHA-256");
         var entries=new LinkedHashSet<>(input);
         entries.addAll(output);
+        var visited=new HashSet<Path>();
         for (var entry:entries) {
             add(digest,entry.getID(),entry.getImageName(),new TreeMap<>(entry.getMetadata()));
             var uris=entry.getURIs();
@@ -45,7 +49,17 @@ final class RunMemory {
             for(var uri:uris){
                 if(!"file".equalsIgnoreCase(uri.getScheme())) return null;
                 var file=Path.of(uri);
+                add(digest,file);
+                if(!visited.add(file))continue;
                 if(!Files.exists(file)) return null;
+                if(file.getFileName().toString().equalsIgnoreCase("experiment.db")){
+                    try(var files=Files.newDirectoryStream(file.getParent(),"images-*.db")){
+                        for(var data:java.util.stream.StreamSupport.stream(files.spliterator(),false).sorted().toList()){
+                            if(Files.isSymbolicLink(data))return null;
+                            add(digest,data,Files.size(data),Files.getLastModifiedTime(data));
+                        }
+                    }
+                }
                 if(Files.isDirectory(file) && !file.getFileName().toString().endsWith(".zarr")) return null;
                 try(var paths=Files.walk(file)){
                     for(var path:paths.sorted().toList()) {
@@ -61,8 +75,15 @@ final class RunMemory {
         }
         return HexFormat.of().formatHex(digest.digest());
     }
-    private static String identity(Workflow graph,Workflow.Step step) throws Exception {
-        var key=key(graph,step);
+    private static String identity(Project<BufferedImage> project,Workflow graph,Workflow.Step step) throws Exception {
+        var key=hash(key(graph,step));
+        if(step.kind()==Workflow.Kind.PIXELS){
+            if(step.settings().has("region") && "CURRENT_SELECTION".equals(step.settings().get("region").getAsString()))
+                throw new java.io.IOException("Viewer selection is not a stable input.");
+            var model=project.getPixelClassifiers().get(step.settings().get("classifier").getAsString());
+            if(model==null)throw new java.io.IOException("Missing pixel classifier.");
+            return key+hash(qupath.lib.io.GsonTools.getInstance().toJson(model,qupath.lib.classifiers.pixel.PixelClassifier.class));
+        }
         if(step.kind()!=Workflow.Kind.SEGMENTATION)return key;
         var model=step.settings().get("model");
         if(model==null || !model.isJsonPrimitive())return key;
@@ -84,17 +105,27 @@ final class RunMemory {
         for(var step:graph.steps()){
             if(step.bypass())return false;
             switch(step.kind()){
-                case INPUT, INTERACTIVE_ANALYSIS, SAVE_RESULTS -> {}
+                case INPUT, INTERACTIVE_ANALYSIS, SAVE_RESULTS, EXPORT -> {}
+                case ANALYSIS -> {
+                    if(step.settings().has("scriptName") && step.settings().get("scriptName").getAsString().toLowerCase(Locale.ROOT).endsWith(".groovy"))return false;
+                }
+                case HCS_PLATE -> {if(step.importsHcsCells())return false;}
+                case PIXELS -> {
+                    // A pixel classifier can replace existing objects. Never merge its output with a sibling writer.
+                    if(graph.steps().stream().anyMatch(other->other!=step && (other.kind()==Workflow.Kind.SEGMENTATION
+                            || other.kind()==Workflow.Kind.PIXELS)))return false;
+                    writes=true;
+                }
                 case SEGMENTATION -> {
                     if(graph.links().stream().anyMatch(l->l.target().equals(step.id())
-                            && graph.step(l.source()).kind()!=Workflow.Kind.INPUT))return false;
+                            && !graph.step(l.source()).kind().isSource()))return false;
                     writes=true;
                 }
                 case MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> writes=true;
                 default -> {return false;}
             }
         }
-        return writes && graph.has(Workflow.Kind.INPUT);
+        return writes && (graph.has(Workflow.Kind.INPUT) || graph.has(Workflow.Kind.HCS_PLATE));
     }
 
     private static void add(java.security.MessageDigest digest,Object... parts) {
@@ -102,6 +133,39 @@ final class RunMemory {
             digest.update(part.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             digest.update((byte)0);
         }
+    }
+
+    private record Reference(String key,List<String> inputs,List<String> outputs,String stamp,Map<String,String> mutations){}
+    private record Index(int version,String runtime,List<String> images,Map<String,String> writes,String stamp,Map<String,Reference> entries){}
+    private static final String INDEX="reuse-v1.json";
+    private static String hash(String value){
+        try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
+        catch(java.security.NoSuchAlgorithmException e){throw new AssertionError(e);}
+    }
+    private static String preference(Path path,String name){
+        return "ciWorkflow.cache."+hash(path.toAbsolutePath().normalize()+"|"+WorkflowRunDirectory.name(name)).substring(0,40);
+    }
+    static boolean enabled(Path path,String name){
+        return PathPrefs.getUserPreferences().getBoolean(preference(path,name)+".on",false);
+    }
+    static void enable(Path path,String name,boolean value){
+        PathPrefs.getUserPreferences().putBoolean(preference(path,name)+".on",value);
+    }
+    private static String runtime(Workflow editor)throws Exception{
+        var versions=new TreeSet<String>();
+        var types=new LinkedHashSet<Class<?>>();
+        types.add(Workflow.class);
+        types.add(Project.class);
+        for(var step:editor.steps())if(eligible(step) || step.kind()==Workflow.Kind.HCS_PLATE)
+            types.add(WorkflowRun.adapter(step.kind()));
+        for(var type:types){
+            var file=Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI());
+            versions.add(file.getFileName()+"|"+Files.size(file)+"|"+Files.getLastModifiedTime(file));
+        }
+        return hash(versions.toString());
+    }
+    private static List<String> ids(List<ProjectImageEntry<BufferedImage>> entries){
+        return entries.stream().map(ProjectImageEntry::getID).toList();
     }
 
     final class Pass {
@@ -112,7 +176,7 @@ final class RunMemory {
         private final Set<String> valid=new HashSet<>();
         private final Workflow editor;
         private final String name;
-        private final ObjectBatch prior;
+        private ObjectBatch prior;
         private final Map<String,String> writes=new LinkedHashMap<>();
         private boolean shared;
         private List<ProjectImageEntry<BufferedImage>> images;
@@ -125,9 +189,70 @@ final class RunMemory {
             this.name=name;
             shared=objectGraph(graph);
             synchronized(RunMemory.this){
-                previous=shared?Map.of():Map.copyOf(cache);
+                previous=shared?new HashMap<>():new HashMap<>(cache);
                 prior=batch;
                 clear();
+            }
+        }
+
+        // The small per-user anchor authenticates the local run index. Neither the workflow
+        // nor the index supplies filesystem paths for loading outputs or running scripts.
+        void begin(boolean reuse){
+            prior=null;
+            previous.clear();
+            try{
+                var prefs=PathPrefs.getUserPreferences();
+                var key=preference(project.getPath(),name);
+                var value=prefs.get(key,"");
+                prefs.remove(key);
+                prefs.flush();
+                if(!reuse || value.isBlank())return;
+                var parts=value.split("/",2);
+                if(parts.length!=2)return;
+                var run=WorkflowRunDirectory.history(project.getPath(),name).stream()
+                        .filter(r->r.getFileName().toString().equals(parts[0])).findFirst().orElse(null);
+                if(run==null)return;
+                var path=run.resolve(INDEX);
+                if(!Files.isRegularFile(path,LinkOption.NOFOLLOW_LINKS)||Files.size(path)>8*1024*1024)return;
+                var json=Files.readString(path);
+                if(!hash(json).equals(parts[1]))return;
+                var index=Workflow.JSON.fromJson(json,Index.class);
+                if(index.version()!=1 || !runtime(editor).equals(index.runtime()))return;
+                var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
+                for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
+                if(shared && index.stamp()!=null){
+                    var matched=index.images().stream().map(catalog::get).toList();
+                    if(matched.contains(null))return;
+                    prior=new ObjectBatch(project,name,matched,index.writes(),index.stamp());
+                }else if(!shared){
+                    for(var pair:index.entries().entrySet()){
+                        var ref=pair.getValue();
+                        var in=ref.inputs().stream().map(catalog::get).toList();
+                        var out=ref.outputs().stream().map(catalog::get).toList();
+                        if(!in.contains(null)&&!out.contains(null))
+                            previous.put(pair.getKey(),new Entry(ref.key(),in,out,ref.stamp(),ref.mutations()));
+                    }
+                }
+            }catch(Exception e){
+                previous.clear();prior=null;
+                org.slf4j.LoggerFactory.getLogger(RunMemory.class).debug("Cannot restore verified cache",e);
+            }
+        }
+
+        void persist(Path run){
+            try{
+                if(fresh.isEmpty() && (!shared || lastStamp==null || writes.isEmpty()))return;
+                var entries=new TreeMap<String,Reference>();
+                fresh.forEach((id,e)->entries.put(id,new Reference(e.key(),ids(e.inputs()),ids(e.outputs()),e.stamp(),e.mutations())));
+                var index=new Index(1,runtime(editor),shared?ids(images):List.of(),shared?writes:Map.of(),shared?lastStamp:null,entries);
+                String json=Workflow.JSON.toJson(index);
+                if(json.length()>8*1024*1024)return;
+                Files.writeString(run.resolve(INDEX),json,StandardOpenOption.CREATE_NEW);
+                var prefs=PathPrefs.getUserPreferences();
+                prefs.put(preference(project.getPath(),name),run.getFileName()+"/"+hash(json));
+                prefs.flush();
+            }catch(Exception e){
+                org.slf4j.LoggerFactory.getLogger(RunMemory.class).warn("Could not save workflow reuse index",e);
             }
         }
 
@@ -137,9 +262,10 @@ final class RunMemory {
                     || !input.equals(prior.images()) || !project.getImageList().containsAll(input))return false;
             try{
                 boolean measured=false;
+                if(graph.steps().stream().anyMatch(s->s.kind()==Workflow.Kind.PIXELS && !prior.writes().containsKey(s.id())))return false;
                 for(var item:prior.writes().entrySet()){
                     var step=editor.step(item.getKey());
-                    if(!item.getValue().equals(identity(editor,step)))return false;
+                    if(!item.getValue().equals(identity(project,editor,step)))return false;
                     if(step.kind()!=Workflow.Kind.SEGMENTATION)measured=true;
                 }
                 // A new segmentation after a measurement changes its population.
@@ -166,12 +292,12 @@ final class RunMemory {
                     || graph.links().stream().anyMatch(l->l.target().equals(id)&&!valid.contains(l.source()))
                     || !project.getImageList().containsAll(hit.outputs)) return null;
             try {
-                if(!hit.key.equals(identity(graph,step)) || !hit.stamp.equals(stamp(input,hit.outputs))) return null;
+                if(!hit.key.equals(identity(project,graph,step)) || !hit.stamp.equals(stamp(input,hit.outputs))) return null;
                 // A later step may have saved objects onto this exact output entry.
                 // Reuse it only if the whole chain of those writes is still requested.
                 for(var mutation:hit.mutations.entrySet()){
                     var later=graph.step(mutation.getKey());
-                    if(!mutation.getValue().equals(identity(graph,later)))return null;
+                    if(!mutation.getValue().equals(identity(project,graph,later)))return null;
                 }
             } catch(Exception e){return null;}
             valid.add(id);
@@ -186,12 +312,12 @@ final class RunMemory {
                 if(shared){
                     if(!input.equals(images) || !output.equals(images)){shared=false;return;}
                     lastStamp=stamp(images,List.of());
-                    writes.put(step.id(),identity(graph,step));
+                    writes.put(step.id(),identity(project,graph,step));
                     return;
                 }
                 var stamp=stamp(input,output);
                 if(stamp==null)return;
-                String identity=identity(graph,step);
+                String identity=identity(project,graph,step);
                 if(!step.kind().producesProjectImages() && graph.links().stream().filter(l->l.target().equals(step.id())).map(Workflow.Link::source).distinct().count()==1){
                     // Only absorb writes along a single linear path. Forks are recomputed conservatively.
                     for(var pair:fresh.entrySet()){

@@ -143,7 +143,7 @@ public final class WorkflowWindow {
         forward.setGraphic(new Label("↷"));
         back.setOnAction(e -> history(undo,redo));
         forward.setOnAction(e -> history(redo,undo));
-        reuse.setTooltip(new Tooltip("Keep verified results across branches in this session. Uncheck to start fresh and repeat object cleanup."));
+        reuse.setTooltip(new Tooltip("Reuse verified local steps, including after restarting QuPath. Uncheck to run fresh and repeat cleanup."));
         runs.setId("workflow-runs");
         runs.setOnShowing(e->guard(this::refreshRuns));
         CiUi.decorate(runs);
@@ -159,6 +159,9 @@ public final class WorkflowWindow {
         var header = new VBox(8, identity, controls);
         header.getStyleClass().add("workflow-header");
         reuse.setId("workflow-reuse");
+        reuse.setOnAction(e->{
+            if(savedName!=null && gui.getProject()!=null)RunMemory.enable(project().getPath(),savedName,reuse.isSelected());
+        });
         back.setId("workflow-undo");
         forward.setId("workflow-redo");
         var actions = new HBox(6, reuse, spacer, results, stop, rerunAnalysis, run);
@@ -432,6 +435,7 @@ public final class WorkflowWindow {
 
     private void setSavedName(String filename) {
         savedName = filename;
+        if(filename!=null && gui.getProject()!=null)reuse.setSelected(RunMemory.enabled(project().getPath(),filename));
         runs.setDisable(filename==null || isRunning());
         currentFlow.setVisible(viewedRun!=null);
         deleteRun.setVisible(viewedRun!=null);
@@ -1124,6 +1128,7 @@ public final class WorkflowWindow {
             series().close();
         }
         active=nextRun;
+        if(savedName!=null)RunMemory.enable(project.getPath(),savedName,reuse.isSelected());
         active.enableEditor(memory,reuse.isSelected(),workflow);
         updateProgress();
         active.start();
