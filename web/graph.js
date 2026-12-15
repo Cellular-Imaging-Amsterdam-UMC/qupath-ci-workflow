@@ -272,12 +272,26 @@ function drawEdges() {
     const nextRow = rows[rows.indexOf(from.y) + 1];
     const turnY = target.x < origin.x && to.y === nextRow && nextRow - rowBottom >= 30 && target.x >= 19
       ? (rowBottom + nextRow) / 2 : null;
-    const path=[origin,...edge.points,target];
+    if(edge.ends){
+      for(const [i,p] of [origin,target].entries()){
+        const h=edge.ends[i];
+        const dy=h.offset;
+        const x=p.x+(i?-17:17);
+        place(h,{x,y:p.y+dy});
+        if(dy){
+          context.strokeStyle=ports[edge.sourceOutput][1];
+          context.lineWidth=1.5;
+          context.beginPath();context.moveTo(p.x,p.y);context.lineTo(x,p.y+dy);context.stroke();
+        }
+      }
+    }
+    const path=[wire?.edge===edge && wire.side==='output'?wire.point:origin,...edge.points,
+      wire?.edge===edge && wire.side==='input'?wire.point:target];
     const mids=[];
     for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i];
       const turn=edge.points.length?null:turnY;
-      curve(context,a,b,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid,turn);
+      curve(context,a,b,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid||wire?.edge===edge,wire?.edge===edge?null:turn);
       const mid={x:(a.x+b.x)/2,y:turn??(a.y+b.y)/2};
       mids.push(mid);
       if(shaping?.edge!==edge){
@@ -294,7 +308,7 @@ function drawEdges() {
       });
     }
   }
-  if (wire?.point) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
+  if (wire?.point && !wire.edge) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
 }
 function arrange() {
   if (!model || model.run?.state === 'Running' || drag || shaping) return;
@@ -449,6 +463,29 @@ function updateStatus() {
   check.textContent = errors ? errors+' to fix' : warnings ? warnings+' to review' : 'Connections valid';
   check.dataset.quality = errors ? 'error' : warnings ? 'warning' : '';
 }
+// The socket stays available for fan-out. Each existing connection has its own two grips.
+function endpointGrip(edge,side){
+  const output=side==='output', key=output?'source':'target', other=output?'target':'source';
+  const peers=edges.filter(e=>e[key]===edge[key] && e.sourceOutput===edge.sourceOutput)
+    .sort((a,b)=>nodes.find(n=>n.id===a[other]).y-nodes.find(n=>n.id===b[other]).y);
+  const handle=mini('','Drag to change '+(output?'source':'destination')+' · '+edge.source+' → '+edge.target,()=>{},'end-grip '+side);
+  handle.offset=(peers.indexOf(edge)-(peers.length-1)/2)*13;
+  handle.style.setProperty('--pin',ports[edge.sourceOutput][1]);
+  handle.dataset.source=edge.source;
+  handle.dataset.target=edge.target;
+  handle.addEventListener('pointerdown',e=>{
+    if(e.button!==0||running())return;
+    e.preventDefault();e.stopPropagation();
+    handle.setPointerCapture(e.pointerId);
+    wire={edge,side,port:edge.sourceOutput,point:intrinsic(e)};
+    board.dataset.wiring=wire.port;
+    board.dataset.reconnect=side;
+    message('Move the '+(output?'source':'destination')+' to another '+ports[wire.port][0]+' '+side+' · Esc cancels');
+    paint();
+  });
+  board.append(handle);
+  return handle;
+}
 function beginWire(node,port,point) {
   wire={from:node,port,point};
   board.dataset.wiring = port;
@@ -456,6 +493,7 @@ function beginWire(node,port,point) {
   drawEdges();
 }
 function clearWire() {
+  delete board.dataset.reconnect;
   wire=null;
   delete board.dataset.wiring;
   message('Drag between ports of the same type, or select an output and then an input.');
@@ -515,6 +553,15 @@ viewport.addEventListener('pointerup',event => {
     paint();
   }
   if (wire?.point) {
+    if(wire.edge){
+      const hit=document.elementFromPoint(event.clientX,event.clientY)?.closest('.socket')?.dataset;
+      const {edge,port,side}=wire;
+      clearWire();
+      if(!hit || hit.side!==side || hit.port!==port)return;
+      const a=side==='output'?hit.step:edge.source, b=side==='input'?hit.step:edge.target;
+      if(a!==b && (a!==edge.source || b!==edge.target))command('rewire',a,b,port,edge.source,edge.target);
+      return;
+    }
     const hit = event.target.closest('.socket');
     if (hit?.dataset.side==='input') finishWire(nodes.find(n=>n.id===hit.dataset.step),hit.dataset.port);
     else { wire.point=null; drawEdges(); }
@@ -605,9 +652,10 @@ function draw() {
     drop.id='edge-'+edge.id;
     drop.disabled=model.run?.state==='Running';
     board.append(drop);
+    edge.ends=['output','input'].map(side=>endpointGrip(edge,side));
     edge.handles=edge.points.map((p,i)=>routePin(edge,i,false));
     edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
-    for (const handle of [...edge.handles,...edge.plus])handle.disabled=running();
+    for (const handle of [...edge.ends,...edge.handles,...edge.plus])handle.disabled=running();
   }
   markPicked();
   updateStatus();
@@ -624,7 +672,7 @@ async function render(raw) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
     markPicked();
-    for(const drop of board.querySelectorAll('.unlink,.route'))drop.disabled=running();
+    for(const drop of board.querySelectorAll('.unlink,.route,.end-grip'))drop.disabled=running();
     drawEdges();
     return;
   }
@@ -649,6 +697,7 @@ async function render(raw) {
   if(version!==revision)return;
   wire=null;
   delete board.dataset.wiring;
+  delete board.dataset.reconnect;
   const firstPaint=!model || model.session!==next.session;
   if(firstPaint){picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
@@ -769,7 +818,8 @@ function updatePreview(card,n){
   const image=area.querySelector('img');
   const view=model.previews?.[n.id];
   const src=view?.url;
-  if(src && image.getAttribute('src')!==src)image.src=src;
+  if(!src) image.removeAttribute('src');
+  else if(image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
   const caption=area.querySelector('small');
   caption.textContent=!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
@@ -779,14 +829,20 @@ function updatePreview(card,n){
   const strip=card.querySelector('.preview-nav');
   strip.hidden=!view || view.count<2;
   if(!view)return;
-  area.title=view.name+' · Z1, T1 · thumbnail for display';
+  area.title=view.name+(view.plot?'':' · Z1, T1 · thumbnail for display');
   const field=strip.querySelector('input');
   if(document.activeElement!==field)field.value=String(view.index+1);
   field.max=view.count;
   strip.querySelector('.total').textContent='/ '+view.count;
   const title=strip.querySelector('.field-name');
   title.title=title.textContent=view.name;
-  strip.querySelector('.live').hidden=!running();
+  strip.querySelector('.live').hidden=view.plot||!running();
+  if(view.plot){
+    field.title='Jump to plot';
+    field.setAttribute('aria-label','Plot number');
+    strip.querySelector('button').title='Previous plot';
+    strip.querySelector('button:nth-of-type(2)').title='Next plot';
+  }
   strip.querySelector('.live').setAttribute('aria-pressed',String(view.follow));
 }
 function previewControls(n){
@@ -797,13 +853,16 @@ function previewControls(n){
     if(v?.count) command('preview',n.id,(v.index+delta+v.count)%v.count);
   };
   const entry=element('input');
-  entry.type='number';entry.min=1;entry.setAttribute('aria-label','Image number');
+  entry.type='text';entry.inputMode='numeric';
+  entry.addEventListener('input',()=>{entry.value=entry.value.replace(/[^0-9]/g,'');});
+  entry.setAttribute('aria-label','Image number');
   entry.title='Jump to image · linked previews';
   entry.addEventListener('pointerdown',e=>e.stopPropagation());
   entry.addEventListener('click',e=>e.stopPropagation());
   entry.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')entry.blur()});
   entry.addEventListener('change',()=>{
-    if(entry.value)command('preview',n.id,Math.min(+entry.max,Math.max(1,Math.trunc(+entry.value)))-1);
+    entry.value=String(entry.value ? Math.min(+entry.max,Math.max(1,Number(entry.value))) : model.previews[n.id].index+1);
+    command('preview',n.id,Number(entry.value)-1);
   });
   const live=mini('Live','Follow the latest completed field',()=>command('preview',n.id,-1),'live browse-preview');
   strip.append(mini('‹','Previous image',()=>move(-1),'browse-preview'),entry,element('span','total'),
@@ -843,12 +902,22 @@ function addControls(card,n){
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
     }
     const grip=mini('◢','Drag to enlarge · double-click for default size',()=>{},'grip-size');
-    grip.addEventListener('dblclick',()=>command('box',n.id,box.preview,width,0));
-    grip.addEventListener('pointerdown',e=>{
-      if(e.button!==0)return;
-      e.preventDefault();grip.setPointerCapture(e.pointerId);
-      shaping={box,n,card,x:e.clientX,y:e.clientY};
-    });
+    function resize(handle,dir){
+      handle.addEventListener('dblclick',()=>command('box',n.id,box.preview,width,0));
+      handle.addEventListener('pointerdown',e=>{
+        if(e.button!==0)return;
+        e.preventDefault();e.stopPropagation();
+        handle.setPointerCapture(e.pointerId);
+        shaping={dir,box,n,card,x:e.clientX,y:e.clientY};
+      });
+    }
+    resize(grip,'se');
+    for(const dir of ['n','ne','e','se','s','sw','w','nw']){
+      const handle=element('span','resize '+dir);
+      handle.addEventListener('click',e=>e.stopPropagation());
+      resize(handle,dir);
+      card.append(handle);
+    }
     controls.append(grip);
   }
   card.append(controls);
@@ -879,8 +948,14 @@ function shapeMove(e){
     s.edge.points[s.index]={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
     place(s.pin,s.edge.points[s.index]);
   }else{
-    s.width=Math.max(width,Math.min(1200,s.box.width+dx));
-    s.extra=Math.max(0,Math.min(900,s.box.extra+dy));
+    const west=s.dir.includes('w'), north=s.dir.includes('n');
+    const dw=west?Math.min(-dx,Math.floor(s.n.x)):s.dir.includes('e')?dx:0;
+    const dh=north?Math.min(-dy,Math.floor(s.n.y)):s.dir.includes('s')?dy:0;
+    s.width=Math.max(width,Math.min(1200,s.box.width+dw));
+    s.extra=Math.max(0,Math.min(900,s.box.extra+dh));
+    s.left=s.n.x+(west?s.box.width-s.width:0);
+    s.top=s.n.y+(north?s.box.extra-s.extra:0);
+    s.card.style.transform='translate('+s.left+'px,'+s.top+'px)';
     s.card.style.width=s.width+'px';
     let area=s.card.querySelector('.preview,.extension-space');
     if(!area){area=element('div','extension-space');s.card.querySelector('.node-tools').before(area);}
@@ -894,7 +969,8 @@ viewport.addEventListener('pointerup',()=>{
   const s=shaping;shaping=null;
   if(!s?.moved)return;
   if(s.edge)command('route',routeKey(s.edge),s.edge.points);
-  else command('box',s.n.id,s.box.preview,s.width,s.extra);
+  else if(running()) command('box',s.n.id,s.box.preview,s.width,s.extra);
+  else command('box',s.n.id,s.box.preview,s.width,s.extra,s.left,s.top);
 });
 viewport.addEventListener('pointercancel',()=>{if(shaping){shaping=null;last='';model.key='';}});
 document.addEventListener('keydown',e=>{

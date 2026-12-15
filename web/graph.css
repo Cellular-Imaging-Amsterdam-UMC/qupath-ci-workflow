@@ -178,3 +178,23 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board.compact .preview-nav .mini{min-height:31px;min-width:31px;font-size:18px}
 #board.compact .preview-nav .live{font-size:13px}
 #board.compact .preview-nav input{font-size:15px}
+
+.preview-nav input{font:500 13px "Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;appearance:none;-webkit-appearance:none}
+.resize{position:absolute;touch-action:none;z-index:1}
+.resize.n,.resize.s{left:8px;right:8px;height:7px;cursor:ns-resize}
+.resize.e,.resize.w{top:8px;bottom:8px;width:7px;cursor:ew-resize}
+.resize.nw,.resize.ne,.resize.sw,.resize.se{height:13px;width:13px;cursor:nwse-resize}
+.resize.sw,.resize.ne{cursor:nesw-resize}
+.resize.n,.resize.nw,.resize.ne{top:-4px}
+.resize.s,.resize.sw,.resize.se{bottom:-4px}
+.resize.w,.resize.sw,.resize.nw{left:-4px}
+.resize.e,.resize.se,.resize.ne{right:-4px}
+#board .end-grip{position:absolute;z-index:1;transform:translate(-50%,-50%) rotate(45deg);border:1.6px solid var(--pin);
+  background:var(--panel);padding:0;width:8px;height:8px;min-width:0;min-height:0;border-radius:2px;cursor:grab;touch-action:none}
+.end-grip::before{content:"";position:absolute;inset:-4px}
+#board .end-grip:hover,#board .end-grip:active{background:var(--pin);cursor:grabbing}
+#board[data-reconnect=output] .input .socket{box-shadow:none}
+#board[data-reconnect=output][data-wiring=IMAGES] .output[data-type=IMAGES] .socket{box-shadow:0 0 0 3px var(--socket)}
+#board[data-reconnect=output][data-wiring=MEASUREMENTS] .output[data-type=MEASUREMENTS] .socket{box-shadow:0 0 0 3px var(--socket)}
+#board[data-reconnect=output][data-wiring=OBJECTS] .output[data-type=OBJECTS] .socket{box-shadow:0 0 0 3px var(--socket)}
+#board[data-reconnect=output][data-wiring=RESULTS] .output[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}

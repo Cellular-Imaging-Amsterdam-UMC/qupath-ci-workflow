@@ -114,6 +114,39 @@ try {
         },30);true""")
         Thread.sleep(800)
     }
+    for(def dir:['n','ne','e','se','s','sw','w','nw']){
+        def node="document.querySelector('[data-node=prep]')"
+        def width=js(node+".offsetWidth")
+        def height=js(node+".offsetHeight")
+        simulate('[data-node=prep] .resize.'+dir,dir.contains('w')?-8:8,dir.contains('n')?-8:8)
+        if(dir.contains('w')||dir.contains('e'))assert js(node+".offsetWidth")>width
+        if(dir.contains('n')||dir.contains('s'))assert js(node+".offsetHeight")>height
+    }
+    println 'RESIZE_ALL_OK'
+    def reconnect={String start,String end,String side,String target->
+        js("""setTimeout(()=>{
+            const b=document.querySelector('.end-grip.${side}[data-source=${start}][data-target=${end}]');
+            const port=document.querySelector('[data-node=${target}] .${side}[data-type=IMAGES] .socket');
+            if(!b||!port)return;
+            port.scrollIntoView({block:'center',inline:'center'});
+            const r=port.getBoundingClientRect();
+            b.setPointerCapture=()=>{};
+            const fire=t=>b.dispatchEvent(new PointerEvent(t,{bubbles:true,button:0,clientX:r.left+0.5*r.width,clientY:r.top+0.5*r.height}));
+            fire('pointerdown');fire('pointermove');fire('pointerup');
+        },40);true""")
+        Thread.sleep(800)
+    }
+    reconnect('prep','measure','output','src')
+    assert js("!!document.querySelector('.end-grip[data-source=src][data-target=measure]')")
+    onFx {win.scene.root.lookup('#workflow-undo').fire()}
+    Thread.sleep(600)
+    reconnect('src','prep','input','unfinished')
+    assert js("!!document.querySelector('.end-grip[data-source=src][data-target=unfinished]')")
+    assert js("document.querySelectorAll('.route.point').length")==1
+    onFx {win.scene.root.lookup('#workflow-undo').fire()}
+    Thread.sleep(600)
+    assert js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")
+    println 'RECONNECT_BOTH_OK'
     simulate('[data-node=prep] .grip-size',38,35)
     assert js("document.querySelector('[data-node=prep]').offsetWidth")>340
     simulate('.new-point',6,35)

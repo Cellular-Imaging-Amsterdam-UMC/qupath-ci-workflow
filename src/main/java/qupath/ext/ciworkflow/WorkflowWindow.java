@@ -16,6 +16,7 @@ import qupath.lib.projects.ProjectImageEntry;
 import java.awt.image.BufferedImage;
 import java.io.IOException;
 import java.nio.file.Files;
+import java.nio.file.Path;
 import java.util.*;
 import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
@@ -27,6 +28,12 @@ public final class WorkflowWindow {
     private final Stage stage = new Stage();
     private final Label name = new Label("Untitled");
     private String savedName;
+    private Path viewedRun;
+    private final MenuButton runs=new MenuButton("Runs");
+    private final Button deleteRun=button("Delete run",this::deleteRun);
+    private final Button currentFlow=button("Current workflow",()->returnToCurrent());
+    private final Map<Stage,String> settingsWindows=new IdentityHashMap<>();
+    private String configuring;
     private final Map<String,java.nio.file.Path> previousAnalysis=new LinkedHashMap<>();
     private PreviewSeries restored;
     private int opening;
@@ -63,7 +70,10 @@ public final class WorkflowWindow {
     private final Button back=CiUi.button("Undo"), forward=CiUi.button("Redo");
     private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
         while (change.next()) {
+            for(var window:change.getRemoved())settingsWindows.remove(window);
             for (var window : change.getAddedSubList()) {
+                if(window instanceof Stage child && child.getOwner()==stage && configuring!=null)
+                    settingsWindows.put(child,configuring);
                 if (window instanceof Stage child && child.getOwner() == stage && child.getIcons().isEmpty())
                     WorkflowIcon.apply(child);
             }
@@ -106,6 +116,7 @@ public final class WorkflowWindow {
         rerunAnalysis.setOnAction(event -> guard(this::rerunAnalysis));
         stop.setOnAction(event -> { if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
+            if(viewedRun!=null){QuPathGUI.openInBrowser(viewedRun.toUri().toString());return;}
             var report = active.snapshot();
             if (report.has("output")) QuPathGUI.openInBrowser(java.nio.file.Path.of(report.get("output").getAsString()).toUri().toString());
         }));
@@ -133,7 +144,17 @@ public final class WorkflowWindow {
         back.setOnAction(e -> history(undo,redo));
         forward.setOnAction(e -> history(redo,undo));
         reuse.setTooltip(new Tooltip("Reuse verified project intermediates from this session. Clear to force a fresh run."));
-        var controls = new HBox(6, newButton, load, recent, save, saveAs, arrange, back, forward);
+        runs.setId("workflow-runs");
+        runs.setOnShowing(e->guard(this::refreshRuns));
+        CiUi.decorate(runs);
+        currentFlow.setId("workflow-current");
+        deleteRun.setId("workflow-delete-run");
+        for(var b:List.of(deleteRun,currentFlow))b.managedProperty().bind(b.visibleProperty());
+        deleteRun.setStyle("-fx-text-fill: #db776d;");
+        var controls = new FlowPane(6,4,newButton,load,recent,save,saveAs,
+                new Separator(javafx.geometry.Orientation.VERTICAL),arrange,back,forward,
+                new Separator(javafx.geometry.Orientation.VERTICAL),runs,currentFlow,deleteRun);
+        controls.setPrefWrapLength(450);
         controls.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var header = new VBox(8, identity, controls);
         header.getStyleClass().add("workflow-header");
@@ -154,10 +175,10 @@ public final class WorkflowWindow {
         var scene = new Scene(root, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         CiUi.decorate(recent);
-        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, back, forward, results, stop, rerunAnalysis, help, mcp)) {
+        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, back, forward, runs, currentFlow, deleteRun, results, stop, rerunAnalysis, help, mcp)) {
             b.setTooltip(new Tooltip(b.getText()));
             b.setAccessibleText(b.getText());
-            b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(980))
+            b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(1120))
                     .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
         }
         header.spacingProperty().bind(javafx.beans.binding.Bindings.when(scene.heightProperty().lessThan(540)).then(2).otherwise(9));
@@ -195,6 +216,7 @@ public final class WorkflowWindow {
             resetMetadata();
             javafx.stage.Window.getWindows().removeListener(stepIcons);
             closeStepWindows();
+            settingsWindows.clear();
             unregister();
             idleClose.playFromStart();
         });
@@ -347,6 +369,11 @@ public final class WorkflowWindow {
     }
 
     private void replace(Workflow next, String filename) {
+        replace(next,filename,null);
+    }
+
+    private void replace(Workflow next, String filename,Path snapshot) {
+        viewedRun=snapshot;
         resetMetadata();
         undo.clear(); redo.clear(); baseline=next; memory.clear();
         workflow = next;
@@ -364,17 +391,19 @@ public final class WorkflowWindow {
     private void restoreArchives(Workflow next,String filename){
         var project=gui.getProject();
         var path=project.getPath();
+        var snapshot=viewedRun;
         var previews=new PreviewSeries(next,this::render);
         restored=previews;
         Thread.ofVirtual().name("ci-workflow-archives").start(()->{
             var results=new HashMap<String,java.nio.file.Path>();
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
-            try{refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
+            try{if(snapshot==null)refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
             catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
             for(var step:next.steps()) {
                 if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
                 try {
-                    var archive=WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id());
+                    var archive=snapshot==null ? WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id())
+                            : WorkflowRunDirectory.archive(snapshot,step.id());
                     if(archive!=null)results.put(step.id(),archive);
                 } catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot read archive",ex);}
             }
@@ -386,7 +415,7 @@ public final class WorkflowWindow {
                 for(var step:next.steps()){
                     var archive=results.get(step.id());
                     if(archive!=null)previews.set(step,List.of(),archive,false);
-                    else if(step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
+                    else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
                     else if(refs.containsKey(step.id())){
                         var entries=new ArrayList<ProjectImageEntry<BufferedImage>>();
                         for(var ref:refs.get(step.id())){
@@ -403,7 +432,146 @@ public final class WorkflowWindow {
 
     private void setSavedName(String filename) {
         savedName = filename;
+        runs.setDisable(filename==null || isRunning());
+        currentFlow.setVisible(viewedRun!=null);
+        deleteRun.setVisible(viewedRun!=null);
         name.setText(filename == null ? "Untitled" : filename.replaceFirst("\\.json$", ""));
+    }
+
+    private void refreshRuns() throws IOException {
+        runs.getItems().clear();
+        if(savedName!=null && !isRunning()){
+            var project=project();
+            var filename=savedName;
+            for(var path:WorkflowRunDirectory.history(project.getPath(),filename)){
+                String stamp=path.getFileName().toString().replace('_',' ');
+                String type=Files.exists(path.resolve("error.txt"))?" · Error":
+                        Files.exists(path.resolve("analysis-only.txt"))?" · Analysis only":"";
+                var item=new MenuItem(stamp+type+(path.equals(viewedRun)?"  ✓":""));
+                item.setOnAction(e->guard(()->{
+                    if(project!=gui.getProject() || isRunning() || !discard() || project!=gui.getProject())return;
+                    if(!WorkflowRunDirectory.history(project.getPath(),filename).contains(path))throw new IOException("Run unavailable.");
+                    var snapshot=Workflow.read(path.resolve("workflow.json"));
+                    closeStepWindows();
+                    if(active!=null)active.series.close();
+                    active=null;
+                    restoreImages(snapshot);
+                    replace(snapshot,filename,path);
+                    name.setText(name.getText()+"  ·  "+stamp);
+                    updateProgress();
+                    status.setText("Saved run · Only archived results are shown. Use Save As to work with this version.");
+                }));
+                runs.getItems().add(item);
+            }
+        }
+        if(runs.getItems().isEmpty()){
+            var empty=new MenuItem("No saved runs yet");
+            empty.setDisable(true);
+            runs.getItems().add(empty);
+        }
+    }
+
+    private void returnToCurrent() throws IOException {
+        var file=savedName;
+        if(!isRunning() && discard()){
+            open(file);
+            status.setText("Opened "+file);
+        }
+    }
+
+    private static Map<ProjectImageEntry<BufferedImage>,Set<java.net.URI>> imageSources(Project<BufferedImage> project) throws IOException {
+        var sources=new LinkedHashMap<ProjectImageEntry<BufferedImage>,Set<java.net.URI>>();
+        for(var entry:project.getImageList())sources.put(entry,Set.copyOf(entry.getURIs()));
+        return sources;
+    }
+
+    private boolean confirmRemoval(String filename,Path folder,List<ProjectImageEntry<BufferedImage>> affected) {
+        var confirm=new ButtonType(affected.isEmpty()?"Delete run":"Delete run and images",ButtonBar.ButtonData.OK_DONE);
+        var ask=new Alert(Alert.AlertType.CONFIRMATION,"",ButtonType.CANCEL,confirm);
+        ask.initOwner(stage);
+        ask.setTitle("Delete run");
+        ask.setHeaderText(filename+"  ·  "+folder.getFileName());
+        var message=new Label("Permanently delete the workflow snapshot and all files in this run folder?\n"+folder);
+        message.setWrapText(true);
+        var content=new VBox(10,message);
+        content.setPrefWidth(470);
+        if(!affected.isEmpty()){
+            var warning=new Label(affected.size()+" project image(s) use files in this run. They will be removed from this project, including saved annotations, detections and measurements. Image files inside the run folder will also be deleted.");
+            warning.setWrapText(true);
+            warning.setStyle("-fx-font-weight: bold;");
+            var list=new ListView<String>();
+            list.getItems().setAll(affected.stream().map(e->e.getImageName()+"  ·  ID "+e.getID()).toList());
+            list.setPrefHeight(Math.min(180,affected.size()*30+12));
+            content.getChildren().addAll(warning,list);
+        }
+        ask.getDialogPane().setContent(content);
+        CiUi.decorate(ask.getDialogPane());
+        ((Button)ask.getDialogPane().lookupButton(confirm)).setDefaultButton(false);
+        ((Button)ask.getDialogPane().lookupButton(ButtonType.CANCEL)).setDefaultButton(true);
+        return ask.showAndWait().orElse(ButtonType.CANCEL)==confirm;
+    }
+
+    private void deleteRun() throws Exception {
+        var folder=viewedRun;
+        var project=project();
+        var filename=savedName;
+        if(folder==null || isRunning() || !discard() || project!=gui.getProject() || viewedRun!=folder)return;
+        var path=project.getPath();
+        var sources=imageSources(project);
+        graph.setDisable(true);
+        status.setText("Checking project images…");
+        Thread.ofVirtual().name("ci-delete-run").start(()->{
+            try{
+                if(!WorkflowRunDirectory.history(path,filename).contains(folder))throw new IOException("Run unavailable.");
+                var current=Workflow.read(path,filename);
+                var affected=new ArrayList<ProjectImageEntry<BufferedImage>>();
+                var checked=new HashMap<java.net.URI,Boolean>();
+                for(var source:sources.entrySet())for(var uri:source.getValue()){
+                    if(!checked.containsKey(uri))checked.put(uri,WorkflowRunDirectory.usesRun(folder,uri));
+                    if(checked.get(uri)){affected.add(source.getKey());break;}
+                }
+                boolean confirmed=WorkflowImageObjects.applyOnFx(()->{
+                    if(project!=gui.getProject() || viewedRun!=folder || !stage.isShowing())return false;
+                    if(!confirmRemoval(filename,folder,affected))return false;
+                    if(project!=gui.getProject() || viewedRun!=folder || !stage.isShowing())return false;
+                    if(!sources.equals(imageSources(project)) || !WorkflowRunDirectory.history(path,filename).contains(folder))
+                        throw new IOException("The project or run changed. Review it before deleting.");
+                    closeStepWindows();
+                    if(!affected.isEmpty()){
+                        var viewers=List.copyOf(gui.getViewerManager().getAllViewers());
+                        for(var viewer:viewers){
+                            var data=viewer.getImageData();
+                            if(data!=null && affected.contains(project.getEntry(data)) && data.isChanged())
+                                throw new IOException("Save or close the modified image before deleting the run.");
+                        }
+                        for(var viewer:viewers){
+                            var data=viewer.getImageData();
+                            if(data!=null && affected.contains(project.getEntry(data)))viewer.setImageData(null);
+                        }
+                        project.removeAllImages(affected,true);
+                        project.syncChanges();
+                        gui.refreshProject();
+                    }
+                    status.setText("Deleting run…");
+                    return true;
+                });
+                if(confirmed)WorkflowRunDirectory.delete(path,filename,folder);
+                Platform.runLater(()->{
+                    if(project!=gui.getProject()||viewedRun!=folder)return;
+                    graph.setDisable(false);
+                    if(!confirmed){status.setText("Run kept.");return;}
+                    restoreImages(current);
+                    resetEditor(current,filename);
+                    status.setText("Deleted run "+folder.getFileName()+" · "+affected.size()+" project image(s) removed.");
+                });
+            }catch(Exception ex){
+                Platform.runLater(()->{
+                    if(project!=gui.getProject()||viewedRun!=folder)return;
+                    graph.setDisable(false);
+                    status.setText("Could not complete deletion. "+detail(ex));
+                });
+            }
+        });
     }
 
     private void changed(Workflow next, String id) {
@@ -501,14 +669,25 @@ public final class WorkflowWindow {
         changed(new Workflow(1, list, workflow.links()), id);
     }
 
-    private void connect(String from, String to, Workflow.Port port) {
+    private void connect(String from,String to,Workflow.Port port,Workflow.Link old) {
+        if(isRunning())return;
         if (!workflow.step(from).outputs().contains(port) || !workflow.step(to).kind().inputs().contains(port))
             throw new IllegalArgumentException("Connect ports with the same data type.");
         if (workflow.step(to).kind() == Workflow.Kind.OMERO_RESULTS && workflow.step(from).kind() != Workflow.Kind.ANALYSIS)
             throw new IllegalArgumentException("Connect Results from CI Analysis to Send to OMERO.");
         var list = new ArrayList<>(workflow.links());
-        list.add(new Workflow.Link(from, to, port));
-        changed(new Workflow(1, workflow.steps(), list), to);
+        var next=new Workflow.Link(from,to,port);
+        var layout=workflow.editor();
+        if(old==null)list.add(next);
+        else {
+            int index=list.indexOf(old);
+            if(index<0 || old.port()!=port || !old.source().equals(from) && !old.target().equals(to))
+                throw new IllegalArgumentException("Connection changed. Please try again.");
+            list.set(index,next);
+            var points=layout.routes().get(CanvasLayout.key(old));
+            if(points!=null)layout=layout.route(CanvasLayout.key(next),points);
+        }
+        commitEdit(new Workflow(1,workflow.steps(),list,layout),to);
     }
 
     private void removeStep(String id) {
@@ -522,9 +701,12 @@ public final class WorkflowWindow {
         dialog.setTitle("Remove workflow step");
         dialog.initOwner(stage);
         CiUi.decorate(dialog.getDialogPane());
-        if (dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK)
+        if (dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
+            for(var child:List.copyOf(settingsWindows.keySet()))
+                if(id.equals(settingsWindows.get(child)))child.hide();
             changed(new Workflow(1, workflow.steps().stream().filter(value -> !value.id().equals(id)).toList(),
                     workflow.links().stream().filter(link -> !links.contains(link)).toList()), null);
+        }
     }
 
     private void updateStep(String id, java.util.function.UnaryOperator<Workflow.Step> update) {
@@ -608,10 +790,20 @@ public final class WorkflowWindow {
     }
 
     private void configure(String id) throws Exception {
+        var previous=configuring;
+        configuring=id;
+        try{configureStep(id);}
+        finally{configuring=previous;}
+    }
+
+    private void configureStep(String id) throws Exception {
         if (isRunning()) throw new IllegalStateException("Stop the run before editing settings.");
         var step = workflow.step(id);
         if (!WorkflowRun.available(step.kind(), gui)) throw new IllegalStateException(WorkflowRun.missingExtension(step.kind()));
-        if (step.kind() == Workflow.Kind.INPUT) { chooseImages(step); return; }
+        if (step.kind() == Workflow.Kind.INPUT) {
+            if(viewedRun!=null)throw new IllegalStateException("Use Save As before changing the project image selection.");
+            chooseImages(step); return;
+        }
         var entry = images.isEmpty() ? null : images.getFirst();
         var previousInputs = active != null && step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                 ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
@@ -662,7 +854,7 @@ public final class WorkflowWindow {
             if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
                 if (step.kind().producesProjectImages() && step.settings().has(Workflow.KEEP_OUTPUT))
                     settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
-                boolean saveSettings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && savedName != null && !dirty;
+                boolean saveSettings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && viewedRun==null && savedName != null && !dirty;
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
                 if (saveSettings) save(false);
             }
@@ -670,6 +862,7 @@ public final class WorkflowWindow {
     }
 
     private java.nio.file.Path interactiveArchive(Project<BufferedImage> project, String id) throws IOException {
+        if(viewedRun!=null)return WorkflowRunDirectory.archive(viewedRun,id);
         var current = active == null ? null : active.resultsArchive(id);
         if (current != null || savedName == null) return current;
         return WorkflowRunDirectory.latestAnalysisArchive(project.getPath(), savedName, id);
@@ -693,8 +886,8 @@ public final class WorkflowWindow {
         if (isRunning()) throw new IllegalStateException("Finish or stop the run before saving the editor.");
         var current = project();
         var filename = savedName;
-        if (chooseName || filename == null) {
-            var dialog = new TextInputDialog(filename == null ? "" : name.getText());
+        if (chooseName || filename == null || viewedRun!=null) {
+            var dialog = new TextInputDialog(filename == null ? "" : viewedRun==null?name.getText():WorkflowRunDirectory.name(filename)+" copy");
             dialog.initOwner(stage);
             dialog.setTitle(chooseName ? "Save workflow as" : "Save workflow");
             dialog.setHeaderText("Name this workflow");
@@ -717,7 +910,9 @@ public final class WorkflowWindow {
         }
         workflow.save(current.getPath(), filename);
         baseline=workflow;
+        viewedRun=null;
         setSavedName(filename);
+        updateProgress();
         dirty = false;
         WorkflowRecent.remember(current.getPath(), filename);
         status.setText("Saved " + filename);
@@ -862,6 +1057,7 @@ public final class WorkflowWindow {
     }
 
     private void start(Workflow graph, String workflowName, List<ProjectImageEntry<BufferedImage>> entries) {
+        if (viewedRun!=null)throw new IllegalStateException("Return to the current workflow before running.");
         if (isRunning()) throw new IllegalStateException("A workflow is already running.");
         var project = project();
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
@@ -879,7 +1075,7 @@ public final class WorkflowWindow {
         run.setDisable(isRunning());
         stop.setDisable(!isRunning());
         var state = active == null ? new JsonObject() : active.snapshot();
-        results.setDisable(!state.has("output") || isRunning());
+        results.setDisable(viewedRun==null && (!state.has("output") || isRunning()));
         overall.setProgress(state.has("overall") ? state.get("overall").getAsDouble() : 0);
         if (state.has("state")) {
             String detail = state.get("message").getAsString();
@@ -901,7 +1097,8 @@ public final class WorkflowWindow {
         var first = problems.values().stream().flatMap(List::stream)
                 .filter(issue -> issue.level().equals("error")).findFirst().orElse(null);
         var needsImages = workflow.has(Workflow.Kind.INPUT) && images.isEmpty();
-        run.setDisable(isRunning() || needsImages || first != null);
+        runs.setDisable(savedName==null || isRunning());
+        run.setDisable(viewedRun!=null || isRunning() || needsImages || first != null);
         run.setTooltip(needsImages ? new Tooltip("Choose project images first.") :
                 first == null ? null : new Tooltip(first.message()));
         if (endpoint == null) return;
@@ -995,7 +1192,10 @@ public final class WorkflowWindow {
             case "box" -> {
                 var id=workflow.step(args.get(1).getAsString()).id();
                 var box=new CanvasLayout.Box(args.get(2).getAsBoolean(),args.get(3).getAsInt(),args.get(4).getAsInt());
-                commitEdit(workflow.view(workflow.editor().box(id,box)),id);
+                var steps=workflow.steps();
+                if(args.size()==7 && !isRunning())steps=steps.stream().map(s->s.id().equals(id)
+                        ?new Workflow.Step(id,s.kind(),position(args.get(5)),position(args.get(6)),s.settings(),s.bypass()):s).toList();
+                commitEdit(new Workflow(1,steps,workflow.links(),workflow.editor().box(id,box)),id);
                 if(series()!=null) series().toggle(id,box.preview());
             }
             case "route" -> {
@@ -1003,6 +1203,7 @@ public final class WorkflowWindow {
                 commitEdit(workflow.view(workflow.editor().route(args.get(1).getAsString(),points)),selection);
             }
             case "until" -> {
+                if(viewedRun!=null)throw new IllegalStateException("Use Save As before running a historical version.");
                 var partial=workflow.through(args.get(1).getAsString());
                 start(partial,name.getText(),partial.has(Workflow.Kind.INPUT)?selectedImages():List.of());
             }
@@ -1010,7 +1211,11 @@ public final class WorkflowWindow {
             case "configure" -> configure(args.get(1).getAsString());
             case "results" -> openResults(args.get(1).getAsString());
             case "add" -> add(Workflow.Kind.valueOf(args.get(1).getAsString()), position(args.get(2)), position(args.get(3)));
-            case "wire" -> connect(args.get(1).getAsString(), args.get(2).getAsString(), Workflow.Port.valueOf(args.get(3).getAsString()));
+            case "wire","rewire" -> {
+                var port=Workflow.Port.valueOf(args.get(3).getAsString());
+                var old=args.size()==6?new Workflow.Link(args.get(4).getAsString(),args.get(5).getAsString(),port):null;
+                connect(args.get(1).getAsString(),args.get(2).getAsString(),port,old);
+            }
             case "unwire" -> {
                 var link = new Workflow.Link(args.get(1).getAsString(), args.get(2).getAsString(),
                         Workflow.Port.valueOf(args.get(3).getAsString()));

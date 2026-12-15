@@ -144,6 +144,7 @@ final class WorkflowRun {
             synchronized (this) {
                 output = WorkflowRunDirectory.create(project.getPath(), workflowName, started);
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
+                if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Analysis using previous measurements.");
             }
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             var plateSteps = new java.util.HashSet<String>();
@@ -316,6 +317,9 @@ final class WorkflowRun {
                 Path picture=analysisResults.get(id);
                 preview(step,result.isEmpty() ? selected.values() : result,picture);
                 if(pass!=null)pass.store(step,List.copyOf(selected.values()),result);
+                // Object-only adapters often have no files. Never remove populated output folders.
+                if(step.kind()==Workflow.Kind.SEGMENTATION || step.kind()==Workflow.Kind.PIXELS)
+                    try{Files.deleteIfExists(folder);}catch(java.io.IOException ignored){}
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";

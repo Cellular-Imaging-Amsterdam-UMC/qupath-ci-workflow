@@ -33,6 +33,60 @@ final class WorkflowRunDirectory {
         }
     }
 
+    static java.util.List<Path> history(Path project,String filename) throws IOException {
+        var root=Workflow.projectDirectory(project);
+        var flow=root.resolve(name(filename));
+        var runs=flow.resolve("runs");
+        if(!regularFolder(flow)||!regularFolder(runs))return java.util.List.of();
+        try(var stream=Files.list(runs)){
+            return stream.filter(p->p.getFileName().toString().matches("\\d{4}-\\d\\d-\\d\\d_\\d\\d-\\d\\d-\\d\\d-\\d{3}(-\\d+)?"))
+                    .filter(WorkflowRunDirectory::regularFolder)
+                    .filter(p->Files.isRegularFile(p.resolve("workflow.json"),LinkOption.NOFOLLOW_LINKS))
+                    .sorted(Comparator.reverseOrder()).toList();
+        }
+    }
+
+    private static boolean regularFolder(Path p) {
+        try {
+            return Files.isDirectory(p,LinkOption.NOFOLLOW_LINKS) && p.toRealPath().equals(p);
+        } catch(IOException ex){return false;}
+    }
+
+    static Path archive(Path folder,String step) {
+        var sub=folder.resolve(step);
+        var zip=sub.resolve("analysis.zip");
+        return folder.equals(sub.getParent()) && regularFolder(sub)
+                && Files.isRegularFile(zip,LinkOption.NOFOLLOW_LINKS) ? zip : null;
+    }
+
+    static boolean usesRun(Path run, java.net.URI uri) throws IOException {
+        if(!"file".equalsIgnoreCase(uri.getScheme()))return false;
+        var file=Path.of(uri).toAbsolutePath().normalize();
+        return file.startsWith(run) || Files.exists(file) && file.toRealPath().startsWith(run);
+    }
+
+    static void delete(Path project,String filename,Path run) throws IOException {
+        if(!history(project,filename).contains(run))throw new IOException("This run is no longer available.");
+        var snapshot=run.resolve("workflow.json");
+        // Never follow a link or junction, even if the directory came from another machine.
+        Files.walkFileTree(run,new SimpleFileVisitor<>(){
+            @Override public FileVisitResult preVisitDirectory(Path p,java.nio.file.attribute.BasicFileAttributes a)throws IOException{
+                if(!regularFolder(p))throw new IOException("Unexpected linked directory in run.");
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult visitFile(Path p,java.nio.file.attribute.BasicFileAttributes a)throws IOException{
+                if(!p.equals(snapshot))Files.delete(p);
+                return FileVisitResult.CONTINUE;
+            }
+            @Override public FileVisitResult postVisitDirectory(Path p,IOException error)throws IOException{
+                if(error!=null)throw error;
+                if(p.equals(run))Files.delete(snapshot);
+                if(!p.equals(snapshot))Files.delete(p);
+                return FileVisitResult.CONTINUE;
+            }
+        });
+    }
+
     static Path latestAnalysisArchive(Path project, String workflowName, String stepId) throws IOException {
         return latestFile(project,workflowName,stepId,"analysis.zip");
     }

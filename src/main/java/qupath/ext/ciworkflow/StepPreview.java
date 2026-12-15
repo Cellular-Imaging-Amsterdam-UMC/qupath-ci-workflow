@@ -9,13 +9,33 @@ import java.util.zip.ZipFile;
 import javax.imageio.ImageIO;
 
 final class StepPreview {
-    static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input) throws Exception {
+    record Chart(String title,String path) {}
+
+    static java.util.List<Chart> charts(Path archive) throws IOException {
+        try(var zip=new ZipFile(archive.toFile())){
+            var run=zip.getEntry("run.json");
+            if(run==null || run.getSize()<0 || run.getSize()>2_000_000)return java.util.List.of();
+            var charts=new java.util.ArrayList<Chart>();
+            try(var in=new InputStreamReader(zip.getInputStream(run),java.nio.charset.StandardCharsets.UTF_8)){
+                var json=com.google.gson.JsonParser.parseReader(in).getAsJsonObject();
+                if(json.has("artifacts"))for(var item:json.getAsJsonArray("artifacts")){
+                    var a=item.getAsJsonObject();
+                    if(!a.has("path")||!a.has("kind")||!"plot".equals(a.get("kind").getAsString()))continue;
+                    var path=a.get("path").getAsString();
+                    if(path.endsWith(".png"))charts.add(new Chart(a.has("title")?a.get("title").getAsString():"Plot",path));
+                }
+            }
+            return java.util.List.copyOf(charts);
+        }
+    }
+
+    static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input, String plot) throws Exception {
         BufferedImage image=null;
         if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
             image=ImageIO.read(archive.toFile());
         } else if (archive!=null && Files.isRegularFile(archive)) {
             try(var zip=new ZipFile(archive.toFile())) {
-                var png=zip.stream().filter(z->z.getName().endsWith(".png") && z.getSize()>0 && z.getSize()<16_000_000).findFirst();
+                var png=zip.stream().filter(z->(plot==null || plot.equals(z.getName())) && z.getName().endsWith(".png") && z.getSize()>0 && z.getSize()<16_000_000).findFirst();
                 if(png.isPresent())try(var in=zip.getInputStream(png.get());var data=ImageIO.createImageInputStream(in)){
                     var readers=ImageIO.getImageReaders(data);
                     if(readers.hasNext()){

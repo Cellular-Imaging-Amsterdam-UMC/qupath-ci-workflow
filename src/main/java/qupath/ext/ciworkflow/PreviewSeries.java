@@ -15,6 +15,8 @@ final class PreviewSeries {
     private record Picture(Request request,byte[] jpeg) {}
     private final Map<String,Frame> frames=new LinkedHashMap<>();
     private final Set<String> enabled=new HashSet<>();
+    private final Map<String,java.util.List<StepPreview.Chart>> charts=new HashMap<>();
+    private final Map<String,Integer> plotIndex=new HashMap<>();
     private final Map<String,Request> current=new HashMap<>();
     private final Map<String,Picture> pictures=new HashMap<>();
     private final Map<String,Request> pending=new LinkedHashMap<>();
@@ -66,6 +68,13 @@ final class PreviewSeries {
 
     synchronized void set(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input){
         if(closed)return;
+        if(step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS || step.kind()==Workflow.Kind.ANALYSIS){
+            // A measurement connection carries entries, but these are never a plot.
+            if(archive==null)return;
+            entries=List.of();
+            charts.remove(step.id());
+            plotIndex.remove(step.id());
+        }
         var frame=new Frame(step,List.copyOf(entries),archive,input);
         frames.put(step.id(),frame);
         if(enabled.contains(step.id()))request(step.id());
@@ -89,7 +98,16 @@ final class PreviewSeries {
 
     synchronized void select(String id,int index){
         var frame=frames.get(id);
-        if(frame==null||closed||frame.entries.isEmpty()||frame.archive!=null)return;
+        if(frame==null||closed)return;
+        if(frame.archive!=null){
+            var list=charts.get(id);
+            if(list!=null && !list.isEmpty()){
+                plotIndex.put(id,Math.clamp(index,0,list.size()-1));
+                request(id);
+            }
+            return;
+        }
+        if(frame.entries.isEmpty())return;
         follow=index<0;
         if(follow){
             var live=frames.values().stream().filter(f->f.input&&!f.entries.isEmpty()).findFirst().orElse(frame);
@@ -105,7 +123,7 @@ final class PreviewSeries {
 
     private void request(String id){
         var frame=frames.get(id);
-        int index=0;
+        int index=plotIndex.getOrDefault(id,0);
         if(frame.archive==null && !frame.entries.isEmpty()){
             index=Math.min(selectedIndex,frame.entries.size()-1);
             if(selectedId!=null&&!selectedId.equals(frame.entries.get(index).getID())){
@@ -133,7 +151,14 @@ final class PreviewSeries {
             byte[] data=null;
             try {
                 var entry=frame.entries.isEmpty()?null:frame.entries.get(request.index);
-                data=StepPreview.render(entry,frame.archive,frame.step,input);
+                String plot=null;
+                if(frame.step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS||frame.step.kind()==Workflow.Kind.ANALYSIS){
+                    var list=StepPreview.charts(frame.archive);
+                    synchronized(this){if(current.get(id)==request&&!closed)charts.put(id,list);}
+                    if(request.index<list.size())plot=list.get(request.index).path();
+                }
+                if(entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)
+                    data=StepPreview.render(entry,frame.archive,frame.step,input,plot);
             } catch(Exception|LinkageError ex){
                 org.slf4j.LoggerFactory.getLogger(PreviewSeries.class).debug("Cannot preview {}",id,ex);
             }
@@ -159,9 +184,11 @@ final class PreviewSeries {
             var pic=pictures.get(id);
             var view=new JsonObject();
             boolean plot=f.archive!=null;
-            view.addProperty("count",plot?1:f.entries.size());
+            var items=charts.getOrDefault(id,List.of());
+            view.addProperty("plot",plot);
+            view.addProperty("count",plot?items.size():f.entries.size());
             view.addProperty("index",req.index);
-            view.addProperty("name",plot?"Analysis plot":f.entries.isEmpty()?"":f.entries.get(req.index).getImageName());
+            view.addProperty("name",plot?(req.index<items.size()?items.get(req.index).title():"Analysis plot"):f.entries.isEmpty()?"":f.entries.get(req.index).getImageName());
             var channel=StepPreview.channel(f.step);
             if(channel!=null)view.addProperty("channel",channel);
             view.addProperty("follow",follow);
