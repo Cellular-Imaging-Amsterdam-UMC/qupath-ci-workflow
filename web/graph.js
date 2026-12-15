@@ -57,7 +57,13 @@ function send(route, body) {
 function command(...args) {
   send('command', JSON.stringify(args)).catch(() => message('QuPath connection unavailable.'));
 }
-function message(text) { caption.textContent = text; }
+let hideMessage;
+function message(text) {
+  clearTimeout(hideMessage);
+  caption.textContent=caption.title=text;
+  caption.parentElement.classList.toggle('has-message',!!text);
+  if(text && !wire)hideMessage=setTimeout(()=>message(''),6000);
+}
 
 function element(tag, cls, text) {
   const node = document.createElement(tag);
@@ -89,6 +95,7 @@ function pictogram(kind, size=18) {
   g.lineCap='round'; g.lineJoin='round';
   switch(kind){
     case 'workflow': line(6,12,12,12,12,6,18,6);line(12,12,12,18,18,18);for(const [x,y] of [[6,12],[18,6],[18,18]])g.fillRect(x-2,y-2,4,4);break;
+    case 'play': g.beginPath();g.moveTo(8,5);g.lineTo(19,12);g.lineTo(8,19);g.closePath();g.fill();break;
     case 'eye': g.beginPath();g.moveTo(3,12);g.quadraticCurveTo(12,0,21,12);g.quadraticCurveTo(12,24,3,12);g.stroke();circle(12,12,2.4,true);break;
     case 'guide': circle(12,12,8);g.beginPath();g.arc(12,10,2.4,Math.PI,2.35*Math.PI);g.lineTo(12,13.7);g.stroke();circle(12,16,1,true);break;
     case 'trash': line(6,7,18,7);line(9,5,15,5);line(8,9,9,19,15,19,16,9);line(11,10,11,16);line(13,10,13,16);break;
@@ -176,7 +183,8 @@ zoomOut.addEventListener('click', () => setZoom(zoom / 1.2));
 zoomReset.addEventListener('click', () => setZoom(1));
 document.querySelector('#zoom-fit').addEventListener('click', fitGraph);
 viewport.addEventListener('wheel', event => {
-  if (!event.deltaY || event.shiftKey) return;
+  const table=event.target.closest('.metrics');
+  if (!event.deltaY || event.shiftKey || table && table.scrollHeight>table.clientHeight) return;
   event.preventDefault();
   const bounds = viewport.getBoundingClientRect();
   autoFit=false;
@@ -439,7 +447,7 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
-  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.grip-size,.browse-preview') && model.run?.state === 'Running';
+  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.browse-preview') && model.run?.state === 'Running';
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
@@ -477,10 +485,10 @@ function endpointGrip(edge,side){
     if(e.button!==0||running())return;
     e.preventDefault();e.stopPropagation();
     handle.setPointerCapture(e.pointerId);
-    wire={edge,side,port:edge.sourceOutput,point:intrinsic(e)};
+    wire={edge,side,port:edge.sourceOutput,point:intrinsic(e),startX:e.clientX,startY:e.clientY};
     board.dataset.wiring=wire.port;
     board.dataset.reconnect=side;
-    message('Move the '+(output?'source':'destination')+' to another '+ports[wire.port][0]+' '+side+' · Esc cancels');
+    message('Move the '+(output?'source':'destination')+' to another '+ports[wire.port][0]+' '+side+' · Drop on empty canvas to disconnect · Esc cancels');
     paint();
   });
   board.append(handle);
@@ -496,7 +504,7 @@ function clearWire() {
   delete board.dataset.reconnect;
   wire=null;
   delete board.dataset.wiring;
-  message('Drag between ports of the same type, or select an output and then an input.');
+  message('');
   drawEdges();
 }
 function finishWire(node,port) {
@@ -554,9 +562,15 @@ viewport.addEventListener('pointerup',event => {
   }
   if (wire?.point) {
     if(wire.edge){
-      const hit=document.elementFromPoint(event.clientX,event.clientY)?.closest('.socket')?.dataset;
-      const {edge,port,side}=wire;
+      const dest=document.elementFromPoint(event.clientX,event.clientY);
+      const hit=dest?.closest('.socket')?.dataset;
+      const {edge,port,side,startX,startY}=wire;
       clearWire();
+      // A click, Escape, an incompatible port or a drop on a card preserves the old connection.
+      if([board,surface].includes(dest) && Math.hypot(event.clientX-startX,event.clientY-startY)>=7){
+        command('unwire',edge.source,edge.target,port);
+        return;
+      }
       if(!hit || hit.side!==side || hit.port!==port)return;
       const a=side==='output'?hit.step:edge.source, b=side==='input'?hit.step:edge.target;
       if(a!==b && (a!==edge.source || b!==edge.target))command('rewire',a,b,port,edge.source,edge.target);
@@ -698,6 +712,7 @@ async function render(raw) {
   wire=null;
   delete board.dataset.wiring;
   delete board.dataset.reconnect;
+  message('');
   const firstPaint=!model || model.session!==next.session;
   if(firstPaint){picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
@@ -812,31 +827,54 @@ function updateFold(card,n){
   card.dataset.quality=progress.some(v=>v?.state==='Failed')||n.fold.some(c=>c.issues.some(i=>i.level==='error'))?'error':n.fold.some(c=>c.issues.length)?'warning':'';
   for(const btn of card.querySelectorAll('button'))btn.disabled=running();
 }
+function updateMetrics(container,view){
+  container.hidden=!view?.rows?.length;
+  if(container.hidden || container.dataset.key===view.tableKey)return;
+  container.dataset.key=view.tableKey;
+  const table=element('table');
+  const head=table.createTHead().insertRow();
+  for(const name of ['Measurement','n','Mean'])head.append(element('th','',name));
+  const body=table.createTBody();
+  for(const row of view.rows){
+    const tr=body.insertRow();
+    const mean=row.flag?(row.mean*100).toFixed(2)+'%':Number(row.mean.toPrecision(4)).toString();
+    for(const text of [row.name,String(row.n),mean]){
+      const cell=tr.insertCell();
+      cell.title=cell.textContent=text;
+    }
+  }
+  container.replaceChildren(table);
+  container.scrollTop=0;
+}
+
 function updatePreview(card,n){
   const area=card.querySelector('.preview');
   if(!area)return;
   const image=area.querySelector('img');
   const view=model.previews?.[n.id];
   const src=view?.url;
+  const metrics=area.querySelector('.metrics');
+  updateMetrics(metrics,view);
+  area.classList.toggle('previous',!!view?.previous);
   if(!src) image.removeAttribute('src');
   else if(image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
   const caption=area.querySelector('small');
-  caption.textContent=!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
+  caption.textContent=view?.previous?'Previous · '+view.name:!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
-  image.nextElementSibling.hidden=!!src;
-  image.nextElementSibling.textContent=view?.loading?'Loading…':running()?'Waiting for output…':view?'No preview available':'Preview on next run';
+  image.nextElementSibling.hidden=!!src || !metrics.hidden;
+  image.nextElementSibling.textContent=view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
   const strip=card.querySelector('.preview-nav');
-  strip.hidden=!view || view.count<2;
+  strip.hidden=!view || view.previous || view.count<2;
   if(!view)return;
-  area.title=view.name+(view.plot?'':' · Z1, T1 · thumbnail for display');
+  area.title=view.name+(view.plot?'':view.rows?' · n = measured objects · flags shown as percentages':' · Z1, T1 · thumbnail for display');
   const field=strip.querySelector('input');
   if(document.activeElement!==field)field.value=String(view.index+1);
   field.max=view.count;
   strip.querySelector('.total').textContent='/ '+view.count;
   const title=strip.querySelector('.field-name');
   title.title=title.textContent=view.name;
-  strip.querySelector('.live').hidden=view.plot||!running();
+  strip.querySelector('.live').hidden=view.plot||!running()||(!view.input && model.run?.steps?.[n.id]?.state!=='Running' && n.kind!=='INPUT');
   if(view.plot){
     field.title='Jump to plot';
     field.setAttribute('aria-label','Plot number');
@@ -882,26 +920,27 @@ function addControls(card,n){
   if(!n.fold){
     const canPreview=!['SAVE_RESULTS','OMERO_RESULTS','EXPORT'].includes(n.kind);
     if(canPreview) {
-      const eye=button('eye','Toggle linked field preview or analysis plot',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
+      const eye=button('eye','Toggle preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
-      if(!group)eye.append(element('span','','Preview'));
       controls.append(eye);
     }
     if(!['INPUT','HCS_PLATE'].includes(n.kind)){
-      const until=mini('▶ Until here','Run this step and only its upstream dependencies',()=>command('until',n.id),'until');
+      const until=button('play','Run this step and its upstream dependencies',()=>command('until',n.id),'mini until');
+      until.append(element('span','','Run until here'));
       controls.append(until);
     }
     if(box.preview){
       const area=element('div','preview');
       const photo=element('img');photo.alt='Last output · '+n.label;
       area.title='Step preview';
-      area.append(photo,element('span'),element('small'));
+      const metrics=element('div','metrics');
+      metrics.hidden=true;
+      area.append(photo,element('span'),element('small'),metrics);
       area.style.height=(135+box.extra)+'px';
       card.append(area,previewControls(n));
     }else if(box.extra){
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
     }
-    const grip=mini('◢','Drag to enlarge · double-click for default size',()=>{},'grip-size');
     function resize(handle,dir){
       handle.addEventListener('dblclick',()=>command('box',n.id,box.preview,width,0));
       handle.addEventListener('pointerdown',e=>{
@@ -911,14 +950,12 @@ function addControls(card,n){
         shaping={dir,box,n,card,x:e.clientX,y:e.clientY};
       });
     }
-    resize(grip,'se');
     for(const dir of ['n','ne','e','se','s','sw','w','nw']){
       const handle=element('span','resize '+dir);
       handle.addEventListener('click',e=>e.stopPropagation());
       resize(handle,dir);
       card.append(handle);
     }
-    controls.append(grip);
   }
   card.append(controls);
 }

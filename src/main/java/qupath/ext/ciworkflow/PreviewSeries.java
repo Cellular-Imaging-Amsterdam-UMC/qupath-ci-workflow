@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class PreviewSeries {
     private record Frame(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input) {}
     private record Request(Frame frame,int index,long serial) {}
-    private record Picture(Request request,byte[] jpeg) {}
+    private record Picture(Request request,byte[] jpeg,List<MeasurementPreview.Row> rows) {}
+    private final Set<String> previous=new HashSet<>();
+    private final Map<String,Integer> liveIndex=new HashMap<>();
     private final Map<String,Frame> frames=new LinkedHashMap<>();
     private final Set<String> enabled=new HashSet<>();
     private final Map<String,java.util.List<StepPreview.Chart>> charts=new HashMap<>();
@@ -22,6 +24,7 @@ final class PreviewSeries {
     private final Map<String,Request> pending=new LinkedHashMap<>();
     private final String token=UUID.randomUUID().toString();
     private final Runnable changed;
+    private final Workflow graph;
     private boolean working,closed,follow=true;
     private long serial;
     private long lastFollow;
@@ -31,13 +34,14 @@ final class PreviewSeries {
 
     PreviewSeries(Workflow workflow,Runnable changed) {
         this.changed=changed;
+        this.graph=workflow;
         workflow.editor().boxes().forEach((id,box)->{if(box.preview())enabled.add(id);});
     }
 
     synchronized void save(java.nio.file.Path folder) {
         var index=new LinkedHashMap<String,Object>();
         frames.forEach((id,f)->{
-            if(!f.input && f.archive==null && !f.entries.isEmpty())
+            if(!previous.contains(id) && !f.input && f.archive==null && !f.entries.isEmpty())
                 index.put(id,f.entries.stream().map(e->List.of(e.getID(),e.getImageName())).toList());
         });
         if(index.isEmpty())return;
@@ -48,11 +52,39 @@ final class PreviewSeries {
         }
     }
 
-    synchronized void copyImagesTo(PreviewSeries next){
+    // Pin the last completed display for inactive cards. These are never execution inputs.
+    synchronized void carryTo(PreviewSeries next,Workflow editor){
         next.selectedId=selectedId;
         next.selectedIndex=selectedIndex;
         next.follow=follow;
-        for(var f:frames.values())if(f.archive==null&&!f.input)next.set(f.step,f.entries,null,false);
+        for(var step:editor.steps()){
+            String id=step.id();
+            var box=editor.editor().boxes().get(id);
+            if(box==null || !box.preview())continue;
+            next.enabled.add(id);
+            var pic=pictures.get(id);
+            if(pic==null || pic.request.frame.input || pic.request.frame.step.kind()!=step.kind())continue;
+            next.previous.add(id);
+            next.frames.put(id,pic.request.frame);
+            next.current.put(id,pic.request);
+            next.pictures.put(id,pic);
+            next.serial=Math.max(next.serial,pic.request.serial);
+            if(charts.containsKey(id))next.charts.put(id,charts.get(id));
+            if(plotIndex.containsKey(id))next.plotIndex.put(id,plotIndex.get(id));
+        }
+    }
+
+    synchronized void reuse(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries){
+        var id=step.id();
+        var frame=frames.get(id);
+        if(previous.remove(id) && frame!=null && frame.step.settings().equals(step.settings())
+                && frame.entries.equals(entries) && current.containsKey(id))return;
+        set(step,entries,null,false);
+    }
+
+    synchronized void copyImagesTo(PreviewSeries next){
+        carryTo(next,next.graph);
+        for(var f:frames.values())if(f.archive==null&&!f.input&&!previous.contains(f.step.id()))next.reuse(f.step,f.entries);
     }
 
     synchronized void close(){
@@ -61,9 +93,12 @@ final class PreviewSeries {
     }
 
     synchronized void toggle(String id,boolean show){
-        if(!show){enabled.remove(id);pending.remove(id);pictures.remove(id);current.remove(id);return;}
-        enabled.add(id);
-        if(frames.containsKey(id)) request(id);
+        if(!show){
+            enabled.remove(id);pending.remove(id);
+            if(!previous.contains(id)){pictures.remove(id);current.remove(id);}
+            return;
+        }
+        if(enabled.add(id) && frames.containsKey(id) && !previous.contains(id)) request(id);
     }
 
     synchronized void set(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input){
@@ -75,6 +110,7 @@ final class PreviewSeries {
             charts.remove(step.id());
             plotIndex.remove(step.id());
         }
+        previous.remove(step.id());
         var frame=new Frame(step,List.copyOf(entries),archive,input);
         frames.put(step.id(),frame);
         if(enabled.contains(step.id()))request(step.id());
@@ -89,16 +125,16 @@ final class PreviewSeries {
         long now=System.nanoTime();
         if(n<frame.entries.size()&&now-lastFollow<800_000_000L)return;
         lastFollow=now;
-        if(frame.step.kind()==Workflow.Kind.SEGMENTATION||frame.step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
+        if(frame.step.kind()==Workflow.Kind.SEGMENTATION||MeasurementPreview.supports(frame.step)){
             completed.put(id,n);
         }
-        choose(frame,n-1);
+        followActive(frame,n-1);
     }
     private final Map<String,Integer> completed=new HashMap<>();
 
     synchronized void select(String id,int index){
         var frame=frames.get(id);
-        if(frame==null||closed)return;
+        if(frame==null||closed||previous.contains(id))return;
         if(frame.archive!=null){
             var list=charts.get(id);
             if(list!=null && !list.isEmpty()){
@@ -111,14 +147,30 @@ final class PreviewSeries {
         follow=index<0;
         if(follow){
             var live=frames.values().stream().filter(f->f.input&&!f.entries.isEmpty()).findFirst().orElse(frame);
-            choose(live,Math.max(0,completed.getOrDefault(live.step.id(),1)-1));
+            followActive(live,Math.max(0,completed.getOrDefault(live.step.id(),1)-1));
         }else choose(frame,Math.clamp(index,0,frame.entries.size()-1));
+    }
+
+    private void followActive(Frame frame,int position){
+        var sourceId=frame.entries.get(position).getID();
+        for(var f:frames.values()){
+            String id=f.step.id();
+            if(previous.contains(id) || f!=frame && f.step.kind()!=Workflow.Kind.INPUT)continue;
+            int index=position;
+            if(f!=frame){
+                index=-1;
+                for(int i=0;i<f.entries.size();i++)if(sourceId.equals(f.entries.get(i).getID())){index=i;break;}
+                if(index<0)continue; // No known correspondence after an image transformation.
+            }
+            liveIndex.put(id,index);
+            if(enabled.contains(id))request(id);
+        }
     }
 
     private void choose(Frame frame,int position){
         selectedId=frame.entries.get(position).getID();
         selectedIndex=position;
-        for(var id:enabled)if(frames.containsKey(id))request(id);
+        for(var id:enabled)if(frames.containsKey(id)&&!previous.contains(id))request(id);
     }
 
     private void request(String id){
@@ -130,6 +182,8 @@ final class PreviewSeries {
                 for(int i=0;i<frame.entries.size();i++)if(selectedId.equals(frame.entries.get(i).getID())){index=i;break;}
             }
         }
+        if(follow && frame.archive==null && !frame.entries.isEmpty() && liveIndex.containsKey(id))
+            index=Math.min(frame.entries.size()-1,liveIndex.get(id));
         var old=current.get(id);
         if(old!=null && old.frame==frame && old.index==index && !frame.input)return;
         var req=new Request(frame,index,++serial);
@@ -149,6 +203,7 @@ final class PreviewSeries {
             }
             var frame=request.frame;
             byte[] data=null;
+            List<MeasurementPreview.Row> rows=null;
             try {
                 var entry=frame.entries.isEmpty()?null:frame.entries.get(request.index);
                 String plot=null;
@@ -157,14 +212,16 @@ final class PreviewSeries {
                     synchronized(this){if(current.get(id)==request&&!closed)charts.put(id,list);}
                     if(request.index<list.size())plot=list.get(request.index).path();
                 }
-                if(entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)
+                if(MeasurementPreview.supports(frame.step)){
+                    if(!input && entry!=null)rows=MeasurementPreview.read(entry,frame.step);
+                }else if(entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)
                     data=StepPreview.render(entry,frame.archive,frame.step,input,plot);
             } catch(Exception|LinkageError ex){
                 org.slf4j.LoggerFactory.getLogger(PreviewSeries.class).debug("Cannot preview {}",id,ex);
             }
             synchronized(this){
                 if(current.get(id)!=request||closed)continue;
-                pictures.put(id,new Picture(request,data));
+                pictures.put(id,new Picture(request,data,rows));
             }
             if(queued.compareAndSet(false,true)) javafx.application.Platform.runLater(()->{
                 queued.set(false);
@@ -179,13 +236,19 @@ final class PreviewSeries {
         var buffers=new HashMap<String,byte[]>();
         for(var entry:current.entrySet()){
             var id=entry.getKey();
+            if(!enabled.contains(id))continue;
             var req=entry.getValue();
             var f=req.frame;
             var pic=pictures.get(id);
             var view=new JsonObject();
             boolean plot=f.archive!=null;
             var items=charts.getOrDefault(id,List.of());
+            view.addProperty("previous",previous.contains(id));
             view.addProperty("plot",plot);
+            if(pic!=null && pic.request==req && pic.rows!=null){
+                view.add("rows",Workflow.JSON.toJsonTree(pic.rows));
+                view.addProperty("tableKey",token+"-"+req.serial);
+            }
             view.addProperty("count",plot?items.size():f.entries.size());
             view.addProperty("index",req.index);
             view.addProperty("name",plot?(req.index<items.size()?items.get(req.index).title():"Analysis plot"):f.entries.isEmpty()?"":f.entries.get(req.index).getImageName());

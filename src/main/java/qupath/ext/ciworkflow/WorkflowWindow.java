@@ -143,7 +143,7 @@ public final class WorkflowWindow {
         forward.setGraphic(new Label("↷"));
         back.setOnAction(e -> history(undo,redo));
         forward.setOnAction(e -> history(redo,undo));
-        reuse.setTooltip(new Tooltip("Reuse verified project intermediates from this session. Clear to force a fresh run."));
+        reuse.setTooltip(new Tooltip("Keep verified results across branches in this session. Uncheck to start fresh and repeat object cleanup."));
         runs.setId("workflow-runs");
         runs.setOnShowing(e->guard(this::refreshRuns));
         CiUi.decorate(runs);
@@ -1119,9 +1119,12 @@ public final class WorkflowWindow {
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
             throw new IllegalStateException("Save the active image before starting the workflow.");
         var nextRun=new WorkflowRun(gui,project,graph,workflowName,entries,this::updateProgress);
-        if(series()!=null)series().close();
+        if(series()!=null){
+            series().carryTo(nextRun.series,workflow);
+            series().close();
+        }
         active=nextRun;
-        active.enableEditor(memory,reuse.isSelected());
+        active.enableEditor(memory,reuse.isSelected(),workflow);
         updateProgress();
         active.start();
     }

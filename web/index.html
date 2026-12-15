@@ -5,15 +5,16 @@
 <style>__STYLE__</style></head>
 <body>
   <section id="canvas">
-    <header class="graph-header"><span id="caption" role="status">Drag between ports of the same type, or select an output and then an input.</span><span id="check"></span>
-      <div class="zoom" role="group" aria-label="Workflow zoom">
+    <main id="viewport" aria-label="Workflow graph"><div id="surface"><div id="board"></div></div></main>
+    <footer class="graph-footer"><div class="legend"><span data-type="IMAGES">Images</span><span data-type="OBJECTS">Annotations &amp; detections</span><span data-type="MEASUREMENTS">Measurements</span><span data-type="RESULTS">Results</span></div>
+      <span id="caption" role="status"></span>
+      <div class="graph-controls"><span id="check"></span><div class="zoom" role="group" aria-label="Workflow zoom">
         <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
         <button id="zoom-reset" title="Reset zoom to 100%">100%</button>
         <button id="zoom-in" title="Zoom in" aria-label="Zoom in" disabled>+</button>
         <button id="zoom-fit" title="Show the entire workflow">Fit</button>
-      </div></header>
-    <main id="viewport" aria-label="Workflow graph"><div id="surface"><div id="board"></div></div></main>
-    <footer class="legend"><span data-type="IMAGES">Images</span><span data-type="OBJECTS">Annotations &amp; detections</span><span data-type="MEASUREMENTS">Measurements</span><span data-type="RESULTS">Results</span></footer>
+      </div></div>
+    </footer>
   </section>
   <aside aria-label="Available workflow steps"><h2>Workflow steps</h2><p>Click or drag a step. Ctrl-click steps to group.</p><input id="find" type="search" placeholder="Find a step…" aria-label="Find a workflow step"><div id="palette"></div></aside>
 <script>__SCRIPT__</script>

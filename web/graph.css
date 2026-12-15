@@ -2,10 +2,17 @@
 :root.light{color-scheme:light;--page:#edf4f1;--panel:#f7faf8;--card:#fff;--line:#a2bcb3;--text:#17392f;--muted:#49685f;--dot:#b9cfc7;--err:#af302a;--warn:#865000}
 *{box-sizing:border-box}
 body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clamp(300px,27vw,350px);color:var(--text);background:var(--page)}
-#canvas{display:grid;overflow:hidden;grid-template-rows:auto minmax(0,1fr) auto;min-width:0;min-height:0}
-.graph-header,.legend{display:flex;justify-content:space-between;gap:18px;align-items:center;padding:10px 14px;background:var(--panel);border-bottom:1px solid var(--line);color:var(--muted);font-size:12px}
+#canvas{display:grid;overflow:hidden;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
+.graph-footer,.legend,.graph-controls{display:flex;align-items:center;gap:13px}
+.graph-footer{padding:5px 12px;color:var(--muted);font-size:12px;background:var(--panel);border-top:1px solid var(--line);min-width:0}
+.graph-controls{margin-left:auto;justify-content:flex-end}
+.graph-footer.has-message .legend,#caption:empty{display:none}
+#caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #check{white-space:nowrap;font-weight:700;color:var(--muted)}#check[data-quality=error]{color:var(--err)}#check[data-quality=warning]{color:var(--warn)}
-.legend{justify-content:flex-start;flex-wrap:wrap;row-gap:5px;border-top:1px solid var(--line);border-bottom:0}
+.legend{flex-wrap:wrap;row-gap:3px}
+.legend span{white-space:nowrap}
+@media(max-width:980px){.legend{gap:4px 10px}.graph-footer{padding:4px 7px;gap:6px;font-size:11px}}
+@media(max-width:720px){.legend{display:none}.graph-controls{gap:6px}}
 .legend span:before{content:"";display:inline-block;width:8px;height:8px;border-radius:50%;background:var(--socket);margin-right:6px}
 #viewport{overflow:auto;position:relative;touch-action:none}
 #viewport.panning{cursor:grabbing}
@@ -119,11 +126,11 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
  .palette-card span{display:none}
  #find{font-size:11px;padding:6px 3px}
  #caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
- .graph-header{padding:6px;gap:6px}
+ .graph-footer{padding:6px;gap:6px}
 }
 @media(max-height:370px){
  aside p,.legend{display:none}
- .graph-header{padding-block:3px}
+ .graph-footer{padding-block:3px}
  #caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 }
 .group-tools,.node-tools{display:flex;align-items:center;gap:4px;flex-wrap:wrap}
@@ -133,8 +140,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .node-tools{border-top:1px solid var(--line);padding:5px 7px;margin-top:1px}
 .mini:not(:disabled):hover,.mini[aria-pressed=true]{background:#176d64;color:white;border-color:#66d5bc}
 .node-tools .until{color:var(--text);margin-left:auto}
-.node-tools .eye,.node-tools .grip-size{padding:1px 3px}
-.grip-size{margin-left:auto;cursor:nwse-resize;color:var(--muted);touch-action:none;border-color:transparent}
+.node-tools .eye{padding:1px 3px}
 .node.picked{outline:2px solid #65dfc2;outline-offset:3px}
 .node.member{box-shadow:inset 4px 0 #68c7af}
 #board .fold{--step-bg:var(--panel);--step-line:#65bfae;box-shadow:4px 4px var(--card),5px 5px #459e8d}
@@ -162,7 +168,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board .node.selected{z-index:4}
 #board .node:focus-within{z-index:5}
 #board .node-tools{gap:3px}
-.node-tools .grip-size{font-size:15px;min-width:16px;line-height:1}
 .node-tools .mini{padding:1px 4px;line-height:1.2}
 .node-tools .pick{min-width:20px}
 .node-tools .eye[aria-pressed=false] canvas{opacity:.74}
@@ -183,8 +188,9 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .resize{position:absolute;touch-action:none;z-index:1}
 .resize.n,.resize.s{left:8px;right:8px;height:7px;cursor:ns-resize}
 .resize.e,.resize.w{top:8px;bottom:8px;width:7px;cursor:ew-resize}
-.resize.nw,.resize.ne,.resize.sw,.resize.se{height:13px;width:13px;cursor:nwse-resize}
-.resize.sw,.resize.ne{cursor:nesw-resize}
+.resize.nw,.resize.ne,.resize.sw,.resize.se{height:15px;width:15px}
+.resize.nw{cursor:nw-resize}.resize.ne{cursor:ne-resize}
+.resize.se{cursor:se-resize}.resize.sw{cursor:sw-resize}
 .resize.n,.resize.nw,.resize.ne{top:-4px}
 .resize.s,.resize.sw,.resize.se{bottom:-4px}
 .resize.w,.resize.sw,.resize.nw{left:-4px}
@@ -198,3 +204,21 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board[data-reconnect=output][data-wiring=MEASUREMENTS] .output[data-type=MEASUREMENTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 #board[data-reconnect=output][data-wiring=OBJECTS] .output[data-type=OBJECTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 #board[data-reconnect=output][data-wiring=RESULTS] .output[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}
+
+#board .node-tools .eye,#board .node-tools .until{min-height:26px;padding:2px 4px;gap:5px;font-size:11px}
+#board .node-tools .until{padding-right:7px}
+.preview:has(.metrics:not([hidden])){display:block}
+.preview .metrics{width:100%;height:100%;overflow:auto;overscroll-behavior:contain;background:var(--panel);color:var(--text);align-self:stretch}
+.metrics table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:11px;line-height:1.35;font-variant-numeric:tabular-nums}
+.metrics td,.metrics th{padding:5px 6px;border-bottom:1px solid var(--line);white-space:nowrap;text-overflow:ellipsis;overflow:hidden;text-align:right}
+.metrics th{position:sticky;top:0;background:var(--card);color:var(--muted);font-weight:600}
+.metrics :is(th,td):first-child{text-align:left}
+.metrics :is(th,td):nth-child(2){width:17%}
+.metrics :is(th,td):last-child{width:27%;font-weight:600}
+.metrics td:first-child{white-space:normal;overflow-wrap:anywhere}
+.preview.previous .metrics{padding-bottom:22px}
+#board .node-tools .until .pictogram{width:18px;height:18px}
+.preview .metrics[hidden]{display:none}
+.preview.previous small{color:#ffdc99;max-width:95%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
+#board.overview .metrics table{visibility:hidden}
+#board.overview .metrics::before{display:block;content:"≡";font-size:52px;text-align:center;color:var(--muted)}

@@ -49,7 +49,7 @@ on combined measurements with project image names and IDs.
 
 ## Graph editing
 
-Preserve the optional top-level `editor` object when editing workflow JSON. Its boxes, groups and routes are display settings. Groups contain ordinary step IDs, not nested executable steps. Keep the existing typed links and never add routing points as processing nodes. Until here runs the target and its transitive inputs in the UI. Reuse unchanged is session-only and opt-in. Do not promise cache reuse through MCP. Undo/redo is limited to editor changes and cannot restore deleted objects or undo exports. Preview thumbnails are for inspection only.
+Preserve the optional top-level `editor` object when editing workflow JSON. Its boxes, groups and routes are display settings. Groups contain ordinary step IDs, not nested executable steps. Keep the existing typed links and never add routing points as processing nodes. Run until here runs the target and its transitive inputs in the UI. Reuse unchanged is session-only and opt-in. Do not promise cache reuse through MCP. Undo/redo is limited to editor changes and cannot restore deleted objects or undo exports. Dragging a connection endpoint to empty canvas disconnects it. Live previews follow only the active step and Project images. Previous marks a frozen display, never an input. Measurements and Extra Measurements show counts and means per field. Reuse unchanged can preserve verified sibling segmentations on identical project entries across partial runs. If verification fails, configured object deletion can run again.
 
 ## Script-free object assignment
 

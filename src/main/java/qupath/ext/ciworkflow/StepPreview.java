@@ -86,18 +86,14 @@ final class StepPreview {
                 var transform=java.awt.geom.AffineTransform.getScaleInstance(sx,sy);
                 g.setRenderingHint(RenderingHints.KEY_ANTIALIASING,RenderingHints.VALUE_ANTIALIAS_ON);
                 g.setStroke(new BasicStroke(1.6f));
-                String measure=step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS
-                        ?ObjectAssignment.read(step.settings()).prefix()+": Positive":null;
                 int count=0;
                 for(var obj:hierarchy.getFlattenedObjectList(null)){
                     var roi=obj.getROI();
                     if(roi==null||roi.getZ()!=0||roi.getT()!=0)continue;
                     if(step.kind()==Workflow.Kind.SEGMENTATION) {
                         if(!step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
-                    } else if(!obj.isDetection() && (measure==null||!obj.getMeasurementList().containsKey(measure)))continue;
-                    double value=measure==null?Double.NaN:obj.getMeasurementList().get(measure);
-                    var color=Double.isFinite(value)?(value>0?new Color(255,199,57):new Color(76,190,228,175)):
-                            obj.isCell()?new Color(81,245,183,210):new Color(255,118,92);
+                    } else if(!obj.isDetection())continue;
+                    var color=obj.isCell()?new Color(81,245,183,210):new Color(255,118,92);
                     g.setColor(color);
                     if(roi.isPoint() || roi.getBoundsWidth()*sx<4 || roi.getBoundsHeight()*sy<4)
                         g.fillOval((int)Math.round(roi.getCentroidX()*sx)-4,(int)Math.round(roi.getCentroidY()*sy)-4,8,8);

@@ -32,6 +32,7 @@ final class WorkflowRun {
     private final List<ProjectImageEntry<BufferedImage>> input;
     private final Runnable changed;
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final Map<String, Progress> retainedStates=new LinkedHashMap<>();
     private final Map<String, Progress> states = new LinkedHashMap<>();
     private final List<Workflow.Step> order;
     private final Map<String, Path> analysisResults = new LinkedHashMap<>();
@@ -47,9 +48,9 @@ final class WorkflowRun {
     private long lastUpdate;
     private RunMemory.Pass pass;
     final PreviewSeries series;
-    void enableEditor(RunMemory memory,boolean reuse) {
+    void enableEditor(RunMemory memory,boolean reuse,Workflow editor) {
         if(!reuse) {memory.clear();return;}
-        pass=memory.new Pass(workflow,project);
+        pass=memory.new Pass(workflow,project,editor,workflowName);
     }
     private void preview(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive) {
         if(gui!=null)series.set(step,entries,archive,false);
@@ -120,7 +121,9 @@ final class WorkflowRun {
         if (stoppedAt != null) json.addProperty("step", stoppedAt);
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
         if (output != null) json.addProperty("output", output.toString());
-        json.add("steps", Workflow.JSON.toJsonTree(states));
+        var visible=new LinkedHashMap<>(states);
+        visible.putAll(retainedStates);
+        json.add("steps", Workflow.JSON.toJsonTree(visible));
         var results = new LinkedHashSet<>(analysisResults.keySet());
         results.addAll(qualityResults.keySet());
         json.add("results", Workflow.JSON.toJsonTree(results));
@@ -155,7 +158,17 @@ final class WorkflowRun {
                 if (step.kind() == Workflow.Kind.INPUT) {
                     var cleanup = WorkflowImageObjects.Options.read(step.settings());
                     var detail = input.size() + (input.size() == 1 ? " image" : " images");
-                    if (cleanup.enabled()) {
+                    boolean resume=pass!=null && pass.resume(input);
+                    if(resume){
+                        WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,input,"reusing workflow objects"));
+                        detail+=" · Kept verified objects";
+                        for(var retained:pass.retained()){
+                            series.reuse(retained,input);
+                            synchronized(this){
+                                retainedStates.put(retained.id(),new Progress("Cached",1,"Retained from the previous branch",0));
+                            }
+                        }
+                    }else if (cleanup.enabled()) {
                         var id = current;
                         progress(id, "Running", 0, "Clearing objects on the selected images", -1);
                         var removed = WorkflowImageObjects.remove(gui, project, input, cleanup, cancelled::get,
@@ -165,7 +178,7 @@ final class WorkflowRun {
                     ImageGroups.updateObjects(gui, project, input, cancelled::get);
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
-                    if(pass!=null && !cleanup.enabled())pass.source(current);
+                    if(pass!=null && (!cleanup.enabled()||resume))pass.source(current);
                     preview(step,input,null);
                     progress(current, "Done", 1, detail, 0);
                     continue;
@@ -249,7 +262,7 @@ final class WorkflowRun {
                         involved.addAll(cached);
                         WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,involved,"reusing step outputs"));
                         outputs.put(current,cached);
-                        preview(step,cached,null);
+                        series.reuse(step,cached);
                         progress(current,"Cached",1,"Reused verified project output",0);
                         continue;
                     }

@@ -92,6 +92,49 @@ try {
     spec.steps[1].settings.channels=['Changed']
     def different=gson.fromJson(gson.toJson(spec),workflowType)
     assert memory.key(graph,graph.step('prep'))!=memory.key(different,different.step('prep'))
+    // Forks share a saved object hierarchy, but each step has its own identity.
+    def branchModel=staging.resolve('weights.bin')
+    java.nio.file.Files.write(branchModel,new byte[2])
+    def branchSpec=[version:1,steps:[
+        [id:'src',kind:'INPUT',x:10,y:10,settings:[deleteDetections:true]],
+        [id:'a',kind:'SEGMENTATION',x:240,y:10,settings:[model:branchModel.toString()]],
+        [id:'b',kind:'SEGMENTATION',x:240,y:250,settings:[model:branchModel.toString()]],
+        [id:'m',kind:'EXTRA_MEASUREMENTS',x:520,y:80,settings:[shape:true]]],
+        links:[[source:'src',target:'a',port:'IMAGES'],[source:'src',target:'b',port:'IMAGES'],
+               [source:'a',target:'m',port:'OBJECTS'],[source:'b',target:'m',port:'OBJECTS']]]
+    def fork=gson.fromJson(gson.toJson(branchSpec),workflowType)
+    def cache=memory.getDeclaredConstructor().with{setAccessible(true);newInstance()}
+    def ctor=loaderW.loadClass('qupath.ext.ciworkflow.RunMemory$Pass').declaredConstructors.first()
+    ctor.setAccessible(true)
+    def inputs=[entry,nextEntry]
+    def seed={
+        def first=ctor.newInstance(cache,fork.through('a'),project,fork,'Example')
+        assert !first.resume(inputs)
+        first.store(fork.step('a'),inputs,inputs)
+        first.publish()
+        ctor.newInstance(cache,fork.through('b'),project,fork,'Example')
+    }
+    def right=seed()
+    assert right.resume(inputs)
+    assert right.retained()*.id()==['a']
+    right.store(fork.step('b'),inputs,inputs)
+    right.publish()
+    def combined=ctor.newInstance(cache,fork,project,fork,'Example')
+    assert combined.resume(inputs)
+    for(def id:['a','b'])assert combined.get(fork.step(id),inputs)==inputs
+    assert !combined.get(fork.step('m'),inputs)
+    assert !seed().resume(inputs.reverse())
+    def changedGroup=seed()
+    nextEntry.metadata.put('Image group','Different')
+    assert !changedGroup.resume(inputs)
+    nextEntry.metadata.remove('Image group')
+    def changedModel=seed()
+    java.nio.file.Files.write(branchModel,new byte[3])
+    assert !changedModel.resume(inputs)
+    def changedConfig=seed()
+    fork.step('a').settings().addProperty('expansion',6)
+    assert !changedConfig.resume(inputs)
+    println 'OBJECT_BRANCH_CACHE_OK'
     recentType.remember(project.path,'Saved A.json')
     onFx {gui.setProject(project);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
     def win=waitFor(12){window('CI Workflow')}
@@ -122,6 +165,10 @@ try {
         if(dir.contains('w')||dir.contains('e'))assert js(node+".offsetWidth")>width
         if(dir.contains('n')||dir.contains('s'))assert js(node+".offsetHeight")>height
     }
+    assert js("document.querySelectorAll('.eye span,.grip-size,.graph-header').length")==0
+    assert js("document.querySelectorAll('.graph-footer #check,.graph-footer .zoom').length")==2
+    assert js("document.querySelector('[data-node=prep] .until .pictogram').offsetWidth")>=18
+    for(def dir:['ne','nw','se','sw'])assert js("getComputedStyle(document.querySelector('[data-node=prep] .resize.${dir}')).cursor")=="${dir}-resize".toString()
     println 'RESIZE_ALL_OK'
     def reconnect={String start,String end,String side,String target->
         js("""setTimeout(()=>{
@@ -147,7 +194,33 @@ try {
     Thread.sleep(600)
     assert js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")
     println 'RECONNECT_BOTH_OK'
-    simulate('[data-node=prep] .grip-size',38,35)
+    def drop={String side,boolean escape->
+        js("""setTimeout(()=>{
+            const b=document.querySelector('.end-grip.${side}[data-source=src][data-target=prep]');
+            if(!b)return;
+            b.scrollIntoView({block:'center',inline:'center'});
+            const r=b.getBoundingClientRect(),v=document.querySelector('#viewport').getBoundingClientRect();
+            const p={x:v.left+20,y:v.top+20};
+            b.setPointerCapture=()=>{};
+            const fire=(type,x,y)=>b.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,clientX:x,clientY:y}));
+            fire('pointerdown',r.left,r.top);fire('pointermove',p.x,p.y);
+            if(${escape})document.dispatchEvent(new KeyboardEvent('keydown',{key:'Escape'}));
+            fire('pointerup',p.x,p.y);
+        },40);true""")
+        Thread.sleep(700)
+    }
+    drop('input',true)
+    assert js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")
+    for(def side:['input','output']){
+        drop(side,false)
+        assert !js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")
+        onFx{win.scene.root.lookup('#workflow-undo').fire()}
+        Thread.sleep(700)
+        assert js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")
+        assert js("document.querySelectorAll('.route.point').length")==1
+    }
+    println 'EMPTY_DROP_UNDO_OK'
+    simulate('[data-node=prep] .resize.se',38,35)
     assert js("document.querySelector('[data-node=prep]').offsetWidth")>340
     simulate('.new-point',6,35)
     assert js("document.querySelectorAll('.route.point').length")==2
