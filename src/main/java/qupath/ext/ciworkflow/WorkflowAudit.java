@@ -198,6 +198,8 @@ final class WorkflowAudit {
             case SEGMENTATION -> {
                 if(cfg.get("channels") instanceof JsonObject bands)for(var c:bands.entrySet())if(c.getValue() instanceof JsonObject band){
                     int index=band.get("index").getAsInt();String channel=text(band,"name");
+                    // Optional Cellpose inputs use the explicit "None" selector.
+                    if(index==-1 && "None".equalsIgnoreCase(channel) && !"primary".equals(c.getKey()))continue;
                     if(!channels.contains(channel)&& (index<0||index>=channels.size()))issues.add(new Finding("error",id,"Missing channel · "+channel));
                     else if(!channel.isBlank()&&!channels.contains(channel))issues.add(new Finding("warning",id,"Check channel mapping · "+channel));
                 }

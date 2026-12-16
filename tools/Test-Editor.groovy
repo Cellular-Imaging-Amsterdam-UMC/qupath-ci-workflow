@@ -316,13 +316,25 @@ try {
         }
         println "ICONS_OK "+title
     }
+    assert js("((b)=>b.textContent==='Insert' && b.scrollWidth<=b.clientWidth)(document.querySelector('.group-tools button'))")
     click('.group-tools button:last-child')
     checkDialog('Insert subworkflow')
     click('[data-node=prep] .node-tools button:nth-child(2)')
     click('[data-node=prep] .pick')
     click('[data-node=measure] .pick')
+    assert js("document.querySelector('.graph-footer .group-selection').offsetWidth>0")
     click('.group-selection')
     checkDialog('Group steps')
+    click('[data-node=prep] .bypass')
+    assert js("document.querySelectorAll('[data-node=prep] :enabled:not(.bypass)').length")==0
+    assert js("document.querySelector('[data-node=prep] .state').textContent")=='Bypassed'
+    assert js("document.querySelector('#group-context').hidden")
+    click('[data-node=measure] .until')
+    assert waitFor(30){win.scene.root.lookup('#workflow-status').text.startsWith('Finished') && !web.engine.executeScript("document.querySelector('[data-node=prep] .bypass').disabled")}
+    click('[data-node=prep] .bypass')
+    assert js("document.querySelector('[data-node=prep] .state').textContent")!='Bypassed'
+    assert js("!document.querySelector('[data-node=prep] .settings').disabled")
+    println 'BYPASS_RESTORE_OK'
     js("document.querySelector('#zoom-reset').click();true")
     assert js("document.querySelector('#zoom-reset').textContent")=='100%'
     js("for(let i=0;i<5;i++)document.querySelector('#zoom-out').click();true")

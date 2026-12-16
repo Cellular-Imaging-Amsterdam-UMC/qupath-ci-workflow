@@ -100,7 +100,10 @@ or by selecting an output and then an input. The sockets distinguish images,
 annotations and detections, measurements, and script results. Use **Settings** on the block
 to open the full window of that extension in workflow mode. Its primary action
 saves the step configuration. The step header also allows bypassing a processing
-step or removing it after confirmation. Remove a connection with its × button.
+step or removing it after confirmation. A bypassed step is grey. Only its highlighted
+bypass control remains active on the card. Enable the step to edit it again.
+Ctrl-click at least two processing steps to show Group in the bottom bar.
+Insert sits beside the step search. Remove a connection with its × button.
 
 Red marks show missing inputs or unavailable outputs. Amber marks flag unusual
 ordering, such as exporting a new denoised image after creating objects. Enable

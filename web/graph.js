@@ -415,9 +415,15 @@ function inputCleanup(node) {
   return '';
 }
 
+// Progress belongs to the last run, while bypass belongs to the current graph.
+function progressFor(node) {
+  const entry=runView()?.steps?.[node.id];
+  return node.bypass || entry?.state==='Bypassed' ? null : entry;
+}
 function labelStatus(node) {
-  if (node.missing) return node.bypass ? 'Missing · bypassed' : 'Missing';
-  const current = runView()?.steps?.[node.id];
+  if(node.bypass)return 'Bypassed';
+  if (node.missing) return 'Missing';
+  const current = progressFor(node);
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (node.kind === 'DECONVOLVE' && current?.state === 'Running' && current.message?.startsWith('Checking metadata')) return current.message;
@@ -428,7 +434,6 @@ function labelStatus(node) {
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
   if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','CONFLUENCE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS','OMERO_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
-  if (node.bypass) return 'Bypassed';
   if (node.kind === 'INPUT') {
     const selection = model.imageCount ? model.imageCount + ' selected' : 'Choose images';
     return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
@@ -442,7 +447,7 @@ function labelStatus(node) {
 function update(card,node) {
   if(node.fold){updateFold(card,node);return;}
   updatePreview(card,node);
-  const current = runView()?.steps?.[node.id];
+  const current = progressFor(node);
   const label=card.querySelector('.state');
   label.textContent=labelStatus(node);
   label.setAttribute('aria-label',[label.textContent,...node.issues.map(issue=>issue.message)].join('. '));
@@ -451,6 +456,10 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
+  if(node.bypass){
+    for(const control of card.querySelectorAll('button,input'))control.disabled=!control.matches('.bypass')||running();
+    return;
+  }
   for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.browse-preview') && running();
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
@@ -579,8 +588,8 @@ function makePort(node,type,side,index) {
     port.classList.add('inactive');
     hit.title=node.bypass?'Bypassed · no matching input':'Enable this output in Settings';
   }
-  if (side==='output') hit.addEventListener('pointerdown',event => {
-    if (event.button===0) { event.preventDefault(); beginWire(node,type,intrinsic(event)); }
+  if (side==='output' && !node.bypass) hit.addEventListener('pointerdown',event => {
+    if (!hit.disabled && event.button===0) { event.preventDefault(); beginWire(node,type,intrinsic(event)); }
   });
   const paired = node.inputs.OBJECTS && node.outputs.OBJECTS;
   const label = element('span','port-name',type === 'OBJECTS' && paired ? 'Objects' : name);
@@ -621,7 +630,7 @@ viewport.addEventListener('pointerup',event => {
   if (wire?.point) {
     if(wire.edge){
       const dest=document.elementFromPoint(event.clientX,event.clientY);
-      const hit=dest?.closest('.socket')?.dataset;
+      const hit=dest?.closest('.socket:enabled')?.dataset;
       const {edge,port,side,startX,startY}=wire;
       clearWire();
       // A click, Escape, an incompatible port or a drop on a card preserves the old connection.
@@ -635,7 +644,7 @@ viewport.addEventListener('pointerup',event => {
       return;
     }
     const hit = event.target.closest('.socket');
-    if (hit?.dataset.side==='input') finishWire(nodes.find(n=>n.id===hit.dataset.step),hit.dataset.port);
+    if (hit && !hit.disabled && hit.dataset.side==='input') finishWire(nodes.find(n=>n.id===hit.dataset.step),hit.dataset.port);
     else { wire.point=null; drawEdges(); }
   }
 });
@@ -657,7 +666,7 @@ function draw() {
     card.setAttribute('aria-label',label);
     card.style.transform='translate('+node.x+'px,'+node.y+'px)';
     card.addEventListener('click',e=>{
-      if(card.dataset.moved)return;
+      if(card.dataset.moved||node.bypass)return;
       if(e.ctrlKey||e.metaKey){togglePick(node);return;}
       if(e.target.closest('button,input,select,.port'))return;
       command('select',node.id);
@@ -668,12 +677,16 @@ function draw() {
     if(!node.fold){
       const actions=element('span','node-actions');
       actions.append(button('guide','Help · '+label,()=>command('guide',node.id),'icon-btn guide'));
-      if(node.canBypass) actions.append(button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn'));
+      if(node.canBypass){
+        const toggle=button('bypass',node.bypass?'Enable step':'Bypass step',()=>command('bypass',node.id),'icon-btn bypass');
+        toggle.setAttribute('aria-pressed',String(node.bypass));
+        actions.append(toggle);
+      }
       if (node.canRemove) actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
       head.append(actions);
     }
     head.addEventListener('pointerdown',event=>{
-      if(event.ctrlKey||event.metaKey||event.button!==0 || running()) return;
+      if(node.bypass||event.ctrlKey||event.metaKey||event.button!==0 || running()) return;
       event.preventDefault();
       head.setPointerCapture(event.pointerId);
       drag={node,card,x:node.x,y:node.y,cx:event.clientX,cy:event.clientY,moved:false};
@@ -837,7 +850,7 @@ function mini(text,title,fn,cls=''){
 const grouping=mini('Group','Group selected steps · Ctrl-click steps to select',()=>{
   command('group','create',[...picked]);
 },'group-selection');
-const insert=mini('Insert…','Insert a subworkflow from this project',()=>{
+const insert=mini('Insert','Insert a subworkflow from this project',()=>{
   const p=nextLocation();command('group','insert',p.x,p.y);
 });
 document.querySelector('#group-context').append(grouping);
@@ -846,6 +859,8 @@ insert.prepend(pictogram('workflow',15));
 function markPicked(){
   grouping.textContent=picked.size?'Group ('+picked.size+')':'Group';
   grouping.hidden=picked.size<2;
+  grouping.parentElement.hidden=grouping.hidden;
+  caption.parentElement.classList.toggle('grouping',!grouping.hidden);
   grouping.disabled=picked.size<2 || running();
   insert.disabled=running();
   for(const el of board.querySelectorAll('.node')){
@@ -854,7 +869,7 @@ function markPicked(){
   }
 }
 function togglePick(n){
-  if(n.group||n.kind==='INPUT'||n.kind==='HCS_PLATE'||running())return;
+  if(n.bypass||n.group||n.kind==='INPUT'||n.kind==='HCS_PLATE'||running())return;
   if(picked.has(n.id))picked.delete(n.id);else picked.add(n.id);
   markPicked();
 }
@@ -874,7 +889,7 @@ function foldNodes(){
     e.points=(model.workflow.editor?.routes?.[routeKey(e)]||[]).map(p=>({...p}));
   }
   edges=edges.filter(e=>(e.from.parentBlock||e.from)!==(e.to.parentBlock||e.to));
-  for (const id of picked)if(!byId.has(id))picked.delete(id);
+  for (const id of picked)if(!byId.has(id)||byId.get(id).bypass)picked.delete(id);
 }
 function foldedPorts(card,n,side){
   let index=0;
@@ -885,6 +900,7 @@ function foldedPorts(card,n,side){
         && (side==='input'?l.target:l.source)===child.id && (l.port||'IMAGES')===type);
       if(internal&&!participates)continue;
       const p=makePort(child,type,side,index++);
+      if(child.bypass)p.classList.add('locked');
       const label=p.querySelector('.port-name');
       label.textContent=child.label.replace(/^CI /,'')+' · '+(type==='OBJECTS'?'Objects':ports[type][0]);
       label.title=child.id+' · '+ports[type][0];card.append(p);
@@ -893,7 +909,7 @@ function foldedPorts(card,n,side){
   return index;
 }
 function updateFold(card,n){
-  const progress=n.fold.map(c=>runView()?.steps?.[c.id]);
+  const progress=n.fold.map(c=>c.bypass?{fraction:1}:progressFor(c));
   const active=progress.findIndex(v=>v?.state==='Running'||v?.state==='Failed');
   const done=progress.filter(v=>v?.fraction===1).length;
   card.querySelector('.state').textContent=active>=0?n.fold[active].label+' · '+progress[active].state:
@@ -901,7 +917,7 @@ function updateFold(card,n){
   card.querySelector('progress').value=100*progress.reduce((s,v)=>s+(v?.fraction||0),0)/progress.length;
   card.title=n.group.title+'\n'+n.fold.map(c=>c.label+' · '+labelStatus(c)).join('\n');
   card.dataset.quality=progress.some(v=>v?.state==='Failed')||n.fold.some(c=>c.issues.some(i=>i.level==='error'))?'error':n.fold.some(c=>c.issues.length)?'warning':'';
-  for(const btn of card.querySelectorAll('button'))btn.disabled=running();
+  for(const btn of card.querySelectorAll('button'))btn.disabled=running()||!!btn.closest('.locked');
 }
 function updateMetrics(container,view){
   container.hidden=!view?.rows?.length;
@@ -928,7 +944,7 @@ function updatePreview(card,n){
   if(!area)return;
   const image=area.querySelector('img');
   const row=testView() && model.trial.previews.find(p=>p.id===n.id);
-  const view=testView() ? (row ? {url:row.photo?'preview/'+row.photo:null,name:'Test · '+row.label,
+  const view=n.bypass?null:testView() ? (row ? {url:row.photo?'preview/'+row.photo:null,name:'Test · '+row.label,
       index:0,count:1,rows:row.measurements,tableKey:model.trial.token+n.id}:null) : model.previews?.[n.id];
   const src=view?.url;
   const metrics=area.querySelector('.metrics');
@@ -941,7 +957,7 @@ function updatePreview(card,n){
   caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src || !metrics.hidden;
-  image.nextElementSibling.textContent=testView() && !running()?'Outside test scope':view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
+  image.nextElementSibling.textContent=n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
   const strip=card.querySelector('.preview-nav');
   strip.hidden=!view || view.previous || view.count<2;
   if(!view)return;
@@ -1162,9 +1178,10 @@ function inspect(){
   if(!n.kind.match(/^(INPUT|HCS_PLATE)$/)&& !model.historical)buttons.append(action('Test to here',()=>{
     panelTo('trial');ui('test-until').value=n.id;
   }));
+  if(n.bypass)for(const button of buttons.children)button.disabled=true;
   target.append(buttons);
   target.append(pair('Status',labelStatus(n)));
-  const info=state?.steps?.[n.id];
+  const info=progressFor(n);
   if(info?.message)target.append(element('p','step-detail',info.message));
   for(const problem of n.issues)target.append(element('p','check-note',problem.message));
   for(const output of [false,true]){
@@ -1269,7 +1286,7 @@ function trialForm(){
     ui('input-kind').textContent=plate?'Well · all selected replicates':'Project image';
     options(sample,plate?(input.wellChoices||[]).map(id=>[id,id]):model.imageChoices.map(e=>[e.id,e.name]));
     ui('scope').hidden=!!plate;
-    options(ui('test-until'),[['','All eligible steps'],...nodes.filter(n=>!sources.includes(n)).map(n=>[n.id,n.label+' · '+n.id])]);
+    options(ui('test-until'),[['','All eligible steps'],...nodes.filter(n=>!n.bypass&&!sources.includes(n)).map(n=>[n.id,n.label+' · '+n.id])]);
     ui('scripts-option').hidden=!nodes.some(n=>n.customScript);
     ui('test-scripts').checked=false;
   }
@@ -1371,7 +1388,7 @@ function refreshPanels(){
   document.querySelector('[data-panel="checks"]').classList.toggle('has-warnings',reviewCount>0);
   if(panel==='checks')review();
   if(panel==='trial'){trialForm();trialOutput();}
-  for(const el of board.querySelectorAll('.until'))el.disabled=running()||panel==='trial'||model.historical;
+  for(const el of board.querySelectorAll('.node:not(.is-bypassed) .until'))el.disabled=running()||panel==='trial'||model.historical;
 }
 panelTo('steps');
 
