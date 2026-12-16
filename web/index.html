@@ -6,10 +6,7 @@
 <body>
   <section id="canvas">
     <main id="viewport" aria-label="Workflow graph"><div id="surface"><div id="board"></div></div></main>
-    <section id="checks" role="region" aria-label="Workflow check" hidden>
-      <div class="checks-title"><strong>Workflow check</strong><button id="checks-close" aria-label="Close workflow check">Close</button></div>
-      <div id="checks-list"></div>
-    </section>
+    <div id="group-context"></div>
     <footer class="graph-footer"><div class="legend"><span data-type="IMAGES">Images</span><span data-type="OBJECTS">Annotations &amp; detections</span><span data-type="MEASUREMENTS">Measurements</span><span data-type="RESULTS">Results</span></div>
       <span id="caption" role="status"></span>
       <div class="graph-controls"><button id="check" aria-expanded="false" aria-controls="checks" title="Review connections and settings"></button><div class="zoom" role="group" aria-label="Workflow zoom">
@@ -20,6 +17,57 @@
       </div></div>
     </footer>
   </section>
-  <aside aria-label="Available workflow steps"><h2>Workflow steps</h2><p>Click or drag a step. Ctrl-click steps to group.</p><input id="find" type="search" placeholder="Find a step…" aria-label="Find a workflow step"><div id="palette"></div></aside>
+  <aside aria-label="Workflow tools">
+    <nav id="switcher" aria-label="Editor panels">
+      <button data-panel="steps" title="Available steps">Steps</button>
+      <button data-panel="inspector" title="Inspect the selected step">Inspect</button>
+      <button data-panel="checks" title="Validate workflow and inputs">Check</button>
+      <button data-panel="trial" title="Test on a copy">Test</button>
+    </nav>
+    <section id="steps">
+      <div class="search-tools"><input id="find" type="search" placeholder="Find a step…" aria-label="Find a workflow step"><div class="group-tools"></div></div>
+      <div id="palette"></div>
+    </section>
+    <section id="inspector" hidden></section>
+    <section id="checks" aria-label="Workflow check" hidden>
+      <div class="side-head"><h2>Workflow check</h2><button id="checks-close" class="mini" aria-label="Close workflow check">Close</button></div>
+      <div id="checks-list"></div>
+      <div class="side-head"><h2>Input review</h2><button class="mini primary" id="audit">Check inputs</button></div>
+      <div id="findings" aria-live="polite"></div>
+    </section>
+    <section id="trial" hidden>
+      <div class="side-head"><h2>Test on a copy</h2><button id="test-close" class="mini">Close</button></div>
+      <p>Temporary project · no OMERO upload. Save open edits first. Test files are removed when closing or replacing this test.</p>
+      <fieldset id="trial-fields">
+        <label id="source-picker">Source<select id="test-source"></select></label>
+        <label><span id="input-kind">Image</span><select id="test-image"></select></label>
+        <div id="scope">
+          <label>Region<select id="test-region"><option value="full">Full image</option><option value="512">Centre · up to 512 px</option><option value="1024">Centre · up to 1024 px</option><option value="custom">Custom rectangle</option><option value="selected">Selected annotation bounds</option></select></label>
+          <div class="grid2" id="crop" hidden>
+            <label>X (px)<input id="test-x" type="number" min="0" value="0"></label>
+            <label>Y (px)<input id="test-y" type="number" min="0" value="0"></label>
+            <label>Width<input id="test-width" type="number" min="1" value="256"></label>
+            <label>Height<input id="test-height" type="number" min="1" value="256"></label>
+          </div>
+          <div class="grid2">
+            <label>First frame<input id="test-start" type="number" min="1" value="1"></label>
+            <label>Last frame<input id="test-end" type="number" min="1" placeholder="Last"></label>
+          </div>
+          <p>One-based frames. Crops keep fully enclosed objects. Frames restart at 1 on the copy.</p>
+        </div>
+        <label>Run through<select id="test-until"></select></label>
+        <label id="scripts-option"><span><input id="test-scripts" type="checkbox"> Include trusted scripts</span><small>Groovy and CI Analysis scripts can access external files. Leave off to skip scripts and dependent steps.</small></label>
+      </fieldset>
+      <div class="test-recap" id="test-recap"></div>
+      <div class="trial-bar"><button id="test-edit" class="mini" hidden>Edit scope</button><button id="test-go" class="primary">Run test</button></div>
+      <div id="test-output" aria-live="polite"></div>
+    </section>
+  </aside>
+  <div id="compare" hidden role="dialog" aria-modal="true" aria-label="Compare test previews">
+    <div class="compare-box"><div class="side-head"><h2>Compare test previews</h2><button id="end-compare">Close</button></div>
+      <div class="grid2" id="compare-images"></div>
+      <p>Compare the first input with the first output. Display contrast can differ. Use measurements for quantitative comparisons.</p>
+    </div>
+  </div>
 <script>__SCRIPT__</script>
 </body></html>

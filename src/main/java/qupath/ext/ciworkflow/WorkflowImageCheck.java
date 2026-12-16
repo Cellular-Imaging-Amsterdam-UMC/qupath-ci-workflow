@@ -100,6 +100,11 @@ public final class WorkflowImageCheck {
         return accepted;
     }
 
+    static List<String> preview(ImageServer<BufferedImage> server, JsonObject config, BooleanSupplier cancel) throws IOException {
+        var settings=Workflow.JSON.fromJson(config,Settings.class);
+        return inspect(server,settings,cancel).problems().stream().map(s->settings.onFailure().name()+" · "+s).toList();
+    }
+
     private record Findings(List<String> problems, Map<String, Double> saturation) {}
 
     private static Findings inspect(ImageServer<BufferedImage> server, Settings settings,

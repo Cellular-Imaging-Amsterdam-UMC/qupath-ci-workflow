@@ -99,3 +99,7 @@ Use the chevron in the header to collapse the editor. Results can reopen saved o
 ## Validation and bypass
 
 Use workflow_validate before running. Missing required settings block a run. Interactive Analysis can defer until measurements exist. A bypass forwards only entries delivered on the same input port. A bypassed step cannot generate a new result or new measurements. A saved desktop projectImages selection is optional. MCP and headless runs use their explicit inputs.
+
+## Desktop test mode
+
+Use the editor's Check inputs for read-only inspection. For a rehearsal use Test on a copy or Inspect → Test to here. The test isolates one saved image, crop, time interval or HCS well. It skips Send to OMERO and defaults to excluding scripts. Scripts run with real user privileges. Do not equate workflow_run with a test. It runs on actual data. Confirm the selected scope and any deletion options before a normal run.

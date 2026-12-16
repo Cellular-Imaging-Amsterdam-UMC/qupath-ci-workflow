@@ -56,8 +56,11 @@ final class WorkflowRun {
         allowReuse=reuse;
         pass=memory.new Pass(workflow,project,editor,workflowName);
     }
+    interface TrialPreview { void accept(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive); }
+    TrialPreview trialPreview;
     private void preview(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive) {
         if(gui!=null)series.set(step,entries,archive,false);
+        if(trialPreview!=null)trialPreview.accept(step,entries,archive);
     }
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,

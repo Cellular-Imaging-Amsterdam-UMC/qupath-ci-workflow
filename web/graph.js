@@ -417,11 +417,13 @@ function inputCleanup(node) {
 
 function labelStatus(node) {
   if (node.missing) return node.bypass ? 'Missing · bypassed' : 'Missing';
-  const current = model.run?.steps?.[node.id];
+  const current = runView()?.steps?.[node.id];
   const percent = Math.round((current?.fraction || 0)*100);
   const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
   if (node.kind === 'DECONVOLVE' && current?.state === 'Running' && current.message?.startsWith('Checking metadata')) return current.message;
   if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
+  if(testView() && current?.state==='Done' && node.kind==='INPUT')return 'Test copy';
+  if(testView() && model.trial.excluded?.some(v=>v.endsWith(' · '+node.id)))return 'Excluded from test';
   if (current?.state === 'Deferred') return node.configured ? 'Ready for next run' : current.message;
   if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
   if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','CONFLUENCE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS','OMERO_RESULTS'].includes(node.kind)) return current.message;
@@ -440,7 +442,7 @@ function labelStatus(node) {
 function update(card,node) {
   if(node.fold){updateFold(card,node);return;}
   updatePreview(card,node);
-  const current = model.run?.steps?.[node.id];
+  const current = runView()?.steps?.[node.id];
   const label=card.querySelector('.state');
   label.textContent=labelStatus(node);
   label.setAttribute('aria-label',[label.textContent,...node.issues.map(issue=>issue.message)].join('. '));
@@ -449,7 +451,7 @@ function update(card,node) {
   card.classList.toggle('is-bypassed',node.bypass);
   card.dataset.quality = current?.state === 'Failed' ? 'error' : node.issues.some(i => i.level === 'error') ? 'error' : node.issues.length ? 'warning' : '';
   card.title = [kinds[node.kind][0],current?.message, inputCleanup(node), ...node.issues.map(i=>i.message)].filter(Boolean).join('\n');
-  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.browse-preview') && model.run?.state === 'Running';
+  for (const control of card.querySelectorAll('button')) control.disabled = !control.matches('.guide,.eye,.browse-preview') && running();
   if (node.missing) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
@@ -459,8 +461,8 @@ function update(card,node) {
   if (keepOutput) keepOutput.disabled = node.missing || model.run?.state === 'Running';
   const results = card.querySelector('.results');
   if (results) {
-    const available = model.run?.results?.includes(node.id) === true ||
-      model.previousAnalysis?.includes(node.id);
+    const available = testView() ? !model.trial.busy && model.trial.results?.includes(node.id)
+        : model.run?.results?.includes(node.id) === true || model.previousAnalysis?.includes(node.id);
     results.disabled = node.missing || !available;
     const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE';
     results.title = available && model.edited ? 'Open the last saved results · changes have not been run' : available ? (report ? 'Open the report' : 'Open the script results')
@@ -471,7 +473,7 @@ const check=document.querySelector('#check');
 const checks=document.querySelector('#checks');
 const checklist=document.querySelector('#checks-list');
 function showChecks(open){
-  checks.hidden=!open;
+  panelTo(open?'checks':'steps');
   check.setAttribute('aria-expanded',String(open));
   if(open) (checklist.querySelector('button') || document.querySelector('#checks-close')).focus();
   else check.focus();
@@ -480,7 +482,7 @@ check.addEventListener('click',()=>showChecks(checks.hidden));
 document.querySelector('#checks-close').addEventListener('click',()=>showChecks(false));
 document.addEventListener('keydown',e=>{if(e.key==='Escape' && !checks.hidden)showChecks(false);});
 function locate(node) {
-  showChecks(false);
+  if(panel==='checks')showChecks(false);
   const target=node.parentBlock||node;
   const card=[...board.querySelectorAll('.node')].find(item=>item.dataset.node===target.id);
   if(!card)return;
@@ -609,6 +611,7 @@ viewport.addEventListener('pointermove',event => {
 viewport.addEventListener('pointerup',event => {
   if (drag) {
     const {node,moved,x:dragStartX,y:dragStartY}=drag;
+    if(moved){const card=drag.card;card.dataset.moved='true';setTimeout(()=>delete card.dataset.moved,150);}
     drag=null;
     if(moved&&node.fold){
       command('arrange',nodes.map(n=>[n.id,Math.max(0,Math.min(8000,n.x+(n.parentBlock===node?node.x-dragStartX:0))),Math.max(0,Math.min(8000,n.y+(n.parentBlock===node?node.y-dragStartY:0)))]));
@@ -653,7 +656,13 @@ function draw() {
     card.dataset.category=model.categories[node.kind];
     card.setAttribute('aria-label',label);
     card.style.transform='translate('+node.x+'px,'+node.y+'px)';
-    card.addEventListener('click',e=>e.ctrlKey||e.metaKey?togglePick(node):command('select',node.id));
+    card.addEventListener('click',e=>{
+      if(card.dataset.moved)return;
+      if(e.ctrlKey||e.metaKey){togglePick(node);return;}
+      if(e.target.closest('button,input,select,.port'))return;
+      command('select',node.id);
+      if(panel==='steps' && !node.fold)panelTo('inspector');
+    });
     const head=element('div','head');
     head.append(pictogram(node.fold?'workflow':mark,25),element('strong','',node.fold?node.group.title:label));
     if(!node.fold){
@@ -691,7 +700,7 @@ function draw() {
     if (node.kind === 'TRACKASTRA' || node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
-              ()=>command('results',node.id),'settings results'));
+              ()=>command(testView()?'test-result':'results',node.id),'settings results'));
       foot.classList.add('analysis-footer');
       foot.append(state, actions);
     } else foot.append(state,settings);
@@ -743,6 +752,7 @@ async function render(raw) {
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
     markPicked();
     for(const drop of board.querySelectorAll('.unlink,.route,.end-grip'))drop.disabled=running();
+    refreshPanels();
     drawEdges();
     return;
   }
@@ -773,12 +783,13 @@ async function render(raw) {
   delete board.dataset.reconnect;
   message('');
   const firstPaint=!model || model.session!==next.session;
-  if(firstPaint){checks.hidden=true;check.setAttribute('aria-expanded','false');picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
+  if(firstPaint){panelTo('steps');checks.hidden=true;check.setAttribute('aria-expanded','false');picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
   nodes=rete.getNodes();
   edges=[...rete.getConnections(), ...invalidLinks];
   foldNodes();
   draw();
+  refreshPanels();
   if(firstPaint && window.innerWidth<1030) scheduleFit();
   send('rendered',next.session+':'+nodes.length).catch(()=>{});
 }
@@ -812,7 +823,9 @@ document.addEventListener('keydown',e=>{
 // Subworkflows keep the original Rete graph and expose real pins on the compact card.
 const picked=new Set();
 let shaping=null;
-function running(){return model?.run?.state==='Running';}
+function testView(){return model?.trial && (panel==='trial'||model.trial.busy);}
+function runView(){return testView()?model.trial:model.run;}
+function running(){return model?.run?.state==='Running'||!!model?.trial?.busy;}
 function boxFor(n){return model?.workflow.editor?.boxes?.[n.id] || {width,extra:0,preview:false};}
 function cardWidth(n){return n.fold?300:boxFor(n).width;}
 function routeKey(e){return [e.source,e.target,e.sourceOutput].join('/');}
@@ -827,11 +840,12 @@ const grouping=mini('Group','Group selected steps · Ctrl-click steps to select'
 const insert=mini('Insert…','Insert a subworkflow from this project',()=>{
   const p=nextLocation();command('group','insert',p.x,p.y);
 });
-const groupTools=element('div','group-tools');
-groupTools.append(grouping,insert);
-palette.before(groupTools);
+document.querySelector('#group-context').append(grouping);
+document.querySelector('.group-tools').append(insert);
+insert.prepend(pictogram('workflow',15));
 function markPicked(){
   grouping.textContent=picked.size?'Group ('+picked.size+')':'Group';
+  grouping.hidden=picked.size<2;
   grouping.disabled=picked.size<2 || running();
   insert.disabled=running();
   for(const el of board.querySelectorAll('.node')){
@@ -879,7 +893,7 @@ function foldedPorts(card,n,side){
   return index;
 }
 function updateFold(card,n){
-  const progress=n.fold.map(c=>model.run?.steps?.[c.id]);
+  const progress=n.fold.map(c=>runView()?.steps?.[c.id]);
   const active=progress.findIndex(v=>v?.state==='Running'||v?.state==='Failed');
   const done=progress.filter(v=>v?.fraction===1).length;
   card.querySelector('.state').textContent=active>=0?n.fold[active].label+' · '+progress[active].state:
@@ -913,7 +927,9 @@ function updatePreview(card,n){
   const area=card.querySelector('.preview');
   if(!area)return;
   const image=area.querySelector('img');
-  const view=model.previews?.[n.id];
+  const row=testView() && model.trial.previews.find(p=>p.id===n.id);
+  const view=testView() ? (row ? {url:row.photo?'preview/'+row.photo:null,name:'Test · '+row.label,
+      index:0,count:1,rows:row.measurements,tableKey:model.trial.token+n.id}:null) : model.previews?.[n.id];
   const src=view?.url;
   const metrics=area.querySelector('.metrics');
   updateMetrics(metrics,view);
@@ -922,10 +938,10 @@ function updatePreview(card,n){
   else if(image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
   const caption=area.querySelector('small');
-  caption.textContent=view?.previous?'Previous · '+view.name:!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
+  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src || !metrics.hidden;
-  image.nextElementSibling.textContent=view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
+  image.nextElementSibling.textContent=testView() && !running()?'Outside test scope':view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
   const strip=card.querySelector('.preview-nav');
   strip.hidden=!view || view.previous || view.count<2;
   if(!view)return;
@@ -1088,10 +1104,276 @@ viewport.addEventListener('pointercancel',cancelShape);
 window.addEventListener('blur',cancelShape);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cancelShape();});
 document.addEventListener('keydown',e=>{
-  if(e.target===findStep||e.target.tagName==='INPUT')return;
+  if(e.target===findStep||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
   if(e.key==='Escape'){picked.clear();markPicked();}
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){e.preventDefault();grouping.click();}
 });
+
+
+// The sidebar shares the editor state. Only the Test panel can request a temporary run.
+let panel='steps', formKey='', previousVersion, lastReview='', lastInspector='', lastTrial='';
+const ui=id=>document.getElementById(id);
+const tabs=[...document.querySelectorAll('#switcher button')];
+function panelTo(target){
+  if(panel==='trial' && target!=='trial')command('test-panel',false);
+  panel=target;
+  if(panel==='trial')command('test-panel',true);
+  document.body.dataset.panel=panel;
+  for(const tab of tabs){
+    const active=tab.dataset.panel===panel;
+    tab.setAttribute('aria-pressed',String(active));ui(tab.dataset.panel).hidden=!active;
+  }
+  check.setAttribute('aria-expanded',String(panel==='checks'));
+  if(model?.trial)for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
+  refreshPanels();
+  document.querySelector('aside').scrollTop=0;
+}
+tabs.forEach((tab,i)=>{
+  const mark=pictogram(['pixels','settings','check','play'][i],15);
+  tab.prepend(mark);
+  tab.setAttribute('aria-label',tab.textContent);
+  tab.addEventListener('click',()=>panelTo(tab.dataset.panel));
+});
+const inspectLabels={IMAGES:'Images',MEASUREMENTS:'Measurements',OBJECTS:'Objects',RESULTS:'Results'};
+function titleBox(text){return element('h3','side-title',text);}
+function action(text,fn,primary=false){
+  const item=element('button',primary?'mini primary':'mini',text);
+  item.addEventListener('click',fn);
+  return item;
+}
+function pair(key,value){
+  const row=element('div','kv');
+  row.append(element('span','',key),element('b','',String(value)));return row;
+}
+function inspect(){
+  const target=ui('inspector'), n=nodes.find(x=>x.id===model.selection);
+  const state=runView();
+  const stamp=JSON.stringify([model.selection,model.key,model.inspector,state?.steps?.[model.selection],state?.state,model.imageCount]);
+  if(lastInspector===stamp)return;
+  lastInspector=stamp;target.replaceChildren();
+  if(!n){target.append(titleBox('Inspector'),element('p','','Select a step on the canvas to review its settings and connections.'));return;}
+  const heading=element('div','inspector-head');
+  heading.append(pictogram(kinds[n.kind][1],28),element('h2','',n.label));
+  target.append(heading,element('p','mono',n.id));
+  const buttons=element('div','side-actions');
+  const settings=action(n.kind==='INPUT'?'Choose images':'Settings',()=>command('configure',n.id),true);
+  settings.disabled=running()||n.missing;
+  buttons.append(settings,action('Help',()=>command('guide',n.id)));
+  if(!n.kind.match(/^(INPUT|HCS_PLATE)$/)&& !model.historical)buttons.append(action('Test to here',()=>{
+    panelTo('trial');ui('test-until').value=n.id;
+  }));
+  target.append(buttons);
+  target.append(pair('Status',labelStatus(n)));
+  const info=state?.steps?.[n.id];
+  if(info?.message)target.append(element('p','step-detail',info.message));
+  for(const problem of n.issues)target.append(element('p','check-note',problem.message));
+  for(const output of [false,true]){
+    target.append(titleBox(output?'Outputs':'Inputs'));
+    const ports=output?n.outputs:n.inputs;
+    if(!Object.keys(ports).length)target.append(element('p','',output?'End of this branch':'Workflow source'));
+    for(const kind of Object.keys(ports)){
+      const links=model.workflow.links.filter(l=>(output?l.source:l.target)===n.id && (l.port||'IMAGES')===kind);
+      const label=element('div','link-row');
+      label.dataset.type=kind;
+      label.append(element('b','',inspectLabels[kind]));
+      const list=element('div');
+      if(!links.length)list.textContent=output&&!n.activeOutputs?.includes(kind)?'Inactive':'—';
+      for(const l of links){
+        const id=output?l.target:l.source;
+        const dest=nodes.find(v=>v.id===id);
+        list.append(action(dest.label+' · '+dest.id,()=>locate(dest)));
+      }
+      label.append(list);target.append(label);
+    }
+  }
+  target.append(titleBox('Parameters'));
+  if(n.kind==='INPUT')for(const entry of model.imageChoices)target.append(pair('Image',entry.name));
+  if(n.kind==='HCS_PLATE')target.append(pair('Selected wells',n.wellChoices.join(', ')));
+  if(n.keepOutputInProject!==undefined)target.append(pair('Keep in project',n.keepOutputInProject?'Yes':'No'));
+  const params=Object.entries(model.inspector||{});
+  if(!params.length)target.append(element('p','',n.configured?'Using defaults.':'No parameters saved yet.'));
+  for(const [k,v] of params)target.append(pair(k,v));
+}
+function issueRow(issue){
+  const node=nodes.find(n=>n.id===issue.step);
+  const button=element(node?'button':'div','check-row');
+  button.dataset.level=issue.level;
+  const box=element('span');
+  if(node){
+    button.append(pictogram(kinds[node.kind][1],20));box.append(element('strong','',node.label));
+    button.onclick=()=>locate(node);
+  }
+  box.append(element('span','',issue.message));button.append(box);
+  return button;
+}
+function bytes(n){
+  if(!n)return '—';
+  const unit=Math.min(4,Math.max(0,Math.floor(Math.log(n)/Math.log(1024))));
+  return (n/1024**unit).toFixed(1)+' '+['B','KiB','MiB','GiB','TiB'][unit];
+}
+ui('audit').onclick=()=>command(model.auditing?'cancel-check':'check-inputs');
+function review(){
+  const report=model.audit, pane=ui('findings');
+  ui('audit').textContent=model.auditing?'Cancel':'Check inputs';
+  ui('audit').disabled=running();
+  const stamp=JSON.stringify(report)||'-';
+  if(stamp===lastReview)return;
+  lastReview=stamp;pane.replaceChildren();
+  if(!report){pane.append(element('p','','Read saved image metadata and model paths. Sample saturation where requested. No changes are written.'));return;}
+  if(!report.rows){pane.append(element('p','step-detail',report.status));return;}
+  const concerns=report.rows.filter(row=>row.findings.some(f=>f.level!=='note'));
+  pane.append(pair('Checked',report.rows.length),pair('Images to review',concerns.length),pair('Uncompressed input',bytes(report.inputBytes)),pair('Image outputs ≈',bytes(report.outputBytes)),pair('Project space free',bytes(report.free)),pair('Largest plane · float',bytes(report.planeBytes)),pair('Java heap limit',bytes(report.maxHeap)));
+  pane.append(element('p','','Estimates exclude temporary files, compression, pyramids, labels and models. GPU requirements depend on the backend.'));
+  for(const issue of report.common)pane.append(issueRow(issue));
+  const list=element('div','audit-list');
+  const filter=element('input');filter.type='search';filter.placeholder='Filter by image or issue…';
+  filter.setAttribute('aria-label','Filter input review');filter.className='review-filter';
+  filter.oninput=()=>{for(const child of list.children)child.hidden=!child.textContent.toLowerCase().includes(filter.value.toLowerCase());};
+  if(report.rows.length>3)pane.append(filter);
+  for(const row of report.rows){
+    const block=element('details','audit-item');
+    const warnings=row.findings.filter(f=>f.level!=='note');
+    const summary=element('summary','',row.name);
+    summary.dataset.level=warnings.some(f=>f.level==='error')?'error':warnings.length?'warning':'ok';
+    block.open=report.rows.length===1;
+    block.append(summary,element('p','',row.details));
+    for(const issue of row.findings)block.append(issueRow(issue));
+    if(!row.findings.length)block.append(element('p','','No input issues found.'));
+    list.append(block);
+  }
+  pane.append(list);
+}
+function options(control,entries){
+  const selected=control.value;
+  control.replaceChildren();
+  for(const [id,title] of entries){
+    const option=element('option','',title); option.value=id;
+    control.append(option);
+  }
+  if(entries.some(e=>e[0]===selected))control.value=selected;
+}
+let trialToken;
+ui('test-edit').onclick=()=>{
+  ui('trial-fields').hidden=false;ui('test-edit').hidden=true;
+  ui('test-recap').textContent='';
+};
+function trialForm(){
+  const source=ui('test-source'),sample=ui('test-image');
+  const sources=nodes.filter(n=>['INPUT','HCS_PLATE'].includes(n.kind));
+  const key=JSON.stringify([model.editorVersion,sources.map(n=>[n.id,n.wellChoices]),model.imageChoices,nodes.map(n=>[n.id,n.customScript])]);
+  if(key!==formKey){
+    formKey=key;
+    options(source,sources.map(n=>[n.id,n.label+' · '+n.id]));
+    ui('source-picker').hidden=sources.length===1;
+    const input=sources.find(n=>n.id===source.value),plate=input?.kind==='HCS_PLATE';
+    ui('input-kind').textContent=plate?'Well · all selected replicates':'Project image';
+    options(sample,plate?(input.wellChoices||[]).map(id=>[id,id]):model.imageChoices.map(e=>[e.id,e.name]));
+    ui('scope').hidden=!!plate;
+    options(ui('test-until'),[['','All eligible steps'],...nodes.filter(n=>!sources.includes(n)).map(n=>[n.id,n.label+' · '+n.id])]);
+    ui('scripts-option').hidden=!nodes.some(n=>n.customScript);
+    ui('test-scripts').checked=false;
+  }
+  if(trialToken!==model.trial?.token){
+    trialToken=model.trial?.token;
+    ui('trial-fields').hidden=!!trialToken;
+    ui('test-edit').hidden=!trialToken;
+    ui('test-recap').textContent=trialToken?[sample.selectedOptions[0]?.textContent,ui('test-until').selectedOptions[0]?.textContent].join(' · '):'';
+  }
+  ui('test-edit').disabled=running();
+  ui('trial-fields').disabled=running();
+  ui('test-go').disabled=!!model.historical||(!model.trial?.busy && (running()||!sample.value));
+  ui('test-go').textContent=model.trial?.busy?'Stop test':!sample.value?'Choose inputs in Steps':model.trial?'Run new test':'Run test';
+}
+ui('test-source').onchange=()=>{formKey='';trialForm();};
+ui('test-region').onchange=()=>{ui('crop').hidden=ui('test-region').value!=='custom';};
+ui('test-close').onclick=()=>panelTo('steps');
+ui('test-go').onclick=()=>{
+  if(model.trial?.busy){command('test-stop');return;}
+  const value=id=>ui('test-'+id).value;
+  const mode=value('region');
+  const req={source:value('source'),entry:value('image'),well:value('image'),until:value('until'),
+        x:0,y:0,width:0,height:0,first:1,last:0,scripts:ui('test-scripts').checked};
+  if(!ui('scope').hidden){
+    if([...ui('trial-fields').querySelectorAll('input[type=number]')].some(control=>!control.closest('[hidden]')&&!control.checkValidity())){message('Check the frame range and crop dimensions.');return;}
+    req.first=Number(value('start'));req.last=Number(value('end'));
+    if(!req.first||req.last && req.last<req.first){message('Check the frame interval.');return;}
+    if(mode==='selected'){
+      if(!model.roi || model.roi.entry!==req.entry){message('Select an area annotation on this image and reopen Test.');return;}
+      Object.assign(req,model.roi);
+    }else if(mode==='custom'){
+      for(const key of ['x','y','width','height'])req[key]=Number(value(key));
+      if(!req.width||!req.height){message('Enter a positive crop size.');return;}
+    }else if(mode!=='full'){
+      req.x=req.y=-1;req.width=req.height=Number(mode);
+    }
+  }
+  command('test',req);
+};
+function comparison(row){
+  const area=ui('compare-images');area.replaceChildren();
+  const source=model.trial.previews.find(p=>p.photo);
+  for(const item of [source,row]){
+    const box=element('div');const image=element('img');
+    image.src='preview/'+item.photo;image.alt=item.label;
+    box.append(element('strong','',item.label),image);area.append(box);
+  }
+  ui('compare').hidden=false;ui('end-compare').focus();
+}
+function closeCompare(){ui('compare').hidden=true;}
+ui('end-compare').onclick=closeCompare;
+ui('compare').onclick=e=>{if(e.target===ui('compare'))closeCompare();};
+document.addEventListener('keydown',e=>{if(e.key==='Escape')closeCompare();});
+function trialOutput(){
+  const result=model.trial,area=ui('test-output');
+  const stamp=result?JSON.stringify([result.token,result.busy,result.stale,result.detail,result.previews.length,result.results]):'-';
+  if(stamp===lastTrial)return;
+  lastTrial=stamp;area.replaceChildren();
+  if(!result)return;
+  const current=Object.entries(result.steps||{}).find(([id,p])=>p.state==='Running');
+  area.append(element('p','step-detail',current?current[1].message:result.detail||result.state));
+  if(result.stale)area.append(element('p','check-note','These previews belong to an earlier edit. Run a new test to update them.'));
+  if(result.excluded.length)area.append(element('p','check-note','Skipped · '+result.excluded.join(', ')));
+  if(!result.busy){
+    if(result.output)area.append(action('Test folder',()=>command('test-folder')));
+    area.append(action('Clear test',()=>command('test-clear')));
+  }
+  const previews=[...result.previews].reverse();
+  if(result.scope && ui('trial-fields').hidden)ui('test-recap').textContent=result.scope;
+  const overlay=previews.findIndex(p=>p.photo && p.detections && !result.results?.includes(p.id));
+  if(overlay>0)previews.unshift(previews.splice(overlay,1)[0]);
+  for(const row of previews){
+    const el=element('section','test-preview');
+    el.append(element('strong','',row.label));
+    const count=(n,key)=>n+' '+key+(n===1?'':'s');
+    if(row.detections || row.annotations || row.images>1)el.append(element('p','',count(row.detections,'detection')+' · '+count(row.annotations,'annotation')+(row.images>1?' · first of '+row.images+' images':'')));
+    if(row.photo){
+      const img=element('img');img.src='preview/'+row.photo;img.alt=row.label;
+      const view=action('',()=>comparison(row));view.className='compare-link';view.title='Compare with input';
+      view.append(img);el.append(view);
+    }
+    for(const measurement of row.measurements)el.append(pair(measurement.name,Number(measurement.mean.toPrecision(4))));
+    if(result.results?.includes(row.id)&&!result.busy)el.append(action('Results',()=>command('test-result',row.id)));
+    area.append(el);
+  }
+}
+function refreshPanels(){
+  if(!model)return;
+  if(previousVersion!==model.editorVersion){
+    previousVersion=model.editorVersion;
+    for(const key of ['start','end','x','y','width','height'])ui('test-'+key).value=ui('test-'+key).defaultValue;
+    ui('test-region').value='full';ui('crop').hidden=true;
+    if(panel!=='steps'){panelTo('steps');return;}
+  }
+  if(panel==='inspector')inspect();
+  const reviewCount=(model.audit?.rows||[]).filter(row=>row.findings.some(f=>f.level!=='note')).length+
+        (model.audit?.common||[]).filter(f=>f.level==='error').length;
+  ui('audit').title=reviewCount?reviewCount+' input issues to review':'Read input metadata and check resources';
+  document.querySelector('[data-panel="checks"]').classList.toggle('has-warnings',reviewCount>0);
+  if(panel==='checks')review();
+  if(panel==='trial'){trialForm();trialOutput();}
+  for(const el of board.querySelectorAll('.until'))el.disabled=running()||panel==='trial'||model.historical;
+}
+panelTo('steps');
 
 
 poll();

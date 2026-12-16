@@ -76,7 +76,7 @@ public final class HeadlessWorkflow {
         return status;
     }
 
-    private static void stageClassifiers(Path base, Path project) throws IOException, ClassNotFoundException {
+    static void stageClassifiers(Path base, Path project) throws IOException, ClassNotFoundException {
         var relative = Path.of("classifiers");
         for (var kind : List.of("pixel_classifiers", "object_classifiers")) {
             var source = base.resolve(relative).resolve(kind);

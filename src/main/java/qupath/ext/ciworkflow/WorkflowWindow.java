@@ -67,6 +67,12 @@ public final class WorkflowWindow {
     private final Deque<Workflow> undo=new ArrayDeque<>(), redo=new ArrayDeque<>();
     private Workflow baseline;
     private final CheckBox reuse=new CheckBox("Reuse unchanged");
+    private WorkflowTrial trial;
+    private Thread auditor;
+    private JsonObject audit;
+    private boolean trialPanel;
+    private boolean trialStale;
+    private long editorVersion;
     private final RunMemory memory=new RunMemory();
     private final Button back=CiUi.button("Undo"), forward=CiUi.button("Redo");
     private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
@@ -133,7 +139,7 @@ public final class WorkflowWindow {
         rerunAnalysis.setId("workflow-rerun-analysis");
         rerunAnalysis.setTooltip(new Tooltip("Run Interactive Analysis and its connected Save Results steps on the previous measurements."));
         rerunAnalysis.setOnAction(event -> guard(this::rerunAnalysis));
-        stop.setOnAction(event -> { if (active != null) active.cancel(); });
+        stop.setOnAction(event -> { if(testing())trial.cancel(); else if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
             if(viewedRun!=null){QuPathGUI.openInBrowser(viewedRun.toUri().toString());return;}
             var report = active.snapshot();
@@ -314,6 +320,7 @@ public final class WorkflowWindow {
             }
         });
         stage.setOnHidden(event -> {
+            resetReview();
             layers.getChildren().remove(1, layers.getChildren().size());
             root.setDisable(false);
             opening++;
@@ -483,6 +490,8 @@ public final class WorkflowWindow {
 
     private void replace(Workflow next, String filename,Path snapshot) {
         viewedRun=snapshot;
+        resetReview();
+        editorVersion++;
         resetMetadata();
         undo.clear(); redo.clear(); baseline=next; memory.clear();
         workflow = next;
@@ -789,6 +798,7 @@ public final class WorkflowWindow {
         undo.push(workflow);
         if(undo.size()>60) undo.removeLast();
         redo.clear();
+        if(!next.links().equals(workflow.links()) || !next.steps().equals(workflow.steps()))cancelAudit();
         workflow=next;
         dirty=!workflow.equals(baseline);
         refreshSteps(id);
@@ -798,6 +808,7 @@ public final class WorkflowWindow {
         if(from.isEmpty() || isRunning()) return;
         closeStepWindows();
         to.push(workflow);
+        cancelAudit();
         workflow=from.pop();
         if (!Objects.equals(savedSelection(workflow),savedSelection(to.peek()))) restoreImages(workflow);
         if(series()!=null)for(var step:workflow.steps()) {
@@ -1267,6 +1278,7 @@ public final class WorkflowWindow {
             if (isRunning())
                 throw new IllegalStateException("Wait for the current operation before choosing images.");
             ImageGroups.save(current, chosen);
+            cancelAudit();
             images = chosen.images();
             if(restored!=null && active==null)restored.set(step,images,null,false);
             if (chosen.cleanup().equals(cleanup) && !chosen.remember() && !step.settings().has("projectImages")) {
@@ -1286,7 +1298,112 @@ public final class WorkflowWindow {
         });
     }
 
-    private boolean isRunning() { return active != null && active.running(); }
+    private boolean testing() { return trial!=null && trial.busy(); }
+    private boolean isRunning() { return testing() || active != null && active.running(); }
+
+    private void resetReview(){
+        cancelAudit();
+        trialPanel=false;
+        if(trial!=null){trial.discard();trial=null;}
+        if(endpoint!=null)endpoint.trialImages(Map.of());
+    }
+
+    private void cancelAudit(){
+        if(trial!=null)trialStale=true;
+        if(auditor!=null)auditor.interrupt();
+        auditor=null;
+        audit=null;
+    }
+
+    private void checkInputs(){
+        if(isRunning())return;
+        var owner=project();
+        var graph=workflow;
+        var entries=List.copyOf(images);
+        cancelAudit();
+        audit=new JsonObject();audit.addProperty("status","Checking inputs…");
+        render();
+        auditor=Thread.ofVirtual().name("ci-workflow-preflight").unstarted(()->{
+            var task=Thread.currentThread();
+            try{
+                var last=new long[]{0};
+                var result=WorkflowAudit.inspect(graph,owner,entries,task::isInterrupted,text->{
+                    if(System.nanoTime()-last[0]<200_000_000L)return;
+                    last[0]=System.nanoTime();
+                    Platform.runLater(()->{if(auditor==task){audit.addProperty("status",text);render();}});
+                });
+                Platform.runLater(()->{
+                    if(auditor==task){auditor=null;audit=result;render();}
+                });
+            }catch(Exception|LinkageError failure){
+                Platform.runLater(()->{
+                    if(auditor==task){auditor=null;audit.addProperty("status","Check failed · "+detail(failure));render();}
+                });
+            }
+        });
+        auditor.start();
+    }
+
+    private void test(JsonObject options){
+        if(isRunning()||viewedRun!=null)throw new IllegalStateException("Return to an idle, current workflow first.");
+        var request=Workflow.JSON.fromJson(options,WorkflowTrial.Request.class);
+        var owner=project();
+        var graphCopy=workflow;
+        var entries=List.copyOf(images);
+        if(graphCopy.step(request.source()).kind()==Workflow.Kind.INPUT) {
+            var entry=entries.stream().filter(e->e.getID().equals(request.entry())).findFirst()
+                    .orElseThrow(()->new IllegalArgumentException("Choose a project image first."));
+            WorkflowImageObjects.requireSaved(gui,owner,List.of(entry),"testing the workflow");
+        }
+        if(trial!=null)trial.discard();
+        cancelAudit();
+        var job=new WorkflowTrial();
+        trial=job;
+        trialStale=false;
+        updateProgress();
+        Thread.ofVirtual().name("ci-workflow-trial").start(()->job.execute(graphCopy,owner,entries,request,
+                ()->Platform.runLater(()->{if(trial==job)updateProgress();})));
+    }
+
+    private void trialResult(String id)throws Exception{
+        if(trial==null || testing())return;
+        if(trial.report(id)!=null) {
+            if(workflow.step(id).kind()==Workflow.Kind.CONFLUENCE)WorkflowRun.showConfluenceResults(gui,stage,trial.report(id));
+            else WorkflowRun.showQualityResults(gui,stage,trial.report(id));
+        }else if(trial.result(id)!=null)WorkflowRun.showResults(gui,stage,trial.result(id));
+    }
+
+    private void reviewState(JsonObject data){
+        if(audit!=null)data.add("audit",audit);
+        data.addProperty("auditing",auditor!=null);
+        if(trial!=null){
+            var state=trial.state();
+            state.addProperty("stale",trialStale);
+            data.add("trial",state);
+            endpoint.trialImages(trial.photos());
+        }else endpoint.trialImages(Map.of());
+        var choices=new JsonArray();
+        for(var entry:images){
+            var v=new JsonObject();
+            v.addProperty("id",entry.getID());v.addProperty("name",entry.getImageName());
+            choices.add(v);
+        }
+        data.add("imageChoices",choices);
+        if(selection!=null)workflow.steps().stream().filter(s->s.id().equals(selection)).findFirst().ifPresent(s->
+            data.add("inspector",WorkflowInspection.describe(s)));
+        if(trialPanel && gui.getImageData()!=null && gui.getProject()!=null){
+            var obj=gui.getImageData().getHierarchy().getSelectionModel().getSelectedObject();
+            var entry=gui.getProject().getEntry(gui.getImageData());
+            if(entry!=null && obj!=null && obj.isAnnotation() && obj.hasROI() && obj.getROI().isArea()){
+                var roi=obj.getROI();
+                int x=(int)Math.floor(roi.getBoundsX()),y=(int)Math.floor(roi.getBoundsY());
+                data.add("roi",Workflow.JSON.toJsonTree(Map.of("entry",entry.getID(),"x",x,"y",y,
+                        "width",(int)Math.ceil(roi.getBoundsX()+roi.getBoundsWidth())-x,
+                        "height",(int)Math.ceil(roi.getBoundsY()+roi.getBoundsHeight())-y)));
+            }
+        }
+    }
+
 
     private void rerunAnalysis() {
         var previous = active;
@@ -1304,9 +1421,11 @@ public final class WorkflowWindow {
     private void start(Workflow graph, String workflowName, List<ProjectImageEntry<BufferedImage>> entries) {
         if (viewedRun!=null)throw new IllegalStateException("Return to the current workflow before running.");
         if (isRunning()) throw new IllegalStateException("A workflow is already running.");
+        if (trialPanel) throw new IllegalStateException("Close Test before running on the project.");
         var project = project();
         if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
             throw new IllegalStateException("Save the active image before starting the workflow.");
+        cancelAudit();
         var nextRun=new WorkflowRun(gui,project,graph,workflowName,entries,this::updateProgress);
         if(series()!=null){
             series().carryTo(nextRun.series,workflow);
@@ -1323,10 +1442,14 @@ public final class WorkflowWindow {
         arrange.setDisable(isRunning());
         run.setDisable(isRunning());
         stop.setDisable(!isRunning());
-        var state = active == null ? new JsonObject() : active.snapshot();
+        var state = testing()?trial.state():active == null ? new JsonObject() : active.snapshot();
         results.setDisable(viewedRun==null && (!state.has("output") || isRunning()));
         overall.setProgress(state.has("overall") ? state.get("overall").getAsDouble() : 0);
-        if (state.has("state")) {
+        if(trial!=null && (trialPanel || testing())){
+            var report=trial.state();
+            overall.setProgress(report.get("overall").getAsDouble());
+            status.setText("Test · "+report.get("state").getAsString()+" · "+report.get("detail").getAsString());
+        }else if (state.has("state")) {
             String detail = state.get("message").getAsString();
             status.setText(state.get("state").getAsString() + " · " + Math.round(overall.getProgress() * 100) + "%"
                     + (detail.isBlank() ? "" : " · " + detail));
@@ -1339,7 +1462,7 @@ public final class WorkflowWindow {
         back.setDisable(isRunning()||undo.isEmpty());
         forward.setDisable(isRunning()||redo.isEmpty());
         reuse.setDisable(isRunning());
-        rerunAnalysis.setDisable(active == null || !active.canRerunAnalysis(workflow));
+        rerunAnalysis.setDisable(trialPanel || testing() || active == null || !active.canRerunAnalysis(workflow));
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
         var ports = new HashMap<String,EnumSet<Workflow.Port>>();
@@ -1362,11 +1485,13 @@ public final class WorkflowWindow {
         var needsImages = workflow.has(Workflow.Kind.INPUT) && images.isEmpty();
         var missingSetup=workflow.steps().stream().filter(Workflow.Step::needsSettings).findFirst().orElse(null);
         runs.setDisable(savedName==null || isRunning());
-        run.setDisable(viewedRun!=null || isRunning() || needsImages || missingSetup != null || first != null);
-        run.setTooltip(needsImages ? new Tooltip("Choose project images first.") :
+        run.setDisable(trialPanel || viewedRun!=null || isRunning() || needsImages || missingSetup != null || first != null);
+        run.setTooltip(trialPanel ? new Tooltip("Use Run test or close the Test panel.") : needsImages ? new Tooltip("Choose project images first.") :
                 first!=null ? new Tooltip(first.message()) : missingSetup==null ? null : new Tooltip("Configure "+missingSetup.kind().label+" first."));
         var data = new JsonObject();
         data.addProperty("historical", viewedRun!=null);
+        data.addProperty("editorVersion",editorVersion);
+        reviewState(data);
         data.add("availableKinds", Workflow.JSON.toJsonTree(available));
         var categories = new JsonObject();
         for (var kind : Workflow.Kind.values()) categories.addProperty(kind.name(), kind.category());
@@ -1392,6 +1517,8 @@ public final class WorkflowWindow {
             if (step.kind() == Workflow.Kind.HCS_PLATE && step.settings().get("wells") instanceof JsonObject wells)
                 node.addProperty("hcsWells", wells.asMap().values().stream().filter(value -> value.isJsonObject()
                         && value.getAsJsonObject().get("selected") instanceof JsonPrimitive p && p.isBoolean() && p.getAsBoolean()).count());
+            if(step.kind()==Workflow.Kind.HCS_PLATE) node.add("wellChoices",Workflow.JSON.toJsonTree(WorkflowAudit.wells(step)));
+            node.addProperty("customScript",!step.bypass() && (step.kind()==Workflow.Kind.GROOVY || step.kind()==Workflow.Kind.ANALYSIS));
             node.addProperty("bypass", step.bypass());
             if (step.kind() == Workflow.Kind.INPUT) {
                 node.add("deleteDetections", step.settings().get("deleteDetections"));
@@ -1452,6 +1579,18 @@ public final class WorkflowWindow {
                 if(series()!=null)series().select(args.get(1).getAsString(),args.get(2).getAsInt());
                 render();
             }
+            case "check-inputs" -> checkInputs();
+            case "cancel-check" -> {cancelAudit();render();}
+            case "test-panel" -> {
+                trialPanel=args.get(1).getAsBoolean();
+                if(!trialPanel && !testing() && active==null && status.getText().startsWith("Test · "))status.setText("");
+                updateProgress();
+            }
+            case "test" -> test(args.get(1).getAsJsonObject());
+            case "test-stop" -> {if(testing())trial.cancel();}
+            case "test-clear" -> {if(trial!=null&&!testing()){trial.discard();trial=null;status.setText("");updateProgress();}}
+            case "test-folder" -> {if(trial!=null && trial.directory()!=null)QuPathGUI.openInBrowser(trial.directory().toUri().toString());}
+            case "test-result" -> trialResult(args.get(1).getAsString());
             case "undo" -> history(undo,redo);
             case "redo" -> history(redo,undo);
             case "group" -> subworkflow(args);
@@ -1469,6 +1608,7 @@ public final class WorkflowWindow {
                 commitEdit(workflow.view(workflow.editor().route(args.get(1).getAsString(),points)),selection);
             }
             case "until" -> {
+                if(trialPanel)throw new IllegalStateException("Use Run test in the Test panel.");
                 if(viewedRun!=null)throw new IllegalStateException("Use Save As before running a historical version.");
                 var partial=workflow.through(args.get(1).getAsString());
                 start(partial,name.getText(),partial.has(Workflow.Kind.INPUT)?selectedImages():List.of());
@@ -1649,9 +1789,10 @@ public final class WorkflowWindow {
                 WorkflowRecent.remember(project.getPath(), filename);
                 yield active.snapshot();
             }
-            case "workflow_status" -> active == null ? Workflow.JSON.toJsonTree(Map.of("state", "Idle")) : active.snapshot();
+            case "workflow_status" -> testing()?trial.state():active == null ? Workflow.JSON.toJsonTree(Map.of("state", "Idle")) : active.snapshot();
             case "workflow_cancel" -> {
-                if (active != null) {active.cancel();active.series.close();}
+                if(testing())trial.cancel();
+                else if (active != null) {active.cancel();active.series.close();}
                 yield Workflow.JSON.toJsonTree(Map.of("stop_requested", isRunning()));
             }
             default -> throw new IllegalArgumentException("Unknown workflow tool.");
