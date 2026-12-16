@@ -16,7 +16,7 @@ A desktop workflow can include an ordered `projectImages` list in the Project im
 
 The workflow name is next to the title. Ctrl-click two or more processing steps and choose Group (Ctrl+G). Expand to edit individual steps. Insert copies a group from the current graph or another saved workflow in the same project. Sources stay outside groups. Connections, settings and layout are saved in the workflow JSON. Grouping does not change execution order.
 
-For a plate-only workflow, clear **Keep fields in project** on each HCS Plate card to store field references and object data separately in `ci-workflows/<workflow>/fields/project.qpproj`. Source pixels stay in place. The main project list remains unchanged. This option applies to all processing in that workflow, including derived entries and project resources. Open the field project separately to inspect the saved objects. Do not edit it concurrently during a run. Re-enable the option to use the main project again. The option never migrates or removes existing entries. Mixing project and plate sources requires the main project. Connect Images and the measured Objects branch to HCS Plate Quality to check acquisition and object coverage. The quality report is available through Results when you reopen a workflow or a saved run. CI Analysis cards can page through explicit image outputs as well as plots.
+New HCS Plate cards start with **Keep fields in project** off. Plate-only workflows store field references and object data separately in `ci-workflows/<workflow>/fields/project.qpproj`. Source pixels stay in place. The main project list remains unchanged. This option applies to all processing in that workflow, including derived entries and project resources. Open the field project separately to inspect the saved objects. Do not edit it concurrently during a run. Enable the option on every plate to use the main project. The option never migrates or removes existing entries. Mixing project and plate sources requires the main project. Connect Images and the measured Objects branch to HCS Plate Quality to check acquisition and object coverage. The quality report is available through Results when you reopen a workflow or a saved run. CI Analysis cards can page through explicit image outputs as well as plots.
 
 Open **Runs** to inspect the saved graph and archived plots for a specific timestamp. Sizes are calculated in the background from the file lengths in each run directory, including subfolders. **Manage runs…** lets you sort by size and check multiple runs. Review the selected total, choose **Delete selected…** and confirm the timestamps and any linked project images. Cancel keeps the files and project entries. Folder totals exclude data stored elsewhere and can differ from the actual space reclaimed on disk. Use **Current workflow** to return or **Save As** to start a copy. **Delete run** removes that snapshot and its output directory after confirmation. If the current project references images in that folder, check the list before choosing **Delete run and images**. Those entries and their saved QuPath data are removed too. Files outside the folder are retained. Other projects cannot be checked.
 
@@ -217,9 +217,11 @@ loose files are written first and remain available if PDF rendering fails.
 The footer shows overall progress. Active blocks show progress and an ETA
 once there is enough information to estimate time across multiple images.
 New runs are stored under `<project>/ci-workflows/<workflow name>/runs/<date-time>/`.
-**Keep images in project** is enabled by default on Image Preparation, CI
-Denoise, CI Deconvolve, and CI Spectral Unmixing. Clear the checkbox to
-remove that step's new project entries after a successful run. Downstream
+**Keep images in project** starts off for new Image Preparation, CI Denoise,
+CI Deconvolve and CI Spectral Unmixing steps. Enable it to keep new entries
+in the project after a successful run. CI Workflow 0.1.38 applies these defaults
+to the starter workflow, palette and new MCP steps. Existing files retain their
+settings, including the implicit on setting of older files. Downstream
 steps can use those entries during the run, and the image files stay in
 the run folder. Failed or stopped runs retain their entries. An open
 temporary image with unsaved edits is retained and reported.

@@ -878,7 +878,7 @@ public final class WorkflowWindow {
             list.removeIf(step -> step.kind() == Workflow.Kind.INPUT && step.settings().isEmpty()
                     && workflow.links().stream().noneMatch(link -> link.source().equals(step.id())));
         var id = kind.name().toLowerCase(Locale.ROOT) + "-" + UUID.randomUUID().toString().substring(0, 6);
-        list.add(new Workflow.Step(id, kind, x, y, null));
+        list.add(Workflow.Step.create(id, kind, x, y));
         changed(new Workflow(1, list, workflow.links()), id);
     }
 
@@ -1103,7 +1103,7 @@ public final class WorkflowWindow {
             var next = pending.removeFirst();
             if (!visited.add(next)) continue;
             var step = workflow.step(next);
-            if (step.kind() == Workflow.Kind.HCS_PLATE && !step.settings().isEmpty()) return step;
+            if (step.kind() == Workflow.Kind.HCS_PLATE && !step.adapterSettings().isEmpty()) return step;
             workflow.links().stream().filter(link -> link.target().equals(next)).map(Workflow.Link::source).forEach(pending::add);
         }
         return null;
@@ -1765,7 +1765,8 @@ public final class WorkflowWindow {
                 if (Files.exists(path) && (!args.has("replace") || !args.get("replace").getAsBoolean()))
                     throw new IllegalArgumentException("The workflow already exists. Set replace to true to update it.");
                 var definition = Objects.requireNonNull(Workflow.JSON.fromJson(args.getAsJsonObject("workflow"), Workflow.class));
-                definition.save(project.getPath(), name);
+                var existing = Files.exists(path) ? Workflow.read(path) : null;
+                definition.withRetentionDefaults(existing).save(project.getPath(), name);
                 yield Workflow.JSON.toJsonTree(Map.of("saved", path.getFileName().toString()));
             }
             case "workflow_run" -> {

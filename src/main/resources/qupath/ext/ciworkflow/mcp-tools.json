@@ -128,7 +128,7 @@
         "workflow"
       ]
     },
-    "description": "Write workflow JSON in the active project, including GROOVY steps with settings.scriptName and settings.script. Set replace to true to change an existing file.",
+    "description": "Write workflow JSON in the active project, including GROOVY steps with settings.scriptName and settings.script. New image and plate steps default to settings.keepOutputInProject=false. Set replace to true to change an existing file. Matching steps retain their previous choice when omitted.",
     "name": "workflow_save"
   },
   {

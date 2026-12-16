@@ -144,6 +144,17 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             }
         }
 
+        static Step create(String id, Kind kind, double x, double y) {
+            return new Step(id, kind, x, y, null).withRetentionDefault(false);
+        }
+
+        Step withRetentionDefault(boolean keep) {
+            if (!kind.offersRetention() || settings.has(KEEP_OUTPUT)) return this;
+            var copy = settings.deepCopy();
+            copy.addProperty(KEEP_OUTPUT, keep);
+            return new Step(id, kind, x, y, copy, bypass);
+        }
+
         JsonObject adapterSettings() {
             if (!settings.has(KEEP_OUTPUT)) return settings;
             var copy = settings.deepCopy();
@@ -170,6 +181,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         }
 
         boolean keepOutputInProject() {
+            // Older saved steps without this key implicitly kept their entries.
             var value = settings.get(KEEP_OUTPUT);
             return value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean() || value.getAsBoolean();
         }
@@ -251,7 +263,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             if (step.kind().isSource() && links.stream().noneMatch(link -> link.source().equals(id))) {
                 nodeIssues.add(new Issue("error", "Connect " + step.kind().label + " to a processing step."));
             }
-            if (step.kind() == Kind.HCS_PLATE && step.settings().isEmpty())
+            if (step.kind() == Kind.HCS_PLATE && step.adapterSettings().isEmpty())
                 nodeIssues.add(new Issue("error", "Choose a plate and select wells in HCS Plate settings."));
             if (step.kind() == Kind.INPUT) {
                 try {
@@ -382,10 +394,21 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         return List.copyOf(ordered);
     }
 
+    // MCP can submit partial settings. Preserve saved choices on matching steps.
+    Workflow withRetentionDefaults(Workflow previous) {
+        var retained = new HashMap<String, Step>();
+        if (previous != null) previous.steps.forEach(step -> retained.put(step.id(), step));
+        var updated = steps.stream().map(step -> {
+            var old = retained.get(step.id());
+            return step.withRetentionDefault(old != null && old.kind() == step.kind() && old.keepOutputInProject());
+        }).toList();
+        return new Workflow(version, updated, links, editor);
+    }
+
     static Workflow example() {
         return new Workflow(1, List.of(
-                new Step("images", Kind.INPUT, 25, 85, null), new Step("denoise", Kind.DENOISE, 263, 85, null),
-                new Step("segment", Kind.SEGMENTATION, 501, 85, null), new Step("analysis", Kind.ANALYSIS, 739, 85, null)),
+                Step.create("images", Kind.INPUT, 25, 85), Step.create("denoise", Kind.DENOISE, 263, 85),
+                Step.create("segment", Kind.SEGMENTATION, 501, 85), Step.create("analysis", Kind.ANALYSIS, 739, 85)),
                 List.of(new Link("images", "denoise"), new Link("denoise", "segment"), new Link("segment", "analysis", Port.MEASUREMENTS)));
     }
 

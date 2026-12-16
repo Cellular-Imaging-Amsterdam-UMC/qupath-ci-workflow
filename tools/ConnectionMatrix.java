@@ -59,7 +59,35 @@ public class ConnectionMatrix {
         for(var item:json.getAsJsonArray(key))result.add(Port.valueOf(item.getAsString()));
         return result;
     }
+    static void retentionDefaults() {
+        require(!Workflow.example().step("denoise").keepOutputInProject(), "starter output retained");
+        for (var kind : Kind.values()) {
+            var step = Step.create("fresh", kind, 0, 0);
+            require(step.settings().has(KEEP_OUTPUT) == kind.offersRetention(), "retention key for " + kind);
+            if (!kind.offersRetention()) continue;
+            require(!step.keepOutputInProject() && step.adapterSettings().isEmpty(), "new " + kind);
+            var src = sample(Kind.INPUT,"images");
+            var legacyStep = sample(kind,"saved");
+            var legacy = new Workflow(1, kind.isSource() ? List.of(legacyStep) : List.of(src,legacyStep), List.of());
+            require(legacyStep.keepOutputInProject(), "implicit legacy choice");
+            var fresh = legacy.withRetentionDefaults(null);
+            require(!fresh.step("saved").keepOutputInProject(),"new MCP " + kind);
+            require(legacy.withRetentionDefaults(legacy).step("saved").keepOutputInProject(),"preserve legacy " + kind);
+            require(!legacy.withRetentionDefaults(fresh).step("saved").keepOutputInProject(),"preserve off " + kind);
+            var optedIn = legacy.withRetentionDefaults(legacy);
+            require(optedIn.withRetentionDefaults(fresh).step("saved").keepOutputInProject(),"explicit on " + kind);
+            require(!fresh.withRetentionDefaults(optedIn).step("saved").keepOutputInProject(),"explicit off " + kind);
+            if (kind == Kind.HCS_PLATE) {
+                var blank = new Workflow(1, List.of(step), List.of());
+                require(blank.separateFields() && step.needsSettings(),"blank plate");
+                require(blank.issues().get("fresh").stream().anyMatch(i -> i.message().contains("Choose a plate")), "missing plate");
+            }
+        }
+        System.out.println("RETENTION_DEFAULTS_OK");
+    }
+
     public static void main(String[] args)throws Exception {
+        retentionDefaults();
         var specs=new EnumMap<Kind,JsonObject>(Kind.class);
         for(var e:JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonArray()){
             var spec=e.getAsJsonObject();

@@ -1,5 +1,9 @@
 # Repository guidance
 
+## Workflow project storage
+
+Leave **Keep images in project** and **Keep fields in project** unchecked by default for all new workflow steps, including future image and plate steps. Apply this to the starter workflow, palette, MCP and generated workflows. Use `Workflow.Kind.offersRetention()` and `Workflow.Step.create` in the editor and write `settings.keepOutputInProject=false` in generated JSON. Preserve existing workflows and explicit user choices. Test both the initial checkbox state and save/reopen with the option enabled. Mixed plate and project sources require the user to enable field retention on all plates.
+
 ## Workflow step colors
 
 Assign each new step a category in the exhaustive `Workflow.Kind.category()` switch. The graph and palette use that one category for both dark and light themes. Use `input` for image or plate sources, `prepare` for calibration, quality checks and pixel processing, `segment` for object creation, classification and filtering, `measure` for measurements, `script` for per-image scripts, `analysis` for analyses and reports, and `export` for saving or sending output. Preserve the data-type colors of ports and connections and the warning and error borders. Verify the step at full zoom and in overview mode.

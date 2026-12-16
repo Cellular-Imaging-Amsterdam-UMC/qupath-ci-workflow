@@ -272,11 +272,11 @@ try {
     }
     assert initial.workflow.steps.find { it.kind == 'SEGMENTATION' }.outputs.toSet() == ['OBJECTS','MEASUREMENTS'].toSet()
     assert initial.workflow.steps.find { it.kind == 'ANALYSIS' }.issues.any { it.message.contains('measurements') }
-    assert initial.workflow.steps.find { it.id == 'denoise' }.keepOutputInProject == true
-    sendCommand(['keep-output','denoise',false])
+    assert initial.workflow.steps.find { it.id == 'denoise' }.keepOutputInProject == false
+    sendCommand(['keep-output','denoise',true])
     waitFor('Denoise output retention changed') {
         def denoise = snapshot().workflow.steps.find { it.id == 'denoise' }
-        denoise.keepOutputInProject == false && denoise.configured
+        denoise.keepOutputInProject == true && denoise.configured
     }
     sendCommand(['configure','denoise'])
     def retentionDenoise = nativeWindow('CI Denoise')
@@ -287,7 +287,7 @@ try {
     }
     waitFor('Output retention survived the Denoise settings dialog') {
         def denoise = snapshot().workflow.steps.find { it.id == 'denoise' }
-        denoise.keepOutputInProject == false && denoise.configured
+        denoise.keepOutputInProject == true && denoise.configured
     }
     def connectSockets = { String source, String target, String port ->
         sendCommand(['wire',source,target,port])
@@ -340,7 +340,7 @@ try {
     def interpreter = System.getenv('QUPATH_FULL_PYTHON')
     def config = [version:1, steps:[
         [id:'images', kind:'INPUT', x:20, y:90, settings:[:]],
-        [id:'denoise', kind:'DENOISE', x:225, y:90, settings:[format:'OME_TIFF', maxZ:false, tileSize:128, overlap:32,
+        [id:'denoise', kind:'DENOISE', x:225, y:90, settings:[keepOutputInProject:true, format:'OME_TIFF', maxZ:false, tileSize:128, overlap:32,
              channels:[], device:'CPU', python:'', model:'NOISE2NOISE_FMD', strength:0, weights:'', context:'']],
         [id:'segment', kind:'SEGMENTATION', x:430, y:90, settings:[engine:'CELLPOSE', python:interpreter, model:'cyto3',
              device:'cpu', channels:[primary:ch], downsample:2, diameter:0, threshold:0, flowThreshold:0.4, minDistance:1,
@@ -707,9 +707,9 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     def pipeline = [version:1, steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
         [id:'calibrate',kind:'CALIBRATION',x:240,y:250,settings:[x:0.42,y:0.45,z:1.1,frameSeconds:2]],
-        [id:'unmix',kind:'UNMIX',x:225,y:90,settings:[method:'MANUAL',channels:[0,1],forwardAlpha:0.12,
+        [id:'unmix',kind:'UNMIX',x:225,y:90,settings:[keepOutputInProject:true,method:'MANUAL',channels:[0,1],forwardAlpha:0.12,
                 reverseAlpha:0,alphaLimit:0,iterations:0,clipNegative:true]],
-        [id:'deconv',kind:'DECONVOLVE',x:430,y:90,settings:[outputFormat:'ome-tiff',iterations:2,device:'cpu']],
+        [id:'deconv',kind:'DECONVOLVE',x:430,y:90,settings:[keepOutputInProject:true,outputFormat:'ome-tiff',iterations:2,device:'cpu']],
         [id:'pixel',kind:'PIXELS',x:635,y:90,settings:[classifier:'Workflow threshold',detections:false,
                 minimumArea:0,minimumHole:0,measurements:true]]],
         links:[[source:'images',target:'calibrate'],[source:'calibrate',target:'unmix'],[source:'unmix',target:'deconv'],[source:'deconv',target:'pixel']]]
@@ -844,7 +844,7 @@ print("PIXEL_OBJECTS_OK")
     def extraGraph = [version:1,steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
         [id:'qc',kind:'IMAGE_CHECK',x:250,y:90,settings:qc],
-        [id:'prepare',kind:'IMAGE_PREPARATION',x:490,y:10,settings:[channels:['Signal'],projection:'MAX',crop:'ANNOTATIONS',
+        [id:'prepare',kind:'IMAGE_PREPARATION',x:490,y:10,settings:[keepOutputInProject:true,channels:['Signal'],projection:'MAX',crop:'ANNOTATIONS',
                 annotationClass:'Crop target']],
         [id:'classify',kind:'OBJECT_CLASSIFIER',x:490,y:230,settings:[classifier:'Native test classifier',resetExisting:true,
                 requireMeasurements:true]],
@@ -941,7 +941,7 @@ print("PIXEL_OBJECTS_OK")
     println 'WORKFLOW_CHECK_PREP_EXPORT_OK'
     def temporaryInput = [id:'images',kind:'INPUT',x:20,y:90,settings:[:]]
     def temporaryPrep = [id:'prep',kind:'IMAGE_PREPARATION',x:250,y:90,
-                         settings:[channels:['Signal'],projection:'NONE',crop:'NONE',keepOutputInProject:false]]
+                         settings:[channels:['Signal'],projection:'NONE',crop:'NONE']]
     def keptDenoise = [id:'denoise',kind:'DENOISE',x:500,y:90,
                        settings:config.steps.find { it.id == 'denoise' }.settings + [keepOutputInProject:true]]
     def retainedDefinition = [version:1, steps:[temporaryInput,temporaryPrep,keptDenoise],
