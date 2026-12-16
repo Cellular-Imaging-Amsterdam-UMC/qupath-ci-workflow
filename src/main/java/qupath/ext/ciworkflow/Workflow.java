@@ -9,14 +9,22 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
 
     Workflow through(String id) {
         if(step(id).kind().isSource()) throw new IllegalArgumentException("Select a processing step.");
+        var ids=upstreamIds(id);
+        if(steps.stream().noneMatch(s -> ids.contains(s.id()) && s.kind().isSource()))
+            throw new IllegalArgumentException("Connect this step to a source before running it.");
+        return new Workflow(version,steps.stream().filter(s->ids.contains(s.id())).toList(),
+                links.stream().filter(e->ids.contains(e.target())).toList(),editor);
+    }
+
+    // A disconnected card can be configured before it has a runnable subgraph.
+    Set<String> upstreamIds(String id) {
         var ids=new HashSet<String>();
         ids.add(id);
         for (var node:sort(steps,links).reversed()) {
             if(ids.contains(node.id()))
                 for(var edge:links) if(edge.target().equals(node.id())) ids.add(edge.source());
         }
-        return new Workflow(version,steps.stream().filter(s->ids.contains(s.id())).toList(),
-                links.stream().filter(e->ids.contains(e.target())).toList(),editor);
+        return ids;
     }
 
     boolean separateFields(){
@@ -152,6 +160,15 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             return kind == Kind.HCS_PLATE && !importsHcsCells() ? List.of(Port.IMAGES) : kind.outputs();
         }
 
+        boolean needsSettings() {
+            if (bypass || !adapterSettings().isEmpty()) return false;
+            return switch (kind) {
+                case INPUT, DENOISE, SAVE_RESULTS, HCS_PLATE_QUALITY, CONFLUENCE,
+                        INTERACTIVE_ANALYSIS, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> false;
+                default -> true;
+            };
+        }
+
         boolean keepOutputInProject() {
             var value = settings.get(KEEP_OUTPUT);
             return value == null || !value.isJsonPrimitive() || !value.getAsJsonPrimitive().isBoolean() || value.getAsBoolean();
@@ -209,12 +226,16 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
     }
 
     Map<String, List<Issue>> issues(java.util.function.Predicate<Kind> available) {
+        return inspect(available, new HashMap<>());
+    }
+
+    Map<String,List<Issue>> inspect(java.util.function.Predicate<Kind> available, Map<String,EnumSet<Port>> ports) {
         var result = new LinkedHashMap<String, List<Issue>>();
         var segmented = new HashSet<String>();
-        var ports = new HashMap<String, EnumSet<Port>>();
+        var incoming = links.stream().collect(java.util.stream.Collectors.groupingBy(Link::target));
         for (var step : sort(steps, links)) {
             var id = step.id();
-            var input = links.stream().filter(link -> link.target().equals(id)).toList();
+            var input = incoming.getOrDefault(id, List.of());
             var output = EnumSet.noneOf(Port.class);
             var nodeIssues = new ArrayList<Issue>();
             if (!available.test(step.kind())) {
@@ -272,8 +293,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                         case FILTER_OBJECTS -> WorkflowFilterObjects.validate(step.settings());
                         default -> {}
                     }
-                } catch (IllegalArgumentException error) {
-                    nodeIssues.add(new Issue("error", error.getMessage()));
+                } catch (RuntimeException error) {
+                    nodeIssues.add(new Issue("error", Objects.toString(error.getMessage(), "Invalid settings for " + step.kind().label)));
                 }
                 if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS || step.kind() == Kind.WATERSHED) && !measurements(step))
                     output.remove(Port.MEASUREMENTS);
@@ -292,6 +313,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
     }
 
     private static String connectionProblem(Step target, Step source, Port port) {
+        if (source.bypass() && source.kind().outputs().contains(port))
+            return source.kind().label + " is bypassed. Enable it or connect an upstream " + display(port) + " output.";
         if (port == Port.MEASUREMENTS && source.kind() == Kind.WATERSHED && !measurements(source))
             return "Enable Make measurements in Watershed Cell Detection.";
         if (port == Port.MEASUREMENTS && target.kind().inputs().contains(port)
@@ -306,7 +329,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
 
     private static boolean measurements(Step step) {
         if (step.kind() == Kind.WATERSHED)
-            return !"false".equalsIgnoreCase(String.valueOf(step.settings().get("makeMeasurements")));
+            return !step.settings().has("makeMeasurements") || (step.settings().get("makeMeasurements") instanceof JsonPrimitive flag && flag.getAsBoolean());
         var engine = step.settings().get("engine");
         if (step.kind() == Kind.SEGMENTATION && engine != null && engine.isJsonPrimitive()
                 && "SPOTIFLOW".equals(engine.getAsString())) return true;
@@ -320,7 +343,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             case IMAGES -> "images";
             case OBJECTS -> "annotations and detections";
             case MEASUREMENTS -> "measurements";
-            case RESULTS -> "script results";
+            case RESULTS -> "results";
         };
     }
 
@@ -333,18 +356,29 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 .orElseThrow(() -> new IllegalArgumentException("Unknown workflow step."));
     }
 
+    /** Stable topological order. Process the earliest ready card in JSON order. */
     private static List<Step> sort(List<Step> steps, List<Link> links) {
-        var remaining = new ArrayList<>(steps);
-        var processed = new HashSet<String>();
-        var ordered = new ArrayList<Step>();
-        while (!remaining.isEmpty()) {
-            var next = remaining.stream().filter(step -> links.stream()
-                    .filter(link -> link.target().equals(step.id())).allMatch(link -> processed.contains(link.source())))
-                    .findFirst().orElseThrow(() -> new IllegalArgumentException("Workflow connections cannot form a cycle."));
-            remaining.remove(next);
-            processed.add(next.id());
-            ordered.add(next);
+        var index = new HashMap<String,Integer>();
+        var next = new ArrayList<List<Integer>>(steps.size());
+        for (int i=0; i<steps.size(); i++) {
+            index.put(steps.get(i).id(), i);
+            next.add(new ArrayList<>());
         }
+        int[] pending = new int[steps.size()];
+        for (var link : links) {
+            int target = index.get(link.target());
+            next.get(index.get(link.source())).add(target);
+            pending[target]++;
+        }
+        var ready = new PriorityQueue<Integer>();
+        for (int i=0; i<pending.length; i++) if (pending[i]==0) ready.add(i);
+        var ordered = new ArrayList<Step>(steps.size());
+        while (!ready.isEmpty()) {
+            int i = ready.remove();
+            ordered.add(steps.get(i));
+            for (int target : next.get(i)) if (--pending[target]==0) ready.add(target);
+        }
+        if (ordered.size()!=steps.size()) throw new IllegalArgumentException("Workflow connections cannot form a cycle.");
         return List.copyOf(ordered);
     }
 

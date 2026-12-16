@@ -49,7 +49,7 @@ let edges = [];
 let revision = 0;
 let wire = null;
 let drag = null;
-let last = '';
+let stateRevision = null;
 let paintFrame = 0;
 let paletteKey;
 
@@ -431,7 +431,7 @@ function labelStatus(node) {
     const selection = model.imageCount ? model.imageCount + ' selected' : 'Choose images';
     return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
   }
-  if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : 'Review order';
+  if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : node.issues[0].level==='setup' ? 'Set parameters' : 'Review order';
   if (node.metadataStatus && node.configured) return node.metadataStatus;
   if (node.kind === 'HCS_PLATE' && node.hcsWells) return node.hcsWells + (node.hcsWells === 1 ? ' well selected' : ' wells selected');
   if (!node.configured && node.kind === 'INTERACTIVE_ANALYSIS') return 'Run to collect measurements';
@@ -454,6 +454,7 @@ function update(card,node) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
   }
+  for(const until of card.querySelectorAll('.until')) until.disabled=running()||!!model.historical;
   const keepOutput = card.querySelector('.output-retention input');
   if (keepOutput) keepOutput.disabled = node.missing || model.run?.state === 'Running';
   const results = card.querySelector('.results');
@@ -466,12 +467,60 @@ function update(card,node) {
       : (report ? 'Run the step to create a report' : 'Run the analysis step to see its script results');
   }
 }
+const check=document.querySelector('#check');
+const checks=document.querySelector('#checks');
+const checklist=document.querySelector('#checks-list');
+function showChecks(open){
+  checks.hidden=!open;
+  check.setAttribute('aria-expanded',String(open));
+  if(open) (checklist.querySelector('button') || document.querySelector('#checks-close')).focus();
+  else check.focus();
+}
+check.addEventListener('click',()=>showChecks(checks.hidden));
+document.querySelector('#checks-close').addEventListener('click',()=>showChecks(false));
+document.addEventListener('keydown',e=>{if(e.key==='Escape' && !checks.hidden)showChecks(false);});
+function locate(node) {
+  showChecks(false);
+  const target=node.parentBlock||node;
+  const card=[...board.querySelectorAll('.node')].find(item=>item.dataset.node===target.id);
+  if(!card)return;
+  autoFit=false;
+  if(zoom<.72)setZoom(.85);
+  viewport.scrollLeft=(target.x+card.offsetWidth/2)*zoom-viewport.clientWidth/2;
+  viewport.scrollTop=(target.y+card.offsetHeight/2)*zoom-viewport.clientHeight/2;
+  card.tabIndex=-1;
+  card.focus({preventScroll:true});
+  card.classList.add('located');
+  setTimeout(()=>card.classList.remove('located'),2200);
+  command('select',target.id);
+  if(target.fold)message('Expand this group to edit '+node.label+'.');
+  paint();
+}
 function updateStatus() {
-  const errors = nodes.flatMap(node=>node.issues).filter(issue=>issue.level==='error').length;
-  const warnings = nodes.flatMap(node=>node.issues).filter(issue=>issue.level==='warning').length;
-  const check = document.querySelector('#check');
-  check.textContent = errors ? errors+' to fix' : warnings ? warnings+' to review' : 'Connections valid';
-  check.dataset.quality = errors ? 'error' : warnings ? 'warning' : '';
+  const ranks={error:0,setup:1,warning:2};
+  const items=nodes.flatMap(node=>node.issues.map(issue=>({node,...issue})))
+    .sort((a,b)=>ranks[a.level]-ranks[b.level]);
+  const errors=items.filter(x=>x.level==='error').length;
+  const setup=items.filter(x=>x.level==='setup').length;
+  check.textContent = errors ? errors+' to fix' : setup ? setup+' to set up' : items.length ? items.length+' to review' : 'Connections valid';
+  check.dataset.quality = errors ? 'error' : items.length ? 'warning' : '';
+  checklist.replaceChildren();
+  checklist.append(element('p','check-summary',nodes.length+' steps · '+model.workflow.links.length+' connections'));
+  for(const item of items){
+    const row=element('button','check-row');
+    row.dataset.level=item.level;
+    row.append(pictogram(kinds[item.node.kind][1],22));
+    const text=element('span');
+    text.append(element('strong','',item.node.label+' · '+item.node.id),element('span','',item.message));
+    row.append(text);
+    row.addEventListener('click',()=>locate(item.node));
+    checklist.append(row);
+  }
+  if(!items.length)checklist.append(element('p','check-summary','Connections and required settings are present. Models, image data and server access are checked separately.'));
+  const source=nodes.find(n=>n.kind==='INPUT');
+  if(source && inputCleanup(source))checklist.append(element('p','check-note','Project images · '+inputCleanup(source)));
+  if(nodes.some(n=>n.kind==='INTERACTIVE_ANALYSIS'&&!n.configured))
+    checklist.append(element('p','check-note','Interactive Analysis will wait for you to choose plots after the run.'));
 }
 // The socket stays available for fan-out. Each existing connection has its own two grips.
 function endpointGrip(edge,side){
@@ -524,6 +573,10 @@ function makePort(node,type,side,index) {
   hit.dataset.step=node.id;
   hit.dataset.port=type;
   hit.dataset.side=side;
+  if(side==='output' && !node.activeOutputs?.includes(type)){
+    port.classList.add('inactive');
+    hit.title=node.bypass?'Bypassed · no matching input':'Enable this output in Settings';
+  }
   if (side==='output') hit.addEventListener('pointerdown',event => {
     if (event.button===0) { event.preventDefault(); beginWire(node,type,intrinsic(event)); }
   });
@@ -707,8 +760,11 @@ async function render(raw) {
   for(const link of next.workflow.links) {
     const type=link.port || 'IMAGES';
     const source = rete.getNode(link.source), target = rete.getNode(link.target);
-    if(source.outputs[type] && target.inputs[type])
-      await rete.addConnection(new ClassicPreset.Connection(source,type,target,type));
+    if(source.outputs[type] && target.inputs[type]){
+      const connection=new ClassicPreset.Connection(source,type,target,type);
+      connection.invalid=!source.activeOutputs?.includes(type) || (target.kind==='OMERO_RESULTS' && source.kind!=='ANALYSIS');
+      await rete.addConnection(connection);
+    }
     else invalidLinks.push({id:'legacy-'+invalidLinks.length,source:source.id,target:target.id,sourceOutput:type,targetInput:type,invalid:true});
   }
   if(version!==revision)return;
@@ -717,7 +773,7 @@ async function render(raw) {
   delete board.dataset.reconnect;
   message('');
   const firstPaint=!model || model.session!==next.session;
-  if(firstPaint){picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
+  if(firstPaint){checks.hidden=true;check.setAttribute('aria-expanded','false');picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
   nodes=rete.getNodes();
   edges=[...rete.getConnections(), ...invalidLinks];
@@ -730,10 +786,13 @@ window.addEventListener('resize', paint);
 new ResizeObserver(()=>{paint();scheduleFit();}).observe(viewport);
 async function poll() {
   try{
-    const response=await fetch('state',{cache:'no-store'});
+    const requested=stateRevision;
+    const response=await fetch(requested===null?'state':'state?since='+requested,{cache:'no-store'});
+    if (response.status===204) return;
     if(!response.ok)throw new Error('QuPath connection unavailable');
     const raw=await response.text();
-    if(raw!==last){await render(raw);last=raw;}
+    await render(raw);
+    if(requested===stateRevision)stateRevision=response.headers.get('X-CI-Revision');
   }catch(error){message(String(error.message));}
   finally{setTimeout(poll,200);}
 }
@@ -1014,7 +1073,7 @@ function shapeMove(e){
 function cancelShape(){
   if(!shaping)return;
   shaping.outline?.remove();
-  shaping=null;last='';model.key='';
+  shaping=null;stateRevision=null;model.key='';
 }
 viewport.addEventListener('pointermove',shapeMove);
 viewport.addEventListener('pointerup',()=>{

@@ -9,7 +9,7 @@ import zarr
 
 base, source = Path(sys.argv[1]), sys.argv[2]
 if source == "--verify":
-    runs = base / "new-project" / "headless" / "runs"
+    runs = base / "new-project" / "ci-workflows" / "headless" / "runs"
     run = next(runs.iterdir())
     report = json.loads((run / "run-summary.json").read_text(encoding="utf-8"))
     assert report["state"] == "Finished", report

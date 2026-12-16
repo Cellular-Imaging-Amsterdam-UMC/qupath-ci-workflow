@@ -52,17 +52,22 @@ try {
         gui.stage.show()
         def all = gui.getMenu('Extensions', false)
         def groups = all.items.findAll { it instanceof javafx.scene.control.Menu && it.text?.startsWith('CI ') }
-        assert groups.size() == 10
-        assert groups.every { group ->
-            group.items.findAll { !(it instanceof javafx.scene.control.SeparatorMenuItem) }.every { it.graphic != null }
+        println 'CI_MENUS '+groups*.text
+        assert groups*.text.containsAll(['CI Workflow','CI Analysis','CI Object Classifier','CI Trackastra','CI Confluence','CI HCS'])
+        assert groups*.text.toSet().size()==groups.size()
+        def missingIcons=groups.collectMany { group ->
+            group.items.findAll { !(it instanceof javafx.scene.control.SeparatorMenuItem) && it.graphic==null }.collect{group.text+' > '+it.text}
         }
+        println 'MISSING_ICONS '+missingIcons
+        assert missingIcons.empty
+        assert groups.every { group -> group.graphic != null && group.items*.text.containsAll(['Open example Groovy script','Open documentation']) }
         println 'WORKFLOW_MENU_ICONS_OK'
         def menu = gui.getMenu('Extensions>CI Workflow', false)
         assert menu?.items?.first()
         menu.items.first().fire()
     }
     def window = waitFor('CI Workflow stage') { onFx { Window.windows.find { it instanceof Stage && it.showing && it.title == 'CI Workflow' } } }
-    def graph = onFx { window.scene.root.center }
+    def graph = onFx { window.scene.root.lookup("#workflow-graph") }
     def nodeCount = waitFor('four rendered Rete cards') {
         String location = onFx { graph.engine.location }
         if (!location?.startsWith('http://127.0.0.1:')) return false
@@ -177,6 +182,7 @@ try {
         assert !picker.scene.lookup('#workflow-delete-annotations').selected
     }
     setCleanup(picker, originals, true, true)
+    onFx {picker.scene.lookup('#workflow-remember-images').selected = true}
     onFx {
         picker.scene.lookup('#target-list-view').selectionModel.selectAll()
         picker.scene.lookup('#workflow-group-name').editor.text = 'Cancelled group'
@@ -191,6 +197,7 @@ try {
     }
     setCleanup(picker, originals, true, true)
     onFx {
+        picker.scene.lookup('#workflow-remember-images').selected = true
         def save = picker.scene.lookup('#workflow-save-images')
         assert save.text == 'Save step'
         save.fire()
@@ -204,12 +211,14 @@ try {
         def form = saveCleanup.scene.root
         form.applyCss()
         form.lookup('.text-field').text = 'image-cleanup-checkboxes'
-        form.lookupButton(ButtonType.OK).fire()
+        form.lookupButton(form.buttonTypes.find{it.text=="Save"}).fire()
     }
     def cleanupFile = projectFolder.resolve('ci-workflows/image-cleanup-checkboxes.json')
     waitFor('cleanup settings saved') { Files.isRegularFile(cleanupFile) }
     def cleanupInput = json.fromJson(Files.readString(cleanupFile), Map).steps.find { it.id == 'images' }
-    assert cleanupInput.settings == [deleteDetections:true,deleteAnnotations:true]
+    assert cleanupInput.settings.deleteDetections && cleanupInput.settings.deleteAnnotations
+    assert cleanupInput.settings.projectImages*.id == originals*.ID
+    assert cleanupInput.settings.projectImages*.name == originals*.imageName
     onFx {
         window.scene.root.lookupAll('.button').find { it.text == 'New' }.fire()
         def recent = window.scene.lookup('#workflow-recent')
@@ -220,7 +229,9 @@ try {
     }
     picker = openImagePicker()
     assert onFx {
-        picker.scene.lookup('#workflow-delete-detections').selected &&
+        picker.scene.lookup('#workflow-remember-images').selected &&
+                picker.scene.lookup('#workflow-image-picker').targetItems*.ID == originals*.ID &&
+                picker.scene.lookup('#workflow-delete-detections').selected &&
                 picker.scene.lookup('#workflow-delete-annotations').selected
     }
     onFx {
@@ -252,13 +263,20 @@ try {
     println 'WORKFLOW_PICKER_AND_AI_HELP_OK'
     def snapshot = { json.fromJson(URI.create(baseUrl + 'state').toURL().text, Map) }
     def initial = snapshot()
+    onFx {
+        assert graph.engine.executeScript("document.querySelector('#check').click(); !document.querySelector('#checks').hidden")
+        assert graph.engine.executeScript("document.querySelectorAll('.check-row').length")>=2
+        assert graph.engine.executeScript("document.querySelector('.check-row').click();document.querySelector('.node.located')!==null")
+        assert window.scene.lookup('#workflow-run').disabled
+        println 'WORKFLOW_CHECK_PANEL_OK'
+    }
     assert initial.workflow.steps.find { it.kind == 'SEGMENTATION' }.outputs.toSet() == ['OBJECTS','MEASUREMENTS'].toSet()
     assert initial.workflow.steps.find { it.kind == 'ANALYSIS' }.issues.any { it.message.contains('measurements') }
     assert initial.workflow.steps.find { it.id == 'denoise' }.keepOutputInProject == true
     sendCommand(['keep-output','denoise',false])
     waitFor('Denoise output retention changed') {
         def denoise = snapshot().workflow.steps.find { it.id == 'denoise' }
-        denoise.keepOutputInProject == false && !denoise.configured
+        denoise.keepOutputInProject == false && denoise.configured
     }
     sendCommand(['configure','denoise'])
     def retentionDenoise = nativeWindow('CI Denoise')
@@ -300,7 +318,7 @@ try {
         !snapshot().workflow.links.any { it.source == 'segment' && it.target == 'analysis' }
     }
     connectSockets('segment', 'analysis', 'OBJECTS')
-    assert snapshot().workflow.steps.find { it.id == 'analysis' }.issues.isEmpty()
+    assert !snapshot().workflow.steps.find { it.id == 'analysis' }.issues.any { it.level=='error' }
     connectSockets('segment', 'analysis', 'MEASUREMENTS')
     connectSockets('analysis', saveStep, 'RESULTS')
     Platform.runLater { window.scene.root.lookupAll('.button').find { it.text == 'New' }.fire() }
@@ -409,7 +427,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
             def pane = openWorkflow.scene.root
             pane.applyCss()
             pane.lookup('.combo-box').value = name.endsWith('.json') ? name : name + '.json'
-            pane.lookupButton(ButtonType.OK).fire()
+            pane.lookupButton(pane.buttonTypes.find{it.text=="Open"}).fire()
         }
         selectRunImages(entries)
         onFx { window.scene.lookup('#workflow-run').fire() }
@@ -418,11 +436,13 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
             report.state != 'Idle' ? report : null
         }
     }
-    assert tool('ci_list_skills',[:])*.name.toSet().size() == 11
+    def installedSkills=tool('ci_list_skills',[:])*.name.toSet()
+    println 'CI_SKILLS '+installedSkills
+    assert installedSkills.containsAll(['qupath-ci-trackastra','qupath-ci-groovy','qupath-ci-workflow','qupath-ci-confluence'])
     assert tool('ci_read_skill',[name:'qupath-ci-object-classifier']).content.contains('OBJECT_CLASSIFIER')
     assert tool('ci_read_skill',[name:'qupath-ci-groovy']).content.contains('getCurrentImageData()')
     def skills = rpc('resources/list',[:]).resources
-    assert skills.size() == 11
+    assert skills.size() == installedSkills.size()
     assert skills*.uri.contains('qupath-ci-skill://qupath-ci-groovy/SKILL.md')
     assert rpc('resources/read',[uri:'qupath-ci-skill://qupath-ci-groovy/SKILL.md']).contents[0].text.contains('script.log')
     assert tool('ci_read_skill',[name:'qupath-ci-denoise']).content.contains('FluoResFM')
@@ -577,7 +597,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     }
     baseUrl = waitFor('reopened workflow graph') { onFx {
         def url = graph.engine.location
-        url?.startsWith('http://127.0.0.1:') ? url : null
+        url?.startsWith('http://127.0.0.1:') && !graph.disabled && graph.opacity==1 ? url : null
     } }
     waitFor('reopened workflow publishes the previous result') { snapshot().run?.results == ['analysis'] }
     println 'WORKFLOW_RESULTS_AND_WINDOWS_OK'
@@ -645,7 +665,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert project.imageList.size() == 4
     def reversed = [version:1, steps:config.steps.findAll { it.id in ['images','segment','denoise'] },
         links:[[source:'images',target:'segment',port:'IMAGES'],[source:'segment',target:'denoise',port:'IMAGES']]]
-    def graphClass = window.scene.root.center.class.classLoader
+    def graphClass = window.scene.root.lookup("#workflow-graph").class.classLoader
     def modelClass = Class.forName('qupath.ext.ciworkflow.Workflow', true,
         gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader)
     def graphDefinition = json.fromJson(json.toJson(reversed), modelClass)
@@ -894,6 +914,19 @@ print("PIXEL_OBJECTS_OK")
 
     def checkGraph = [version:1,steps:[extraGraph.steps[0],extraGraph.steps[1],extraGraph.steps[4]],
             links:[[source:'images',target:'qc'],[source:'qc',target:'export']]]
+    // Two entries reach Images, but only the quality-approved entry reaches Objects.
+    // The disabled filter must never leak the rejected entry onto that branch.
+    def splitGraph=[version:1, steps:[extraGraph.steps[0],extraGraph.steps[1],
+        [id:'passing',kind:'GROOVY',x:480,y:30,settings:[script:'println getCurrentImageName()']],
+        [id:'filter',kind:'FILTER_OBJECTS',x:730,y:30,bypass:true,settings:[:]],
+        [id:'probe',kind:'GROOVY',x:980,y:30,settings:[script:'println "ROUTE_TEST"']]],
+        links:[[source:'images',target:'qc'],[source:'qc',target:'passing'],
+               [source:'images',target:'filter'],[source:'passing',target:'filter',port:'OBJECTS'],
+               [source:'filter',target:'probe',port:'OBJECTS']]]
+    def routed=runExtra('bypass-mixed-inputs',splitGraph,transformedInputs)
+    assert routed.state=='Finished' : routed
+    assert Files.readString(Path.of(routed.output).resolve('probe/script.log')).count('ROUTE_TEST')==1
+    println 'WORKFLOW_TYPED_BYPASS_OK'
     def skipped = runExtra('qc-skip-all',checkGraph,[transformedInputs[1]])
     assert skipped.state == 'Finished' && skipped.steps['export'].state == 'Skipped'
     checkGraph.steps[1] = checkGraph.steps[1] + [settings:qc + [onFailure:'STOP']]
@@ -1277,7 +1310,7 @@ print("OBJECT_STEP_PIPELINE_OK")
     println 'WORKFLOW_OBJECT_STEPS_OK'
     onFx {
         def objectMenu = gui.getMenu('Extensions>CI Object Classifier', false)
-        assert objectMenu.items.size() == 4
+        assert objectMenu.items*.text.containsAll(['Apply Object Classifier…','Train Object Classifier…','Open example Groovy script','Open documentation'])
         objectMenu.items.first().fire()
     }
     def objectWindow = nativeWindow('CI Object Classifier')
@@ -1366,7 +1399,7 @@ print("GROOVY_MEASUREMENTS_OK")
             def box = dialog.scene.root
             box.applyCss()
             box.lookup('.text-field').text = value
-            box.lookupButton(ButtonType.OK).fire()
+            box.lookupButton(box.buttonTypes.find{it.text=="Save"}).fire()
         }
     }
     Platform.runLater { window.scene.lookup('#workflow-save-as').fire() }
@@ -1412,17 +1445,20 @@ print("GROOVY_MEASUREMENTS_OK")
     Platform.runLater {
         javafx.event.Event.fireEvent(window, new javafx.stage.WindowEvent(window, javafx.stage.WindowEvent.WINDOW_CLOSE_REQUEST))
     }
-    def unsaved = nativeWindow('Unsaved workflow')
+    waitFor('inline close prompt') { onFx { window.scene.lookup('#workflow-confirm-save')?.visible } }
     Platform.runLater {
-        def box = unsaved.scene.root
-        assert box.buttonTypes*.text.toSet() == ['Save','Discard','Cancel'].toSet()
-        box.lookupButton(box.buttonTypes.find { it.text == 'Save' }).fire()
+        def box = window.scene.lookup('#workflow-close-prompt')
+        assert box.lookupAll('.button')*.text.toSet() == ['Save','Discard','Cancel'].toSet()
+        window.scene.lookup('#workflow-confirm-save').fire()
     }
     enterName('Save workflow', 'Save before closing')
     waitFor('saved when closing') {
         Files.isRegularFile(projectFolder.resolve('ci-workflows/Save before closing.json')) && onFx { !window.showing }
     }
     onFx { gui.getMenu('Extensions>CI Workflow', false).items.first().fire() }
+    waitFor('saved workflow reopened with controls enabled') { onFx {
+        window.showing && !graph.disabled && graph.opacity==1 && workflowLabel().text=='Save before closing'
+    } }
     onFx {
         def recent = window.scene.lookup('#workflow-recent')
         recent.show()

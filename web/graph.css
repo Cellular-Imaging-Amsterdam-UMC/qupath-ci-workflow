@@ -65,7 +65,6 @@ button:disabled{opacity:.55;cursor:default}
 .palette-card{display:flex;align-items:center;gap:6px;min-height:40px;padding:5px 6px;width:100%;min-width:0;text-align:left;font-size:12px;line-height:1.2;cursor:grab}
 .palette-card span{min-width:0;overflow-wrap:break-word}
 .palette-card .grip{margin-left:auto;color:var(--muted)}
-.icon{background:var(--green);border-radius:6px;color:#fff;display:inline-grid;width:25px;height:25px;flex:0 0 25px;place-items:center;font-size:17px}
 .node{position:absolute;left:0;top:0;width:219px;background:var(--card);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 18px #10282039}
 .node.selected{outline:2px solid #56a893;outline-offset:1px}
 .node[data-quality=error]{border:2px solid var(--err)}
@@ -223,3 +222,18 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board.overview .metrics table{visibility:hidden}
 #board.overview .metrics::before{display:block;content:"≡";font-size:52px;text-align:center;color:var(--muted)}
 .size-outline{position:absolute;top:0;left:0;z-index:100;pointer-events:none;display:flex;justify-content:center;align-items:flex-end;padding:12px;box-sizing:border-box;border:2px dashed var(--accent,#39c89d);border-radius:11px;background:rgba(36,172,140,.12);color:var(--text);font-weight:bold;font-variant-numeric:tabular-nums}
+#canvas{position:relative}
+#check{border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;background:var(--panel)}
+#check:hover,#check[aria-expanded=true]{border-color:#49b399}
+#checks{position:absolute;z-index:101;right:10px;bottom:46px;width:min(385px,calc(100% - 20px));max-height:calc(100% - 60px);overflow:auto;background:var(--panel);color:var(--text);border:1px solid var(--line);border-radius:10px;box-shadow:0 6px 24px #0004}
+.checks-title{display:flex;align-items:center;justify-content:space-between;padding:10px 12px;border-bottom:1px solid var(--line)}
+.checks-title strong{font-size:15px}
+.check-summary,.check-note{margin:10px 12px;font-size:12px;color:var(--muted)}
+.check-note{color:var(--warn)}
+.check-row{display:flex;align-items:flex-start;gap:10px;text-align:left;width:calc(100% - 20px);margin:8px 10px;padding:9px 10px;white-space:normal;height:auto;line-height:1.4;border-left:3px solid var(--warn)}
+.check-row[data-level=error]{border-left-color:var(--err)}
+.check-row>span{display:grid;gap:3px;min-width:0;overflow-wrap:anywhere}
+.check-row span span{font-size:12px;color:var(--muted)}
+.node.located{outline:3px solid #51cfae;outline-offset:5px}
+.port.inactive .socket{border-style:dashed;opacity:.65}
+.port.inactive .port-name{opacity:.7}

@@ -6,7 +6,7 @@ $checkout = (Resolve-Path -LiteralPath (Join-Path $PSScriptRoot '..')).Path
 $parent = Split-Path $checkout
 $run = (New-Item -ItemType Directory -Force "$checkout/build/headless-$([guid]::NewGuid().ToString('N').Substring(0,8))").FullName
 $stage = (New-Item -ItemType Directory "$run/extensions").FullName
-foreach ($repo in 'workflow','analysis','denoise','dl-segmentation','deconvolve','object-classifier','pixel-classifier','spectral-unmixing','tools') {
+foreach ($repo in 'workflow','analysis','denoise','dl-segmentation','deconvolve','object-classifier','pixel-classifier','spectral-unmixing','tools','hcs-ome-zarr','confluence','trackastra') {
     $jar = Get-ChildItem -LiteralPath "$parent/qupath-ci-$repo/build/libs" -Filter "qupath-ci-$repo-*.jar" |
         Sort-Object LastWriteTime -Descending | Select-Object -First 1
     Copy-Item -LiteralPath $jar.FullName -Destination $stage

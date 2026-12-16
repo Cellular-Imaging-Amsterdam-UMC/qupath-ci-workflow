@@ -2,7 +2,6 @@ package qupath.ext.ciworkflow;
 
 import com.google.gson.*;
 import javafx.application.Platform;
-import javafx.geometry.Insets;
 import javafx.scene.Scene;
 import javafx.scene.control.*;
 import javafx.scene.layout.*;
@@ -18,7 +17,6 @@ import java.io.IOException;
 import java.nio.file.Files;
 import java.nio.file.Path;
 import java.util.*;
-import java.util.concurrent.Callable;
 import java.util.concurrent.FutureTask;
 import java.util.concurrent.TimeUnit;
 import java.util.function.BiFunction;
@@ -75,14 +73,31 @@ public final class WorkflowWindow {
         while (change.next()) {
             for(var window:change.getRemoved())settingsWindows.remove(window);
             for (var window : change.getAddedSubList()) {
-                if(window instanceof Stage child && child.getOwner()==stage && configuring!=null)
-                    settingsWindows.put(child,configuring);
-                if (window instanceof Stage child && child.getOwner() == stage && child.getIcons().isEmpty())
-                    WorkflowIcon.apply(child);
+                if (!(window instanceof Stage child) || child.getOwner()!=stage) continue;
+                if (configuring!=null) {
+                    var id=configuring;
+                    settingsWindows.put(child,id);
+                    Platform.runLater(() -> {
+                        if (!id.equals(settingsWindows.get(child))) return;
+                        workflow.steps().stream().filter(s -> s.id().equals(id)).findFirst().ifPresent(s -> {
+                            var menu = extensionMenu(s.kind().extensionMenu());
+                            if (menu!=null && menu.getGraphic() instanceof javafx.scene.image.ImageView icon
+                                    && icon.getImage()!=null && (child.getIcons().isEmpty() || child.getIcons().equals(stage.getIcons()))) {
+                                child.getIcons().setAll(icon.getImage());
+                            }
+                            if (child.getIcons().isEmpty()) WorkflowIcon.apply(child);
+                            CiUi.styleSettings(child,s.kind());
+                        });
+                    });
+                } else if (child.getIcons().isEmpty()) WorkflowIcon.apply(child);
             }
         }
     };
     private AutoCloseable mcpRegistration;
+
+    private Menu extensionMenu(String menu) {
+        return menu == null ? null : gui.getMenu("Extensions>" + menu, false);
+    }
 
 
     WorkflowWindow(QuPathGUI gui) {
@@ -434,13 +449,12 @@ public final class WorkflowWindow {
         if(endpoint==null||!stage.isShowing())return;
         if(endpoint.rendered()>0){
             loading=false;
+            // Publish MCP tools before the reopened canvas becomes interactive.
+            if (mcpRegistration == null) guard(this::register);
             graph.setOpacity(1);
             graph.setDisable(false);
             reload.setVisible(false);
             if(status.getText().startsWith("Opening workflow"))status.setText("");
-            if(mcpRegistration==null) Platform.runLater(()->{
-                if(stage.isShowing()&&!loading&&mcpRegistration==null)guard(this::register);
-            });
             render();
         }else if(System.nanoTime()-loadTime>12_000_000_000L){
             if(retries++==0){loadCanvas(true);return;}
@@ -785,8 +799,7 @@ public final class WorkflowWindow {
         closeStepWindows();
         to.push(workflow);
         workflow=from.pop();
-        if(workflow.steps().stream().anyMatch(s->s.kind()==Workflow.Kind.INPUT && s.settings().has("projectImages")))
-            restoreImages(workflow);
+        if (!Objects.equals(savedSelection(workflow),savedSelection(to.peek()))) restoreImages(workflow);
         if(series()!=null)for(var step:workflow.steps()) {
             var box=workflow.editor().boxes().get(step.id());
             series().toggle(step.id(),box!=null && box.preview());
@@ -888,6 +901,7 @@ public final class WorkflowWindow {
                 "Remove " + step.kind().label + " and its " + links.size() + " connection(s)?",
                 ButtonType.OK, ButtonType.CANCEL);
         dialog.setTitle("Remove workflow step");
+        CiUi.stepHeader(dialog,"Remove workflow step");
         dialog.initOwner(stage);
         CiUi.decorate(dialog.getDialogPane());
         if (dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
@@ -979,6 +993,13 @@ public final class WorkflowWindow {
     }
 
     private void configure(String id) throws Exception {
+        for (var item : settingsWindows.entrySet()) {
+            if (id.equals(item.getValue()) && item.getKey().isShowing()) {
+                item.getKey().toFront();
+                item.getKey().requestFocus();
+                return;
+            }
+        }
         var previous=configuring;
         configuring=id;
         try{configureStep(id);}
@@ -1019,7 +1040,8 @@ public final class WorkflowWindow {
             var configuredStep = step;
             if (step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
                 var input=step.settings().deepCopy();
-                var parents=workflow.through(id).steps().stream().filter(n->n.kind()==Workflow.Kind.SEGMENTATION)
+                var upstream=workflow.upstreamIds(id);
+                var parents=workflow.steps().stream().filter(n->upstream.contains(n.id()) && !n.bypass() && n.kind()==Workflow.Kind.SEGMENTATION)
                         .map(Workflow.Step::id).toList();
                 input.add("_segmentationSteps",Workflow.JSON.toJsonTree(parents));
                 var labels=new JsonObject();
@@ -1040,9 +1062,14 @@ public final class WorkflowWindow {
                     ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
                     : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step, data)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
-            if (settings != null && stage.isShowing() && gui.getProject() == project && workflow.steps().contains(step)) {
-                if (step.kind().offersRetention() && step.settings().has(Workflow.KEEP_OUTPUT))
-                    settings.add(Workflow.KEEP_OUTPUT, step.settings().get(Workflow.KEEP_OUTPUT));
+            if (settings != null && stage.isShowing() && gui.getProject() == project) {
+                // Modeless settings remain valid when the user moves or resizes the card.
+                var current = workflow.steps().stream().filter(n -> n.id().equals(id)).findFirst().orElse(null);
+                if (current == null || current.kind() != step.kind()) return;
+                if (!current.adapterSettings().equals(step.adapterSettings()))
+                    throw new IllegalStateException("Step settings changed. Reopen Settings to review the current values.");
+                if (current.kind().offersRetention() && current.settings().has(Workflow.KEEP_OUTPUT))
+                    settings.add(Workflow.KEEP_OUTPUT, current.settings().get(Workflow.KEEP_OUTPUT));
                 boolean saveSettings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && viewedRun==null && savedName != null && !dirty;
                 updateStep(id, old -> new Workflow.Step(id, old.kind(), old.x(), old.y(), settings, old.bypass()));
                 if (saveSettings) save(false);
@@ -1203,6 +1230,11 @@ public final class WorkflowWindow {
         }
     }
 
+    private static JsonElement savedSelection(Workflow graph) {
+        return graph.steps().stream().filter(s -> s.kind()==Workflow.Kind.INPUT)
+                .map(s -> s.settings().get("projectImages")).filter(Objects::nonNull).findFirst().orElse(null);
+    }
+
     // Only desktop workflows with an explicit project selection restore it.
     // Headless and MCP callers always supply their own input list.
     private void restoreImages(Workflow graph) {
@@ -1229,7 +1261,7 @@ public final class WorkflowWindow {
     private void chooseImages(Workflow.Step step) {
         var current = project();
         var cleanup = WorkflowImageObjects.Options.read(step.settings());
-        CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, "Workflow images",
+        CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, step.settings().has("projectImages"), "Workflow images",
                 "Save open images before starting the workflow.").ifPresent(chosen -> {
             if (gui.getProject() != current || !workflow.steps().contains(step)) return;
             if (isRunning())
@@ -1237,15 +1269,16 @@ public final class WorkflowWindow {
             ImageGroups.save(current, chosen);
             images = chosen.images();
             if(restored!=null && active==null)restored.set(step,images,null,false);
-            if (chosen.cleanup().equals(cleanup) && !step.settings().has("projectImages")) {
+            if (chosen.cleanup().equals(cleanup) && !chosen.remember() && !step.settings().has("projectImages")) {
                 render();
                 return;
             }
             updateStep(step.id(), old -> {
                 var settings = old.settings().deepCopy();
-                if (settings.has("projectImages"))
+                if (chosen.remember())
                     settings.add("projectImages",Workflow.JSON.toJsonTree(images.stream()
                             .map(i -> Map.of("id",i.getID(),"name",i.getImageName())).toList()));
+                else settings.remove("projectImages");
                 settings.addProperty("deleteDetections", chosen.cleanup().detections());
                 settings.addProperty("deleteAnnotations", chosen.cleanup().annotations());
                 return new Workflow.Step(old.id(), old.kind(), old.x(), old.y(), settings, old.bypass());
@@ -1309,16 +1342,31 @@ public final class WorkflowWindow {
         rerunAnalysis.setDisable(active == null || !active.canRerunAnalysis(workflow));
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
-        var problems = workflow.issues(available::contains);
+        var ports = new HashMap<String,EnumSet<Workflow.Port>>();
+        var problems = workflow.inspect(available::contains,ports);
+        for (var step : workflow.steps()) {
+            var issues = problems.get(step.id());
+            if (issues.stream().anyMatch(i -> "error".equals(i.level()))) continue;
+            String detail = null;
+            if (step.needsSettings()) detail = "Open Settings and configure this step before running.";
+            if (step.kind()==Workflow.Kind.INPUT && images.isEmpty())
+                detail = step.settings().has("projectImages") ? "Check the saved image names and select the images again." : "Choose at least one project image.";
+            if (detail!=null) {
+                var updated = new ArrayList<>(issues);
+                updated.addFirst(new Workflow.Issue("setup",detail));
+                problems.put(step.id(), updated);
+            }
+        }
         var first = problems.values().stream().flatMap(List::stream)
                 .filter(issue -> issue.level().equals("error")).findFirst().orElse(null);
         var needsImages = workflow.has(Workflow.Kind.INPUT) && images.isEmpty();
+        var missingSetup=workflow.steps().stream().filter(Workflow.Step::needsSettings).findFirst().orElse(null);
         runs.setDisable(savedName==null || isRunning());
-        run.setDisable(viewedRun!=null || isRunning() || needsImages || first != null);
+        run.setDisable(viewedRun!=null || isRunning() || needsImages || missingSetup != null || first != null);
         run.setTooltip(needsImages ? new Tooltip("Choose project images first.") :
-                first == null ? null : new Tooltip(first.message()));
-        if (endpoint == null) return;
+                first!=null ? new Tooltip(first.message()) : missingSetup==null ? null : new Tooltip("Configure "+missingSetup.kind().label+" first."));
         var data = new JsonObject();
+        data.addProperty("historical", viewedRun!=null);
         data.add("availableKinds", Workflow.JSON.toJsonTree(available));
         var categories = new JsonObject();
         for (var kind : Workflow.Kind.values()) categories.addProperty(kind.name(), kind.category());
@@ -1335,9 +1383,8 @@ public final class WorkflowWindow {
                 node.addProperty("metadataStatus",metadataStatus(step));
             node.addProperty("x", step.x());
             node.addProperty("y", step.y());
-            node.addProperty("configured", step.kind() == Workflow.Kind.SAVE_RESULTS || step.kind() == Workflow.Kind.HCS_PLATE_QUALITY
-                    || step.kind() == Workflow.Kind.CONFLUENCE || step.kind() == Workflow.Kind.MEASURE_OBJECTS
-                    || step.kind() == Workflow.Kind.EXTRA_MEASUREMENTS || !step.adapterSettings().isEmpty());
+            node.addProperty("configured", !step.needsSettings() && (step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS || !step.adapterSettings().isEmpty()));
+            node.add("activeOutputs", Workflow.JSON.toJsonTree(ports.get(step.id())));
             if (step.kind().offersRetention()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()
@@ -1519,8 +1566,10 @@ public final class WorkflowWindow {
     }
 
     private void register() throws Exception {
-        var schema = Workflow.JSON.fromJson(new String(Objects.requireNonNull(
-                WorkflowWindow.class.getResourceAsStream("mcp-tools.json")).readAllBytes(), java.nio.charset.StandardCharsets.UTF_8), JsonArray.class);
+        JsonArray schema;
+        try (var stream=Objects.requireNonNull(WorkflowWindow.class.getResourceAsStream("mcp-tools.json"))) {
+            schema=Workflow.JSON.fromJson(new String(stream.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8),JsonArray.class);
+        }
         BiFunction<String, JsonObject, JsonElement> handler = (tool, args) -> {
             try {
                 var expected = gui.getProject();
@@ -1529,7 +1578,12 @@ public final class WorkflowWindow {
                     return handle(tool, args);
                 });
                 Platform.runLater(task);
-                return task.get(15, TimeUnit.SECONDS);
+                try { return task.get(15, TimeUnit.SECONDS); }
+                catch (java.util.concurrent.TimeoutException | InterruptedException error) {
+                    task.cancel(false);
+                    if (error instanceof InterruptedException) Thread.currentThread().interrupt();
+                    throw error;
+                }
             } catch (Exception e) { throw new IllegalStateException(detail(e.getCause() == null ? e : e.getCause()), e); }
         };
         mcpRegistration = (AutoCloseable)mcp("register", new Class<?>[]{String.class, JsonArray.class, BiFunction.class},

@@ -2,7 +2,6 @@
 package qupath.ext.ciworkflow;
 
 import com.google.gson.JsonObject;
-import javafx.scene.control.ButtonType;
 import javafx.scene.control.CheckBox;
 import javafx.scene.control.ComboBox;
 import javafx.scene.control.Label;

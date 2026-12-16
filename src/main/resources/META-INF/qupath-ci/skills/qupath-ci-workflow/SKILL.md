@@ -95,3 +95,7 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 When a desktop INPUT step carries an optional projectImages array, preserve its ordered id and name strings. Reopening the graph restores those images only if every entry still matches. Use Choose images to repair a stale selection. MCP and headless inputs remain explicit. For HCS sources use the Plate overview tab to inspect acquired wells and Select acquired to replace the shared selection with wells from the displayed plate.
 
 Use the chevron in the header to collapse the editor. Results can reopen saved outputs during layout edits. A changed workflow must be run again to refresh those results. Dense previews plot all matching objects on the first Z and T plane. Send to OMERO can be bypassed to demonstrate an export branch without contacting a server.
+
+## Validation and bypass
+
+Use workflow_validate before running. Missing required settings block a run. Interactive Analysis can defer until measurements exist. A bypass forwards only entries delivered on the same input port. A bypassed step cannot generate a new result or new measurements. A saved desktop projectImages selection is optional. MCP and headless runs use their explicit inputs.

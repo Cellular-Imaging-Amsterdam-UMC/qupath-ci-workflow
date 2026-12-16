@@ -6,9 +6,13 @@
 <body>
   <section id="canvas">
     <main id="viewport" aria-label="Workflow graph"><div id="surface"><div id="board"></div></div></main>
+    <section id="checks" role="region" aria-label="Workflow check" hidden>
+      <div class="checks-title"><strong>Workflow check</strong><button id="checks-close" aria-label="Close workflow check">Close</button></div>
+      <div id="checks-list"></div>
+    </section>
     <footer class="graph-footer"><div class="legend"><span data-type="IMAGES">Images</span><span data-type="OBJECTS">Annotations &amp; detections</span><span data-type="MEASUREMENTS">Measurements</span><span data-type="RESULTS">Results</span></div>
       <span id="caption" role="status"></span>
-      <div class="graph-controls"><span id="check"></span><div class="zoom" role="group" aria-label="Workflow zoom">
+      <div class="graph-controls"><button id="check" aria-expanded="false" aria-controls="checks" title="Review connections and settings"></button><div class="zoom" role="group" aria-label="Workflow zoom">
         <button id="zoom-out" title="Zoom out" aria-label="Zoom out">−</button>
         <button id="zoom-reset" title="Reset zoom to 100%">100%</button>
         <button id="zoom-in" title="Zoom in" aria-label="Zoom in" disabled>+</button>

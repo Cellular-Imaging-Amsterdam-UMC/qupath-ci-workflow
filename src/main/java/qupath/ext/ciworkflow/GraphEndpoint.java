@@ -13,7 +13,8 @@ final class GraphEndpoint implements AutoCloseable {
     private final String origin;
     private final byte[] html;
     private final Consumer<String> command;
-    private volatile byte[] state = "{}".getBytes(StandardCharsets.UTF_8);
+    private record Snapshot(long revision, byte[] bytes) {}
+    private volatile Snapshot state = new Snapshot(0, "{}".getBytes(StandardCharsets.UTF_8));
     private volatile int rendered;
     private volatile java.util.Map<String,byte[]> images=java.util.Map.of();
     void previews(java.util.Map<String,byte[]> images) {this.images=images;}
@@ -31,7 +32,10 @@ final class GraphEndpoint implements AutoCloseable {
     }
 
     String page() { return origin + base; }
-    void update(String data) { state = data.getBytes(StandardCharsets.UTF_8); }
+    synchronized void update(String data) {
+        var bytes = data.getBytes(StandardCharsets.UTF_8);
+        if (!java.util.Arrays.equals(bytes,state.bytes())) state = new Snapshot(state.revision()+1,bytes);
+    }
     int rendered() { return rendered; }
     private int generation;
     synchronized void resetRendered(int generation) {
@@ -82,8 +86,11 @@ final class GraphEndpoint implements AutoCloseable {
                 var image=images.get(first[1].substring((base+"preview/").length()));
                 if(image==null) response(out,"404 Not Found","text/plain",new byte[0]);
                 else response(out,"200 OK","image/jpeg",image);
-            } else if (first[0].equals("GET") && first[1].equals(base + "state")) {
-                response(out, "200 OK", "application/json", state);
+            } else if (first[0].equals("GET") && (first[1].equals(base + "state") || first[1].startsWith(base+"state?since="))) {
+                var current = state;
+                if (first[1].equals(base+"state?since="+current.revision()))
+                    response(out,"204 No Content","application/json",new byte[0]);
+                else response(out,"200 OK","application/json",current.bytes(),"X-CI-Revision: "+current.revision()+"\r\n");
             } else if (first[0].equals("GET") && first[1].equals(base + "rendered")) {
                 response(out, "200 OK", "text/plain", Integer.toString(rendered).getBytes(StandardCharsets.UTF_8));
             } else if (first[0].equals("POST") && source.equals(origin) && length > 0 && length <= 4096) {
@@ -114,7 +121,11 @@ final class GraphEndpoint implements AutoCloseable {
     }
 
     private static void response(OutputStream out, String status, String type, byte[] body) throws IOException {
-        out.write(("HTTP/1.1 " + status + "\r\nContent-Type: " + type + "; charset=utf-8\r\nContent-Length: " +
+        response(out,status,type,body,"");
+    }
+
+    private static void response(OutputStream out, String status, String type, byte[] body, String headers) throws IOException {
+        out.write(("HTTP/1.1 " + status + "\r\n" + headers + "Content-Type: " + type + "; charset=utf-8\r\nContent-Length: " +
                 body.length + "\r\nConnection: close\r\nCache-Control: no-store\r\nReferrer-Policy: no-referrer\r\n" +
                 "X-Content-Type-Options: nosniff\r\n\r\n").getBytes(StandardCharsets.US_ASCII));
         out.write(body);

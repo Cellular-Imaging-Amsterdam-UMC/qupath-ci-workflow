@@ -12,7 +12,6 @@ import java.nio.file.*;
 import java.util.ArrayList;
 import java.util.List;
 import java.util.Locale;
-import java.util.concurrent.atomic.AtomicReference;
 
 /** Runs an existing graph against local OME-Zarr inputs without creating a JavaFX window. */
 public final class HeadlessWorkflow {

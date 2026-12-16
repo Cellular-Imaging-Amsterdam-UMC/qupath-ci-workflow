@@ -68,6 +68,62 @@ final class CiUi {
         });
     }
 
+    /** Normalize native step dialogs only. Leave custom extension windows and confirmations alone. */
+    static void styleSettings(javafx.stage.Stage stage, Workflow.Kind kind) {
+        if (!stage.isShowing() || !(stage.getScene().getRoot() instanceof DialogPane pane)) return;
+        var save = pane.getButtonTypes().stream().filter(t -> "Save step".equalsIgnoreCase(t.getText()))
+                .map(pane::lookupButton).filter(Button.class::isInstance).map(Button.class::cast).findFirst().orElse(null);
+        if (save == null) return;
+        pane.applyCss();
+        double oldHeight=pane.prefHeight(pane.getWidth());
+        if (pane.getHeader()==null) {
+            var icon = new javafx.scene.image.ImageView();
+            icon.setFitHeight(26);
+            icon.setFitWidth(26);
+            icon.setPreserveRatio(true);
+            if (!stage.getIcons().isEmpty()) icon.setImage(stage.getIcons().stream()
+                    .max(java.util.Comparator.comparingDouble(javafx.scene.image.Image::getWidth)).orElseThrow());
+            var title = new Label(kind.label, icon.getImage()==null ? WorkflowIcon.view(26) : icon);
+            title.setGraphicTextGap(9);
+            title.setStyle("-fx-font-weight:bold; -fx-font-size:1.15em;");
+            var help = button("Help");
+            help.setOnAction(e -> QuPathGUI.openInBrowser(CiGuide.BASE+"workflow.html#step-"+
+                    kind.name().toLowerCase(Locale.ROOT).replace('_','-')));
+            var header = new HBox(12,title,help);
+            header.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+            header.setStyle("-fx-padding:10 12;");
+            pane.setGraphic(null);
+            pane.setHeaderText(null);
+            pane.setHeader(header);
+        }
+        if (!save.textProperty().isBound()) save.setText("Save step");
+        for (var type:pane.getButtonTypes()) {
+            if (pane.lookupButton(type) instanceof ButtonBase button) {
+                decorate(button);
+                ButtonBar.setButtonUniformSize(button,false);
+            }
+        }
+        if (pane.lookup(".button-bar") instanceof ButtonBar bar) bar.setButtonOrder("L_E+U+FBXI_YNCHAO_R");
+        if (!save.styleProperty().isBound()) save.setStyle("-fx-background-color:#176d64;-fx-text-fill:white;-fx-font-weight:bold;");
+        pane.applyCss();
+        for (var type:pane.getButtonTypes()) {
+            if (pane.lookupButton(type) instanceof ButtonBase button) {
+                button.setPrefWidth(javafx.scene.layout.Region.USE_COMPUTED_SIZE);
+                button.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+            }
+        }
+        pane.requestLayout();
+        double extra = Math.ceil(pane.prefHeight(pane.getWidth())-oldHeight);
+        if (extra>0) {
+            var screens=javafx.stage.Screen.getScreensForRectangle(stage.getX(),stage.getY(),stage.getWidth(),stage.getHeight());
+            if (!screens.isEmpty()) {
+                var bounds=screens.getFirst().getVisualBounds();
+                stage.setHeight(Math.min(bounds.getHeight(),stage.getHeight()+extra));
+                stage.setY(Math.max(bounds.getMinY(),Math.min(stage.getY(),bounds.getMaxY()-stage.getHeight())));
+            }
+        }
+    }
+
     static void decorate(ButtonBase button) {
         size(button);
         if (button.getGraphic() == null && button.getText() != null && !button.getText().isBlank()) {
@@ -98,11 +154,11 @@ final class CiUi {
     }
 
     record ImageChoice(List<ProjectImageEntry<BufferedImage>> images, WorkflowImageObjects.Options cleanup,
-                       Map<ProjectImageEntry<BufferedImage>, String> groups) {}
+                       Map<ProjectImageEntry<BufferedImage>, String> groups, boolean remember) {}
 
     static Optional<ImageChoice> chooseImages(QuPathGUI gui, Window owner,
             List<ProjectImageEntry<BufferedImage>> available, List<ProjectImageEntry<BufferedImage>> selected,
-            WorkflowImageObjects.Options cleanup, String title, String hint) {
+            WorkflowImageObjects.Options cleanup, boolean rememberSelection, String title, String hint) {
         var pane = ProjectDialogs.createImageChoicePane(gui, available, selected, hint);
         pane.setId("workflow-image-picker");
         var groups = new LinkedHashMap<ProjectImageEntry<BufferedImage>, String>();
@@ -148,7 +204,11 @@ final class CiUi {
         var annotations = new CheckBox("Delete all annotations");
         annotations.setId("workflow-delete-annotations");
         annotations.setSelected(cleanup.annotations());
-        var options = new VBox(6, new Label("Delete objects from the chosen images at the start of each run"),
+        var remember = new CheckBox("Remember these images in the saved workflow");
+        remember.setId("workflow-remember-images");
+        remember.setSelected(rememberSelection);
+        remember.setTooltip(new Tooltip("Restore this ordered selection by project ID and name. Leave off to use the current image when reopening."));
+        var options = new VBox(6, remember, new Label("Delete objects from the chosen images at the start of each run"),
                 new HBox(16, detections, annotations));
         VBox.setVgrow(pane, Priority.ALWAYS);
         var dialog = CiUi.<ImageChoice>dialog();
@@ -192,7 +252,7 @@ final class CiUi {
         dialog.getDialogPane().lookupButton(save).setId("workflow-save-images");
         dialog.setResultConverter(type -> type == save
                 ? new ImageChoice(List.copyOf(pane.getTargetItems()),
-                        new WorkflowImageObjects.Options(detections.isSelected(), annotations.isSelected()), Map.copyOf(groups))
+                        new WorkflowImageObjects.Options(detections.isSelected(), annotations.isSelected()), Map.copyOf(groups), remember.isSelected())
                 : null);
         return dialog.showAndWait();
     }

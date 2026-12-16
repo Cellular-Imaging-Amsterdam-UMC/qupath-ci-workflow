@@ -299,3 +299,15 @@ Drag an edge or corner to see a size outline. Release to redraw the preview or p
 ### Time series
 
 Connect the Objects output of CI DL Segmentation to CI Trackastra. Use a Z projection for stacks before segmentation. Connect Measurements to Interactive Analysis for counts, speed and shape over time. Connect Results to CI Analysis to reuse tracking tables and GIFs. Use CI Analysis 0.5.14+ for movie support.
+
+## Workflow check and image selection
+
+Click the status beside the zoom controls. The checklist distinguishes invalid connections, required settings and review notes. Select an entry to locate its card. A dashed socket indicates an inactive output. Configure the associated step or restore the matching input. Bypass forwards only the corresponding input type, even if several branches feed different ports. A valid graph does not guarantee that files, models or credentials are available.
+
+Enable **Remember these images in the saved workflow** in Choose images to persist the ordered project selection. This is optional. If an ID or name changes, choose the images again. MCP and headless runs continue to use their explicit input arguments.
+
+## Integration tests
+
+* Compile tools/ConnectionMatrix.java with JDK 25 and run qupath.ext.ciworkflow.ConnectionMatrix with the catalog data/workflow-steps.json path and a destination CSV. Include the QuPath app, CI JARs and OMERO dependencies on the classpath. This tests static compatibility, legacy conversion, runtime method signatures, cycles, conditional outputs, fan-in, bypass and idle state transfers.
+* For tools/Test-Dialogs.groovy, create a temporary CI_WORKFLOW_TEST folder, generate two.ome.tif there with tools/fixture.py and set CI_WORKFLOW_USER_PATH to the QuPath user folder containing extensions. Use a disposable QuPath profile. The script captures each workflow settings dialog on synthetic data and checks ownership, icons, save and cancel controls.
+* Run tools/Test-Standalone.ps1 -Installed for the installed desktop and MCP tests, tools/Test-Editor.groovy for canvas interactions, and tools/Test-Headless.ps1 for the OME-Zarr pipeline.

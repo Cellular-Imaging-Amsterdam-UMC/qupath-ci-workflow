@@ -12,7 +12,6 @@ import qupath.lib.gui.QuPathGUI;
 import qupath.lib.images.ImageData;
 import qupath.lib.images.servers.ImageServerBuilder.ServerBuilder;
 import qupath.lib.images.servers.ImageServers;
-import qupath.lib.images.servers.ImageServerMetadata;
 import qupath.lib.images.servers.TransformedServerBuilder;
 import qupath.lib.images.servers.ZProjectedImageServer.Projection;
 import qupath.lib.images.writers.ome.zarr.PyramidalOMEZarrWriter;

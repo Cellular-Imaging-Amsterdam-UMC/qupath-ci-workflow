@@ -1,6 +1,5 @@
 package qupath.ext.ciworkflow;
 
-import javafx.scene.control.MenuItem;
 import qupath.lib.common.Version;
 import qupath.lib.gui.QuPathGUI;
 import qupath.lib.gui.extensions.QuPathExtension;

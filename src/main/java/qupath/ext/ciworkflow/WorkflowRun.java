@@ -100,11 +100,6 @@ final class WorkflowRun {
             if (step.kind() != Workflow.Kind.INPUT && !step.bypass()) {
                 if (!available(step.kind(), gui)) throw new IllegalStateException(missingExtension(step.kind()));
                 adapter(step.kind());
-                if (step.kind() != Workflow.Kind.DENOISE && step.kind() != Workflow.Kind.SAVE_RESULTS
-                        && step.kind() != Workflow.Kind.HCS_PLATE_QUALITY && step.kind() != Workflow.Kind.CONFLUENCE
-                        && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS && step.kind() != Workflow.Kind.MEASURE_OBJECTS
-                        && step.kind() != Workflow.Kind.EXTRA_MEASUREMENTS && step.adapterSettings().isEmpty())
-                    throw new IllegalArgumentException("Configure " + step.kind().label + " before running.");
                 var problem = settingsProblem(step);
                 if (problem != null) throw new IllegalArgumentException(step.kind().label + " · " + problem);
             }
@@ -161,7 +156,7 @@ final class WorkflowRun {
             if(pass!=null)pass.begin(allowReuse);
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             var plateSteps = new java.util.HashSet<String>();
-            var hcsObjects = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
+            var specific = new HashMap<String, Map<Workflow.Port,List<ProjectImageEntry<BufferedImage>>>>();
             for (var step : order) {
                 check();
                 current = step.id();
@@ -207,7 +202,7 @@ final class WorkflowRun {
                     if (step.importsHcsCells()) {
                         var source = invokeHcsSource(step, folder, notify);
                         fields = source.get("IMAGES");
-                        hcsObjects.put(id, source.get("OBJECTS"));
+                        specific.put(id,Map.of(Workflow.Port.OBJECTS,source.get("OBJECTS")));
                     } else {
                         fields = invoke(step, List.of(), folder, notify);
                     }
@@ -220,7 +215,7 @@ final class WorkflowRun {
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     var detail = Files.isRegularFile(folder.resolve("hcs-input.json")) && sourceSummary.get() != null
                             ? sourceSummary.get() : fields.size() + " fields selected";
-                    if (step.importsHcsCells()) detail += " · " + hcsObjects.get(id).size() + " with label coverage";
+                    if (step.importsHcsCells()) detail += " · " + specific.get(id).get(Workflow.Port.OBJECTS).size() + " with label coverage";
                     progress(id, "Done", 1, detail, 0);
                     continue;
                 }
@@ -234,6 +229,7 @@ final class WorkflowRun {
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+                var forwarded = new java.util.EnumMap<Workflow.Port,LinkedHashMap<String,ProjectImageEntry<BufferedImage>>>(Workflow.Port.class);
                 var objectInputs = new LinkedHashSet<String>();
                 boolean hasObjectConnection = false;
                 var incomingResults = new LinkedHashMap<String, Path>();
@@ -251,8 +247,12 @@ final class WorkflowRun {
                         if (archive != null) incomingResults.put(link.source(), archive);
                         continue;
                     }
-                    var routed = link.port() == Workflow.Port.OBJECTS && hcsObjects.containsKey(link.source())
-                            ? hcsObjects.get(link.source()) : outputs.getOrDefault(link.source(), List.of());
+                    var routed = specific.getOrDefault(link.source(),Map.of())
+                            .getOrDefault(link.port(),outputs.getOrDefault(link.source(), List.of()));
+                    if (step.bypass()) {
+                        var byId = forwarded.computeIfAbsent(link.port(), p -> new LinkedHashMap<>());
+                        routed.forEach(entry -> byId.putIfAbsent(entry.getID(), entry));
+                    }
                     routed.forEach(entry -> selected.putIfAbsent(entry.getID(), entry));
                     if (link.port() == Workflow.Port.OBJECTS) {
                         hasObjectConnection = true;
@@ -265,7 +265,11 @@ final class WorkflowRun {
                     continue;
                 }
                 if (step.bypass()) {
-                    outputs.put(current, List.copyOf(selected.values()));
+                    // Preserve port identity. An image-only branch may not inject entries
+                    // into the Objects or Measurements output of a bypassed step.
+                    var routed = new java.util.EnumMap<Workflow.Port,List<ProjectImageEntry<BufferedImage>>>(Workflow.Port.class);
+                    forwarded.forEach((port, entries) -> routed.put(port,List.copyOf(entries.values())));
+                    specific.put(current, routed);
                     preview(step,selected.values(),null);
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
@@ -637,6 +641,7 @@ final class WorkflowRun {
 
     static String settingsProblem(Workflow.Step step) {
         if (step.bypass() || step.kind().adapter == null) return null;
+        if (step.needsSettings()) return "Configure " + step.kind().label + " before running.";
         try {
             var type = adapter(step.kind());
             if (step.importsHcsCells()) {
