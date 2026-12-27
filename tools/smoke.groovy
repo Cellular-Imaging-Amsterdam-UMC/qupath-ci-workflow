@@ -969,8 +969,9 @@ print("PIXEL_OBJECTS_OK")
     def beforeFailure = project.imageList*.ID.toSet()
     def retainedAfterFailure = runExtra('temporary-output-on-failure',failedRetention,[transformedInputs[0]])
     assert retainedAfterFailure.state == 'Failed' && retainedAfterFailure.steps.prep.state == 'Done'
-    assert !retainedAfterFailure.containsKey('outputCleanup') && project.imageList.size() == beforeFailure.size() + 1
-    assert project.imageList*.ID.toSet().containsAll(beforeFailure)
+    assert retainedAfterFailure.outputCleanup == [removed:1,retainedWithEdits:0]
+    assert project.imageList*.ID.toSet() == beforeFailure
+    assert Files.isDirectory(Path.of(retainedAfterFailure.output).resolve('prep'))
     println 'WORKFLOW_OUTPUT_RETENTION_OK'
     def inspectSettings = { String className, String title, def sample, Map settings, String key ->
         def loader = gui.getMenu('Extensions>CI Workflow', false).items.first().onAction.class.classLoader

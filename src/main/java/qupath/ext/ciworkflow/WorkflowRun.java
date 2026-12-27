@@ -50,7 +50,31 @@ final class WorkflowRun {
     private OutputCleanup outputCleanup;
     private long lastUpdate;
     private RunMemory.Pass pass;
+    private final RunStats stats=new RunStats();
     private boolean allowReuse;
+    private final List<String> originalSelection;
+    private final String originRun;
+    private static List<String> selection(List<ProjectImageEntry<BufferedImage>> entries){
+        return entries.stream().map(e->e.getID()+"|"+e.getImageName()+"|"+ImageGroups.name(e)).toList();
+    }
+    boolean sameSelection(List<ProjectImageEntry<BufferedImage>> current){
+        return !workflow.has(Workflow.Kind.INPUT) || originalSelection.equals(selection(current));
+    }
+    private static List<Object> upstream(Workflow g,String id){
+        var ids=g.upstreamIds(id);
+        return List.of(g.steps().stream().filter(s->ids.contains(s.id())&&!s.id().equals(id))
+                        .map(s->List.of(s.id(),s.kind(),s.adapterSettings(),s.bypass())).toList(),
+                g.links().stream().filter(l->ids.contains(l.target())).toList());
+    }
+    private String measurementRun(){
+        if(!originRun.isBlank())return originRun;
+        return output==null?"":output.getFileName().toString();
+    }
+    String analysisScope(){
+        return measurementRun()+"\n"+interactiveInputs.values().stream().flatMap(Collection::stream).distinct().limit(5)
+                .map(e->e.getImageName()+(ImageGroups.name(e).isBlank()?"":" · "+ImageGroups.name(e)))
+                .collect(java.util.stream.Collectors.joining("\n"));
+    }
     final PreviewSeries series;
     void enableEditor(RunMemory memory,boolean reuse,Workflow editor) {
         allowReuse=reuse;
@@ -75,6 +99,8 @@ final class WorkflowRun {
         this.workflowName = WorkflowRunDirectory.name(workflowName);
         series=new PreviewSeries(workflow,changed);
         analysisOnly = previous != null;
+        originalSelection=analysisOnly?previous.originalSelection:selection(this.input);
+        originRun=analysisOnly?previous.measurementRun():"";
         var ordered = workflow.order();
         if (analysisOnly) {
             var rerun = new HashSet<String>();
@@ -117,6 +143,7 @@ final class WorkflowRun {
     synchronized JsonObject snapshot() {
         var json = new JsonObject();
         json.addProperty("state", state);
+        json.add("metrics",stats.snapshot());
         json.addProperty("workflowName", workflowName);
         if (analysisOnly) json.addProperty("analysisOnly", true);
         json.addProperty("message", message);
@@ -150,7 +177,7 @@ final class WorkflowRun {
             synchronized (this) {
                 output = WorkflowRunDirectory.create(project.getPath(), workflowName, started);
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
-                if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Analysis using previous measurements.");
+                if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Measurements from run "+originRun+"\n"+String.join("\n",originalSelection));
             }
             if(trialPreview==null)animation.start(output);
             if(workflow.separateFields()){
@@ -165,6 +192,8 @@ final class WorkflowRun {
             for (var step : order) {
                 check();
                 current = step.id();
+                stats.begin(step);
+                if(step.kind().isSource())stats.beginAdapter();
                 if (step.kind() == Workflow.Kind.INPUT) {
                     var cleanup = WorkflowImageObjects.Options.read(step.settings());
                     var detail = input.size() + (input.size() == 1 ? " image" : " images");
@@ -190,6 +219,7 @@ final class WorkflowRun {
                     outputs.put(current, input);
                     if(pass!=null && (!cleanup.enabled()||resume))pass.source(current);
                     animation.capture(step,input,input);
+                    stats.record(step,input);
                     preview(step,input,null);
                     progress(current, "Done", 1, detail, 0);
                     continue;
@@ -218,6 +248,8 @@ final class WorkflowRun {
                     }
                     outputs.put(id, fields);
                     animation.capture(step,fields,fields);
+                    stats.record(step,fields);
+                    if(step.importsHcsCells())stats.number("objectImages",specific.get(id).get(Workflow.Port.OBJECTS).size());
                     preview(step,fields,null);
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     var detail = Files.isRegularFile(folder.resolve("hcs-input.json")) && sourceSummary.get() != null
@@ -227,12 +259,12 @@ final class WorkflowRun {
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.SAVE_RESULTS) {
-                    saveResults(step, exportFolders);
+                    stats.beginAdapter();saveResults(step, exportFolders);
                     continue;
                 }
                 if (step.kind() == Workflow.Kind.OMERO_RESULTS) {
                     if(step.bypass())progress(step.id(),"Bypassed",1,"Sending to OMERO is off.",0);
-                    else publishOmero(step, exportFolders);
+                    else {stats.beginAdapter();publishOmero(step, exportFolders);}
                     continue;
                 }
                 var selected = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
@@ -266,7 +298,10 @@ final class WorkflowRun {
                         routed.forEach(entry -> objectInputs.add(entry.getID()));
                     }
                 }
+                stats.routed(workflow,step,selected.keySet());
+                stats.number("received",selected.size());
                 if (selected.isEmpty() && incomingResults.isEmpty()) {
+                    stats.record(step,List.of());
                     outputs.put(current, List.of());
                     progress(current, "Skipped", 1, "No input reached this step.", 0);
                     continue;
@@ -278,18 +313,22 @@ final class WorkflowRun {
                     forwarded.forEach((port, entries) -> routed.put(port,List.copyOf(entries.values())));
                     specific.put(current, routed);
                     animation.capture(step,selected.values(),List.copyOf(selected.values()));
+                    stats.record(step,selected.values());
                     preview(step,selected.values(),null);
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
                 }
                 if(pass!=null && RunMemory.eligible(step)){
                     var cached=pass.get(step,List.copyOf(selected.values()));
+                    if(cached==null && allowReuse)stats.note("reuse","No matching verified result for this input and its upstream steps");
                     if(cached!=null) {
                         var involved=new ArrayList<>(selected.values());
                         involved.addAll(cached);
                         WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,involved,"reusing step outputs"));
                         outputs.put(current,cached);
                         animation.capture(step,selected.values(),cached);
+                        stats.record(step,cached);
+                        stats.note("reuse","Verified project output");
                         series.reuse(step,cached);
                         progress(current,"Cached",1,"Reused verified project output",0);
                         continue;
@@ -306,7 +345,7 @@ final class WorkflowRun {
                 long start = System.nanoTime();
                 if(gui!=null)series.set(step,selected.values(),null,true);
                 progress(id, "Running", 0, "Preparing " + selected.size() + " image(s)", -1);
-                var folder = Files.createDirectory(output.resolve(step.id()));
+                var folder = output.resolve(step.id());
                 if (step.kind() == Workflow.Kind.EXPORT) exportFolders.add(folder);
                 boolean temporary = step.kind().producesProjectImages() && !step.keepOutputInProject();
                 var earlierImageIds = temporary ? processingProject().getImageList().stream().map(ProjectImageEntry::getID)
@@ -323,19 +362,41 @@ final class WorkflowRun {
                             ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
                     progress(id, "Running", fraction, detail, eta);
                 };
-                var result = incomingResults.isEmpty() ? invoke(step, List.copyOf(selected.values()), folder, settings, notify)
-                        : invokeAnalysisWithResults(step, List.copyOf(selected.values()), incomingResults, folder, settings, notify);
+                var sources=List.copyOf(selected.values());
+                stats.beginAdapter();
+                var result=temporary && pass!=null && allowReuse?
+                        pass.restoreImage(step,sources,folder,processingGui(),cancelled::get):null;
+                boolean reused=result!=null;
+                if(temporary && pass!=null)stats.note("reuse",allowReuse?pass.reason:"Reuse switched off");
+                if(!reused){
+                    Files.createDirectory(folder);
+                    try{
+                        result = incomingResults.isEmpty() ? invoke(step,sources,folder,settings,notify)
+                                : invokeAnalysisWithResults(step,sources,incomingResults,folder,settings,notify);
+                    }catch(Exception|LinkageError failure){
+                        if(temporary)for(var candidate:processingProject().getImageList()){
+                            if(earlierImageIds.contains(candidate.getID()))continue;
+                            try{
+                                var uris=candidate.getURIs();
+                                if(uris.size()==1 && Path.of(uris.iterator().next()).toRealPath().startsWith(folder.toRealPath()))
+                                    temporaryOutputs.put(candidate.getID(),candidate);
+                            }catch(Exception ignored){ /* Never remove an entry of uncertain provenance. */ }
+                        }
+                        throw failure;
+                    }
+                }
+                stats.endAdapter();
                 if (temporary) {
                     for (var entry : result)
                         if (!earlierImageIds.contains(entry.getID())) temporaryOutputs.put(entry.getID(), entry);
                 }
-                if (WorkflowTiming.followsInputOrder(step.kind())) {
+                if (!reused && WorkflowTiming.followsInputOrder(step.kind())) {
                     WorkflowTiming.copyToOutputs(step.kind(), List.copyOf(selected.values()), result, settings, folder);
                     processingProject().syncChanges();
                 }
                 if (step.kind() == Workflow.Kind.EXPORT)
                     WorkflowAcquisition.completeExport(folder, selected);
-                if (step.kind().producesProjectImages() || step.kind() == Workflow.Kind.EXPORT) {
+                if (!reused && (step.kind().producesProjectImages() || step.kind() == Workflow.Kind.EXPORT)) {
                     WorkflowStorage.compact(folder, plateSteps.contains(current), cancelled::get, detail -> progress(id,"Running",1,detail,-1));
                     check();
                 }
@@ -343,7 +404,9 @@ final class WorkflowRun {
                         || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
+                if(temporary && pass!=null)pass.rememberImage(step,sources,result,folder,cancelled::get);
                 animation.capture(step,selected.values(),result);
+                stats.record(step,result);
                 var view=workflow.editor().boxes().get(id);
                 if(temporary && result.size()==1 && view!=null && view.preview()){
                     try{
@@ -369,6 +432,7 @@ final class WorkflowRun {
                     if (Files.isRegularFile(archive)) analysisResults.put(id, archive);
                 }
                 Path picture=analysisResults.get(id);
+                stats.files(folder,picture,step.kind());
                 preview(step,result.isEmpty() ? selected.values() : result,picture);
                 if(pass!=null)pass.store(step,List.copyOf(selected.values()),result);
                 // Object-only adapters often have no files. Never remove populated output folders.
@@ -381,12 +445,13 @@ final class WorkflowRun {
                     case CONFLUENCE -> "Confluence report saved";
                     case TRACKASTRA -> "Track measurements saved";
                     case WATERSHED -> "Watershed cells saved for " + result.size() + " image(s)";
+                    case MEASURE_OBJECTS -> measurementSummary(folder);
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";
                     case EXPORT -> result.size() + " images exported";
                     case IMAGE_CHECK -> result.size() + " / " + selected.size() + " images forwarded";
                     default -> result.size() + " images";
                 };
-                progress(id, "Done", 1, detail, 0);
+                progress(id,reused?"Cached":"Done",1,reused?"Reused "+result.size()+" verified temporary images":detail,0);
             }
             check();
             synchronized (this) {
@@ -394,13 +459,7 @@ final class WorkflowRun {
                     summary += " Open Interactive Analysis settings to choose a chart.";
             }
             if(gui!=null)series.save(output);
-            if (!temporaryOutputs.isEmpty()) {
-                current = null;
-                var cleanup = gui == null ? removeTemporaryOutputs(temporaryOutputs) :
-                        WorkflowImageObjects.applyOnFx(() -> removeTemporaryOutputs(temporaryOutputs));
-                synchronized (this) { outputCleanup = cleanup; }
-                summary += " " + cleanup.summary();
-            }
+
         } catch (Exception | LinkageError error) {
             var cause = underlying(error);
             boolean stopped = cancelled.get() || cause instanceof CancellationException;
@@ -414,6 +473,19 @@ final class WorkflowRun {
             outcome = stopped ? "Stopped" : "Failed";
             summary = stopAt(current, stopped, text);
         } finally {
+            if(!temporaryOutputs.isEmpty()){
+                try{
+                    var cleanup=gui==null?removeTemporaryOutputs(temporaryOutputs):
+                            WorkflowImageObjects.applyOnFx(()->removeTemporaryOutputs(temporaryOutputs));
+                    synchronized(this){outputCleanup=cleanup;}
+                    summary+=" "+cleanup.summary();
+                }catch(Exception cleanupError){
+                    if("Finished".equals(outcome))outcome="Failed";
+                    summary+=" Temporary image cleanup incomplete · "+cleanupError.getMessage();
+                }
+            }
+            stats.end();
+            stats.save(output);
             animation.finish(states,"Finished".equals(outcome));
             for (var folder : exportFolders) {
                 try {
@@ -442,8 +514,18 @@ final class WorkflowRun {
         }
     }
 
+    private static String measurementSummary(Path folder)throws java.io.IOException{
+        var rows=JsonParser.parseString(Files.readString(folder.resolve("measurements.json"))).getAsJsonArray();
+        long count=0;int empty=0;
+        for(var item:rows){
+            int n=item.getAsJsonObject().get("measuredObjects").getAsInt();count+=n;
+            if(n==0)empty++;
+        }
+        return count+" objects measured"+(empty>0?" · No objects in "+empty+" of "+rows.size()+" images":"");
+    }
+
     private OutputCleanup removeTemporaryOutputs(Map<String, ProjectImageEntry<BufferedImage>> outputs) throws Exception {
-        check();
+        // Cancellation must not prevent release of our temporary entries.
         if (gui != null && gui.getProject() != project)
             throw new CancellationException("The active project changed before output cleanup.");
         var remove = new LinkedHashMap<>(outputs);
@@ -496,6 +578,7 @@ final class WorkflowRun {
                 BooleanSupplier.class, BiConsumer.class).invoke(null, sources, step.settings(), folder, workflowName,
                 (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
                         progress(id, "Running", fraction, detail, -1));
+        stats.files(folder,null,step.kind());
         progress(id, "Done", 1, sources.size() == 1 ? "Saved 1 analysis result set"
                 : "Saved " + sources.size() + " analysis result sets", 0);
     }
@@ -545,6 +628,7 @@ final class WorkflowRun {
     }
 
     private synchronized void progress(String id, String status, double fraction, String detail, long eta) {
+        if(!"Running".equals(status))stats.end();
         var old = states.get(id);
         states.put(id, new Progress(status, Math.min(1, Math.max(old.fraction(), fraction)), detail, eta));
         long now = System.nanoTime();
@@ -580,16 +664,14 @@ final class WorkflowRun {
     synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
 
     boolean canRerunAnalysis(Workflow editor) {
-        return !running() && editor.steps().stream().anyMatch(step -> step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+        return "Finished".equals(state) && editor.steps().stream().anyMatch(step -> step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                 && !step.adapterSettings().isEmpty() && !interactiveInputs(editor, step.id()).isEmpty());
     }
 
     synchronized List<ProjectImageEntry<BufferedImage>> interactiveInputs(Workflow editor, String stepId) {
         var entries = interactiveInputs.getOrDefault(stepId, List.of());
         if (entries.isEmpty()) return entries;
-        var previousLinks = workflow.links().stream().filter(link -> link.target().equals(stepId)).toList();
-        var currentLinks = editor.links().stream().filter(link -> link.target().equals(stepId)).toList();
-        return previousLinks.equals(currentLinks) ? entries : List.of();
+        return upstream(workflow,stepId).equals(upstream(editor,stepId)) ? entries : List.of();
     }
 
     synchronized Path qualityReport(String step) { return qualityResults.get(step); }

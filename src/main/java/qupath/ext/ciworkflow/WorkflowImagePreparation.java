@@ -76,8 +76,10 @@ public final class WorkflowImagePreparation {
         for (int i = 0; i < entries.size(); i++) {
             WorkflowImageSettings.check(cancelled);
             var entry = entries.get(i);
+            long beforeRead=System.nanoTime();
             var data = entry.readImageData();
             try (var source = data.getServer()) {
+                RunStats.elapsed("read",beforeRead);
                 var channelNames = source.getMetadata().getChannels().stream().map(channel -> channel.getName()).toList();
                 var indices = new int[settings.channels().size()];
                 for (int c = 0; c < indices.length; c++) {
@@ -106,6 +108,7 @@ public final class WorkflowImagePreparation {
                         var scales = java.util.stream.IntStream.range(0, 24).mapToDouble(level -> Math.scalb(1.0, level))
                                 .takeWhile(scale -> scale == 1 || longest > 2048 && longest / (scale / 2) > 1024 && shortest >= scale)
                                 .toArray();
+                        long writing=System.nanoTime();
                         new PyramidalOMEZarrWriter.Builder(transformed).tileSize(longest <= 2048 ? longest : 1024)
                                 .downsamples(scales)
                                 .onProgress(fraction -> {
@@ -115,6 +118,7 @@ public final class WorkflowImagePreparation {
                         WorkflowImageSettings.check(cancelled);
                         WorkflowAcquisition.copy(source, path, indices);
                         WorkflowTiming.write(path, source.getPixelCalibration(), transformed.nTimepoints());
+                        RunStats.elapsed("write",writing);
                     } finally {
                         if (transformed != source) transformed.close();
                     }

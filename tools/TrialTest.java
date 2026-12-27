@@ -59,6 +59,20 @@ public class TrialTest {
             var issue=WorkflowAudit.inspect(new Workflow(1,List.of(input,invalid),List.of(new Link("source","check"))),
                     project,List.of(e),()->false,ignored->{});
             assert issue.toString().contains("Missing channel");
+            var single=node("prep",Kind.IMAGE_PREPARATION,"{}");
+            String channel=data.getServer().getChannel(0).getName();
+            var cfg=single.settings();cfg.add("channels",Workflow.JSON.toJsonTree(List.of(channel)));
+            cfg.addProperty("projection","NONE");cfg.addProperty("crop","NONE");cfg.addProperty("keepOutputInProject",false);
+            var colocalize=node("extra",Kind.EXTRA_MEASUREMENTS,"{\"colocalization\":true}");
+            var branch=new Workflow(1,List.of(input,single,invalid,colocalize),List.of(new Link("source","prep"),
+                    new Link("prep","check"),new Link("prep","extra")));
+            var audit=WorkflowAudit.inspect(branch,project,List.of(e),()->false,ignored->{});
+            assert audit.toString().contains("Missing or ambiguous channel") && audit.toString().contains("at least two channels"):audit;
+            var failure=new WorkflowRun(null,project,branch,"Cleanup",List.of(e),()->{}).executeHeadless();
+            assert failure.get("state").getAsString().equals("Failed"):failure;
+            assert project.getImageList().size()==1;
+            assert failure.getAsJsonObject("outputCleanup").get("removed").getAsInt()==1;
+            assert failure.getAsJsonObject("metrics").has("prep");
             assert !WorkflowInspection.describe(code).toString().contains("throw");
             var temp=test.directory();
             test.discard();

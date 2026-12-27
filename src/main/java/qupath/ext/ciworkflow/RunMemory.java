@@ -128,7 +128,7 @@ final class RunMemory {
         return writes && (graph.has(Workflow.Kind.INPUT) || graph.has(Workflow.Kind.HCS_PLATE));
     }
 
-    private static void add(java.security.MessageDigest digest,Object... parts) {
+    static void add(java.security.MessageDigest digest,Object... parts) {
         for(var part:parts) {
             digest.update(part.toString().getBytes(java.nio.charset.StandardCharsets.UTF_8));
             digest.update((byte)0);
@@ -136,7 +136,7 @@ final class RunMemory {
     }
 
     private record Reference(String key,List<String> inputs,List<String> outputs,String stamp,Map<String,String> mutations){}
-    private record Index(int version,String runtime,List<String> images,Map<String,String> writes,String stamp,Map<String,Reference> entries){}
+    private record Index(int version,String runtime,List<String> images,Map<String,String> writes,String stamp,Map<String,Reference> entries,Map<String,RunImages> temporary){}
     private static final String INDEX="reuse-v1.json";
     private static String hash(String value){
         try{return HexFormat.of().formatHex(MessageDigest.getInstance("SHA-256").digest(value.getBytes(StandardCharsets.UTF_8)));}
@@ -156,7 +156,7 @@ final class RunMemory {
         var types=new LinkedHashSet<Class<?>>();
         types.add(Workflow.class);
         types.add(Project.class);
-        for(var step:editor.steps())if(eligible(step) || step.kind()==Workflow.Kind.HCS_PLATE)
+        for(var step:editor.steps())if(eligible(step) || step.kind().producesProjectImages() || step.kind()==Workflow.Kind.HCS_PLATE)
             types.add(WorkflowRun.adapter(step.kind()));
         for(var type:types){
             var file=Path.of(type.getProtectionDomain().getCodeSource().getLocation().toURI());
@@ -184,6 +184,68 @@ final class RunMemory {
         private boolean shared;
         private List<ProjectImageEntry<BufferedImage>> images;
         private String lastStamp;
+        private Path lastFolder;
+        private final Map<String,RunImages> restoredImages=new HashMap<>(),savedImages=new HashMap<>();
+        private final Map<String,String> temporaryKeys=new HashMap<>();
+        String reason="No verified previous run";
+
+        private String imageKey(Workflow.Step step)throws Exception{
+            var value=new StringBuilder(key(graph,step));
+            for(var id:graph.upstreamIds(step.id())){
+                var config=graph.step(id).settings();
+                for(var field:List.of("weights","model","python")){
+                    if(!config.has(field)||!config.get(field).isJsonPrimitive())continue;
+                    var path=Path.of(config.get(field).getAsString());
+                    if(path.isAbsolute()){
+                        try(var files=Files.walk(path)){
+                            for(var p:files.sorted().toList())value.append(p).append(Files.size(p)).append(Files.getLastModifiedTime(p));
+                        }
+                    }
+                }
+            }
+            return hash(value.toString());
+        }
+        private String inputs(List<ProjectImageEntry<BufferedImage>> input)throws Exception{
+            if(input.stream().allMatch(e->temporaryKeys.containsKey(e.getID())))
+                return hash(input.stream().map(e->temporaryKeys.get(e.getID())).toList().toString());
+            return stamp(input,List.of());
+        }
+        private boolean safe(Workflow.Step step){
+            return graph.upstreamIds(step.id()).stream().map(graph::step).allMatch(s->!s.bypass() &&
+                    (s.kind().isSource()&&!s.importsHcsCells() || s.kind().producesProjectImages() || s.kind()==Workflow.Kind.IMAGE_CHECK));
+        }
+        List<ProjectImageEntry<BufferedImage>> restoreImage(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> in,
+                Path folder,qupath.lib.gui.QuPathGUI gui,java.util.function.BooleanSupplier stop)throws Exception{
+            var item=restoredImages.get(step.id());
+            if(item==null)return null;
+            if(!safe(step)){reason="Upstream edits require a fresh image";return null;}
+            try{
+                if(!item.key().equals(imageKey(step)) || !item.inputs().equals(inputs(in))){
+                    reason="Input, model or settings changed";return null;
+                }
+                var result=item.restore(gui,entries(),lastFolder.resolve(step.id()),folder,stop);
+                reason=result==null?"Previous pixels changed":"Verified pixels copied from "+lastFolder.getFileName();
+                return result;
+            }catch(java.util.concurrent.CancellationException e){throw e;}
+            catch(Exception unavailable){
+                if(Files.exists(folder))throw unavailable;
+                reason="Cached pixels unavailable";return null;
+            }
+        }
+        void rememberImage(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> in,List<ProjectImageEntry<BufferedImage>> out,
+                           Path folder,java.util.function.BooleanSupplier stop){
+            if(out.isEmpty() || !safe(step))return;
+            try{
+                String signature=inputs(in);
+                if(signature==null)return;
+                var record=RunImages.capture(imageKey(step),signature,folder,out,stop);
+                if(record==null)return;
+                savedImages.put(step.id(),record);
+                for(int i=0;i<out.size();i++)temporaryKeys.put(out.get(i).getID(),
+                        hash(record.key()+signature+record.items().get(i).stamp()+i));
+            }catch(java.util.concurrent.CancellationException e){throw e;}
+            catch(Exception ex){org.slf4j.LoggerFactory.getLogger(RunMemory.class).debug("Cannot index temporary output",ex);}
+        }
 
         Pass(Workflow graph, Project<BufferedImage> project,Workflow editor,String name){
             this.graph=graph;
@@ -221,6 +283,9 @@ final class RunMemory {
                 if(!hash(json).equals(parts[1]))return;
                 var index=Workflow.JSON.fromJson(json,Index.class);
                 if(index.version()!=1 || !runtime(editor).equals(index.runtime()))return;
+                lastFolder=run;
+                if(index.temporary()!=null)restoredImages.putAll(index.temporary());
+                reason="No reusable output for this step";
                 var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
                 for(var entry:entries().getImageList())catalog.put(entry.getID(),entry);
                 if(shared && index.stamp()!=null){
@@ -237,17 +302,17 @@ final class RunMemory {
                     }
                 }
             }catch(Exception e){
-                previous.clear();prior=null;
+                previous.clear();prior=null;restoredImages.clear();
                 org.slf4j.LoggerFactory.getLogger(RunMemory.class).debug("Cannot restore verified cache",e);
             }
         }
 
         void persist(Path run){
             try{
-                if(fresh.isEmpty() && (!shared || lastStamp==null || writes.isEmpty()))return;
+                if(fresh.isEmpty() && savedImages.isEmpty() && (!shared || lastStamp==null || writes.isEmpty()))return;
                 var entries=new TreeMap<String,Reference>();
                 fresh.forEach((id,e)->entries.put(id,new Reference(e.key(),ids(e.inputs()),ids(e.outputs()),e.stamp(),e.mutations())));
-                var index=new Index(1,runtime(editor),shared?ids(images):List.of(),shared?writes:Map.of(),shared?lastStamp:null,entries);
+                var index=new Index(1,runtime(editor),shared?ids(images):List.of(),shared?writes:Map.of(),shared?lastStamp:null,entries,savedImages);
                 String json=Workflow.JSON.toJson(index);
                 if(json.length()>8*1024*1024)return;
                 Files.writeString(run.resolve(INDEX),json,StandardOpenOption.CREATE_NEW);

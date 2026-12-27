@@ -20,8 +20,32 @@ final class WorkflowAudit {
     private final List<Input> rows=new ArrayList<>();
     private final BooleanSupplier stop;
     private double inputBytes,outputBytes,biggestPlane;
+    private final Map<String,ExportPlan> exports=new LinkedHashMap<>();
+    private static final class ExportPlan{
+        long inputs,tables,layers,stores;
+        double pixels,labels,csv;
+        boolean provisional;
+        void add(JsonObject cfg,Profile p,int weight,double area,ImageData<BufferedImage> data,Set<String> names,boolean changes){
+            inputs+=weight;
+            int masks=0;
+            if("true".equals(text(cfg,"annotations")))masks++;
+            if("true".equals(text(cfg,"detectionLabels")))masks++;
+            layers+=(long)weight*masks;tables+=(long)weight*masks;
+            boolean image="true".equals(text(cfg,"images"));
+            stores+=(long)weight*(image?1:masks);
+            if(image)pixels+=weight*area*4*p.z*p.t*p.channels.size();
+            labels+=weight*area*4*p.z*p.t*masks;
+            for(String key:List.of("annotationMeasurements","detectionMeasurements")){
+                if(!"true".equals(text(cfg,key)))continue;
+                tables+=weight;
+                int rows=key.startsWith("annotation")?data.getHierarchy().getAnnotationObjects().size():data.getHierarchy().getDetectionObjects().size();
+                if(changes || rows==0)provisional=true;
+                else csv+=weight*(double)rows*(100+names.size()*16);
+            }
+        }
+    }
     private long free;
-    private int unreadable;
+    private int unreadable,fieldCount;
     private WorkflowAudit(BooleanSupplier stop){this.stop=stop;}
 
     static JsonObject inspect(Workflow graph, Project<BufferedImage> project, List<ProjectImageEntry<BufferedImage>> entries,
@@ -32,6 +56,8 @@ final class WorkflowAudit {
                 "inputBytes",audit.inputBytes,"outputBytes",audit.outputBytes,"free",audit.free,
                 "maxHeap",Runtime.getRuntime().maxMemory(),"planeBytes",audit.biggestPlane)).getAsJsonObject();
         state.addProperty("status","Complete");
+        state.addProperty("fieldCount",audit.fieldCount);
+        state.add("exports",JSON.toJsonTree(audit.exports));
         return state;
     }
     private static String text(JsonObject obj,String key){
@@ -76,6 +102,14 @@ final class WorkflowAudit {
                     if(!path.isBlank() && Path.of(path).isAbsolute() && !Files.isReadable(Path.of(path)))
                         common.add(new Finding("error",id,"Cannot read "+key+" · "+path));
                 }
+                if(step.kind()==Kind.HCS_PLATE_QUALITY && !graph.has(Kind.HCS_PLATE) && !entries.isEmpty() &&
+                        entries.stream().noneMatch(e->e.getMetadata().containsKey("HCS well")))
+                    common.add(new Finding("warning",id,"No HCS position metadata. Choose original plate fields for Plate Quality."));
+                if(step.kind()==Kind.ANALYSIS && (text(cfg,"script").isBlank() ||
+                        cfg.has("scriptName")&&!text(cfg,"scriptName").toLowerCase(Locale.ROOT).matches(".+[.](py|r|groovy)")))
+                    common.add(new Finding("error",id,"Choose a non-empty Python, R or Groovy script."));
+                if(step.kind()==Kind.PIXELS && "CURRENT_SELECTION".equals(text(cfg,"region")))
+                    common.add(new Finding("warning",id,"Current selection requires an open viewer and selected regions for each input."));
                 if(step.kind()==Kind.GROOVY||step.kind()==Kind.ANALYSIS)
                     common.add(new Finding("note",id,"Review the script and its file access before execution."));
                 if(step.kind()==Kind.OMERO_RESULTS)
@@ -94,18 +128,30 @@ final class WorkflowAudit {
                 for(var entry:entries){
                     WorkflowImageSettings.check(stop);
                     progress.accept("Reading "+entry.getImageName());
-                    try{inspectImage(graph,steps,entry.getImageName(),entry.readImageData());}
+                    try{inspectImage(graph,steps,entry.getImageName(),entry.readImageData(),1);}
                     catch(Exception ex){unreadable(source,entry.getImageName(),ex);}
                 }
             }else{
                 common.add(new Finding("note",source.id(),"HCS checks sample the first readable field of each selected well. Run Plate Quality for full coverage."));
+                Map<?,?> counts=null;
+                try{
+                    counts=(Map<?,?>)WorkflowRun.adapter(source.kind()).getMethod("fieldCounts",JsonObject.class,BooleanSupplier.class)
+                            .invoke(null,source.adapterSettings(),stop);
+                }catch(Exception ex){
+                    common.add(new Finding("warning",source.id(),"Field counts unavailable. Storage covers examples only. Check CI HCS 0.1.21 or later."));
+                }
                 for(String well:wells(source)){
+                    int weight=counts==null?1:counts.get(well) instanceof Number n?n.intValue():0;
+                    if(weight<1){
+                        common.add(new Finding("error",source.id(),"No available fields in selected well "+well));continue;
+                    }
+                    if(counts!=null)fieldCount+=weight;
                     WorkflowImageSettings.check(stop);
                     progress.accept("Reading well "+well);
                     var settings=source.settings().deepCopy();
                     for(var row:settings.getAsJsonObject("wells").entrySet())
                         row.getValue().getAsJsonObject().addProperty("selected",row.getKey().equals(well));
-                    try{inspectImage(graph,steps,"Well "+well,WorkflowRun.hcsExample(new Step(source.id(),source.kind(),0,0,settings)));}
+                    try{inspectImage(graph,steps,"Well "+well+(counts==null?"":" · "+weight+" fields"),WorkflowRun.hcsExample(new Step(source.id(),source.kind(),0,0,settings)),weight);}
                     catch(Exception ex){unreadable(source,well,ex);}
                 }
             }
@@ -121,7 +167,7 @@ final class WorkflowAudit {
         WorkflowImageSettings.check(stop);unreadable++;
         rows.add(new Input(name,"Unavailable",List.of(new Finding("error",source.id(),reason(e)))));
     }
-    private void inspectImage(Workflow graph,List<Step> steps,String name,ImageData<BufferedImage> data)throws Exception {
+    private void inspectImage(Workflow graph,List<Step> steps,String name,ImageData<BufferedImage> data,int weight)throws Exception {
         try(var server=data.getServer()){
             var findings=new ArrayList<Finding>();
             var cal=server.getPixelCalibration();
@@ -133,7 +179,7 @@ final class WorkflowAudit {
             var original=new Profile(channels,server.nZSlices(),server.nTimepoints(),valid,clock,true);
             double pixels=(double)server.getWidth()*server.getHeight();
             biggestPlane=Math.max(biggestPlane,pixels*channels.size()*4);
-            inputBytes+=pixels*channels.size()*original.z*original.t*server.getPixelType().getBytesPerPixel();
+            inputBytes+=weight*pixels*channels.size()*original.z*original.t*server.getPixelType().getBytesPerPixel();
             var routed=new HashMap<String,Set<Profile>>();
             var names=new HashSet<String>();
             for(var obj:data.getHierarchy().getFlattenedObjectList(null))names.addAll(obj.getMeasurementList().getNames());
@@ -147,10 +193,28 @@ final class WorkflowAudit {
                 for(var profile:inputs) {
                     if(step.bypass()||step.needsSettings()){outputs.add(profile);continue;}
                     try{
+                        if(step.kind()==Kind.IMAGE_PREPARATION && "ANNOTATIONS".equals(text(step.settings(),"crop"))){
+                            String wanted=text(step.settings(),"annotationClass").strip();
+                            boolean exists=data.getHierarchy().getAnnotationObjects().stream().anyMatch(a->a.getROI()!=null &&
+                                    a.getROI().isArea() && (wanted.isBlank() || wanted.equals(Objects.toString(a.getPathClass(),""))));
+                            boolean dynamic=graph.upstreamIds(step.id()).stream().map(graph::step).anyMatch(s->!s.bypass() &&
+                                    (s.kind()==Kind.PIXELS || s.kind()==Kind.GROOVY || s.kind()==Kind.FILTER_OBJECTS ||
+                                     s.kind()==Kind.WATERSHED || s.importsHcsCells() || s.kind()==Kind.SEGMENTATION));
+                            if(!exists || !profile.original) findings.add(new Finding(dynamic||exists?"warning":"error",step.id(),
+                                    (dynamic||exists?"Verify upstream crop annotations":"No matching area annotations")+
+                                    (wanted.isEmpty()?"":" · "+wanted)));
+                        }
                         var out=check(step,profile,server,findings,names);
                         outputs.add(out);
-                        if(step.kind().producesProjectImages() || step.kind()==Kind.EXPORT && "true".equals(text(step.settings(),"images")))
-                            outputBytes+=pixels*4*out.z*out.t*out.channels.size();
+                        if(step.kind().producesProjectImages())outputBytes+=weight*pixels*4*out.z*out.t*out.channels.size();
+                        if(step.kind()==Kind.EXPORT){
+                            var plan=exports.computeIfAbsent(step.id(),k->new ExportPlan());
+                            boolean changes=graph.upstreamIds(step.id()).stream().map(graph::step)
+                                    .anyMatch(s->s.kind().outputs().contains(Port.OBJECTS)||s.kind().producesProjectImages());
+                            double before=plan.pixels+plan.labels+plan.csv;
+                            plan.add(step.settings(),out,weight,pixels,data,names,changes);
+                            outputBytes+=plan.pixels+plan.labels+plan.csv-before;
+                        }
                     }catch(Exception ex){findings.add(new Finding("error",step.id(),reason(ex)));outputs.add(profile);}
                 }
                 routed.put(step.id(),outputs);
@@ -164,13 +228,20 @@ final class WorkflowAudit {
 
     private Profile check(Step step,Profile p,ImageServer<BufferedImage> server,List<Finding> issues,Set<String> names)throws Exception {
         var cfg=step.settings();String id=step.id();
-        var channels=p.channels;int z=p.z;boolean xy=p.calibrated,clock=p.timed;
+        var channels=p.channels;int z=p.z;boolean xy=p.calibrated,clock=p.timed;int times=p.t;
         switch(step.kind()){
             case IMAGE_CHECK -> {
                 if(p.original){
                     for(String result:WorkflowImageCheck.preview(server,cfg,stop))
                         issues.add(new Finding(result.startsWith("STOP")?"error":"warning",id,result));
-                }else issues.add(new Finding("note",id,"Quality check uses a derived image. Test this branch to evaluate saturation."));
+                }else{
+                    var level="STOP".equals(text(cfg,"onFailure"))?"error":"warning";
+                    if(cfg.get("channels") instanceof JsonArray required)for(var c:required)
+                        if(Collections.frequency(channels,c.getAsString())!=1)
+                            issues.add(new Finding(level,id,"Missing or ambiguous channel · "+c.getAsString()));
+                    if("true".equals(text(cfg,"calibration"))&&!xy)issues.add(new Finding(level,id,"No valid XY calibration."));
+                    if("true".equals(text(cfg,"saturation")))issues.add(new Finding("note",id,"Test this derived image to evaluate saturation."));
+                }
             }
             case CALIBRATION -> {
                 double x=cfg.get("x").getAsDouble(),y=cfg.get("y").getAsDouble();
@@ -192,8 +263,15 @@ final class WorkflowAudit {
             case UNMIX, DENOISE -> {
                 if(cfg.get("channels") instanceof JsonArray requested)for(var c:requested)
                     if(c.getAsInt()<0 || c.getAsInt()>=channels.size())issues.add(new Finding("error",id,"Unavailable channel "+(c.getAsInt()+1)));
+                if(step.kind()==Kind.DENOISE && "true".equals(text(cfg,"maxZ")))z=1;
                 if(step.kind()==Kind.UNMIX && "PERCENTILE".equals(text(cfg,"background")))
                     issues.add(new Finding("note",id,"Check that the fit plane contains dark background pixels."));
+            }
+            case EXTRA_MEASUREMENTS -> {
+                if("true".equals(text(cfg,"colocalization"))&&channels.size()<2)
+                    issues.add(new Finding("error",id,"Colocalization requires at least two channels."));
+                if("true".equals(text(cfg,"spatial"))&&!xy)
+                    issues.add(new Finding("error",id,"Spatial measurements require XY calibration."));
             }
             case SEGMENTATION -> {
                 if(cfg.get("channels") instanceof JsonObject bands)for(var c:bands.entrySet())if(c.getValue() instanceof JsonObject band){
@@ -231,11 +309,17 @@ final class WorkflowAudit {
                 if(!channel.isEmpty()&&!channels.contains(channel))issues.add(new Finding("warning",id,"Check channel · "+channel));
             }
             case DECONVOLVE -> {
+                int start=cfg.has("timeStart")?cfg.get("timeStart").getAsInt():1;
+                int end=cfg.has("timeStop")?cfg.get("timeStop").getAsInt():0;
+                int stride=cfg.has("timeStep")?cfg.get("timeStep").getAsInt():1;
+                if(end==0)end=times;
+                if(start<1 || start>times || end<start || stride<1)issues.add(new Finding("error",id,"Check the deconvolution time range."));
+                else times=1+(Math.min(end,times)-start)/stride;
                 if(!xy&&!cfg.has("pixelSizeXy"))issues.add(new Finding("warning",id,"Set XY spacing for the PSF."));
                 if(z>1&&!server.getPixelCalibration().hasZSpacingMicrons()&&!cfg.has("pixelSizeZ"))issues.add(new Finding("warning",id,"Verify Z spacing for the PSF."));
             }
             default -> {}
         }
-        return new Profile(channels,z,p.t,xy,clock,p.original&&!step.kind().producesProjectImages()&&step.kind()!=Kind.CALIBRATION);
+        return new Profile(channels,z,times,xy,clock,p.original&&!step.kind().producesProjectImages()&&step.kind()!=Kind.CALIBRATION);
     }
 }

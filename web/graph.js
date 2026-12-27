@@ -1161,10 +1161,84 @@ function pair(key,value){
   const row=element('div','kv');
   row.append(element('span','',key),element('b','',String(value)));return row;
 }
+function quantity(n){
+  return Number(n).toLocaleString('en-US');
+}
+function timingPanel(target,m){
+  if(!m)return;
+  target.append(titleBox(runView()?'Run details':model.historical?'Saved run':'Last saved run'));
+  const box=element('div','run-facts');
+  for(const [key,label] of Object.entries({received:'Input images',images:'Output images',objects:'Objects',columns:'Measurement columns',results:'Result files',files:'Files on disk',emptyFrames:'Frames without detections'})){
+    if(m[key]!=null)box.append(pair(label,quantity(m[key])));
+  }
+  if(m.bytes)box.append(pair('On disk',bytes(m.bytes)));
+  if(m.archiveBytes)box.append(pair('Result archive',bytes(m.archiveBytes)));
+  if(m.seconds!=null)box.append(pair('Elapsed',duration(m.seconds)));
+  target.append(box);
+  if(m.reuse)target.append(element('p','step-detail',m.reuse));
+  if(m.objects===0)target.append(element('p','check-note','No objects were recorded for this step. Check the input and selection.'));
+  if(m.note)target.append(element('p','check-note',m.note));
+  if(m.otherBranches)target.append(element('p','check-note','This step combines different image sets. Check which branch supplied each input.'));
+  if(m.tracks){
+    target.append(titleBox('Track quality'));
+    for(const [key,label] of Object.entries({tracks:'Tracks',short:'Short (≤3 frames)',gaps:'Gaps',early:'Early ends',jumps:'Large jumps'}))
+      target.append(pair(label,quantity(m.tracks[key])));
+    target.append(element('p','step-detail','See Track quality in Results for track IDs, frames and jump thresholds. Early ends exclude divisions.'));
+  }
+  if(m.spectral){
+    target.append(titleBox('Spectral validation'));
+    const fmt=v=>v==null?'—':Number(v).toFixed(3);
+    for(const test of m.spectral.slice(0,8)){
+      const info=element('details','qc-detail');
+      info.open=m.spectral.length<=2;
+      info.append(element('summary','',test.source+' → '+test.target),element('p','mono',test.file),
+       pair('Slope before → after',fmt(test.slopeBefore)+' → '+fmt(test.slopeAfter)),
+       pair('Offsets',fmt(test.backgroundSource)+' / '+fmt(test.backgroundTarget)),
+       pair('Target clipped',fmt(test.clippedPercent)+'%'),pair('Pixels',quantity(test.pixels)));
+      target.append(info);
+    }
+    target.append(element('p','step-detail','Fit plane, up to 8 pairs. A slope can reflect real co-localization. Full data in the unmixing JSON.'));
+  }
+  if(m.seconds>0){
+    target.append(titleBox('Time by phase'));
+    const bar=element('div','time-meter');
+    target.append(bar);
+    let accounted=0;
+    for(const [k,v,color] of [['read','Open input','#70c1ec'],['processing','Processing','#42ba98'],['measure','Measurements','#dfac48'],['write','Write / stream','#c884dd'],['other','Other','#879e9c']]){
+      const seconds=k==='other'?Math.max(0,m.seconds-accounted):m[k];
+      if(!(seconds>0))continue;
+      accounted+=seconds;
+      const strip=element('span');strip.style.width=(100*seconds/m.seconds)+'%';strip.style.background=color;
+      bar.append(strip);
+      const item=pair(v,duration(seconds));item.style.borderLeft='3px solid '+color;item.style.paddingLeft='7px';
+      target.append(item);
+    }
+    target.append(element('p','step-detail','Processing includes any reading, measurement and writing the adapter does not time separately. Other includes workflow overhead.'));
+  }
+}
+function duration(sec){return sec<1?Math.round(sec*1000)+' ms':sec.toFixed(2)+' s';}
+function exportPlan(target,n){
+  target.append(titleBox('Export preview'));
+  const config=model.inspector||{};
+  for(const [k,v] of Object.entries({images:'OME-Zarr pixels',annotations:'Annotation labels + index CSV',detectionLabels:'Detection labels + index CSV',annotationMeasurements:'annotation-measurements.csv',detectionMeasurements:'detection-measurements.csv'})){
+    if(Object.entries(config).some(([key,val])=>key.replace(/ /g,'').toLowerCase()===k.toLowerCase() && String(val)==='true'))target.append(element('p','export-choice',v));
+  }
+  target.append(element('p','export-choice','summary.json · workflow-run.json'));
+  const p=model.audit?.exports?.[n.id];
+  if(p){
+    target.append(pair('Input images ≈',quantity(p.inputs)),pair('Image stores ≈',quantity(p.stores)),pair('Label layers ≈',quantity(p.layers)),pair('CSV tables ≈',quantity(p.tables)),
+      pair('Uncompressed ≈',bytes(p.pixels+p.labels+p.csv)),pair('Project space free',bytes(model.audit.free)));
+    if(p.provisional)target.append(element('p','step-detail','CSV sizes depend on objects created during processing.'));
+  }
+  target.append(element('p','step-detail','Assumes 4 bytes per pixel or label, before compression and pyramids. Empty layers and tables may be omitted. Cropping can change the totals.'));
+  const button=action(model.auditing?'Checking…':'Estimate export',()=>command('check-inputs'),true);
+  button.disabled=running()||model.auditing;target.append(button);
+}
 function inspect(){
   const target=ui('inspector'), n=nodes.find(x=>x.id===model.selection);
   const state=runView();
-  const stamp=JSON.stringify([model.selection,model.key,model.inspector,state?.steps?.[model.selection],state?.state,model.imageCount]);
+  const metrics=state?.metrics||model.historicalMetrics||{};
+  const stamp=JSON.stringify([model.selection,model.key,model.inspector,state?.steps?.[model.selection],state?.state,model.imageCount,metrics,model.auditing,model.audit?.exports]);
   if(lastInspector===stamp)return;
   lastInspector=stamp;target.replaceChildren();
   if(!n){target.append(titleBox('Inspector'),element('p','','Select a step on the canvas to review its settings and connections.'));return;}
@@ -1183,6 +1257,8 @@ function inspect(){
   target.append(pair('Status',labelStatus(n)));
   const info=progressFor(n);
   if(info?.message)target.append(element('p','step-detail',info.message));
+  if(n.kind==='EXPORT')exportPlan(target,n);
+  timingPanel(target,metrics[n.id]);
   for(const problem of n.issues)target.append(element('p','check-note',problem.message));
   for(const output of [false,true]){
     target.append(titleBox(output?'Outputs':'Inputs'));
@@ -1199,6 +1275,16 @@ function inspect(){
         const id=output?l.target:l.source;
         const dest=nodes.find(v=>v.id===id);
         list.append(action(dest.label+' · '+dest.id,()=>locate(dest)));
+        const counts=metrics[l.source];
+        if(counts){
+          const imgs=kind==='OBJECTS'?(counts.objectImages??counts.images):counts.images;
+          const values=kind==='RESULTS'?[counts.results==null?'':quantity(counts.results)+' result files']:
+            [imgs==null?'':quantity(imgs)+(imgs===1?' image':' images'),kind!=='IMAGES'&&counts.objects!=null?quantity(counts.objects)+' objects':'',
+             kind==='MEASUREMENTS'&&counts.columns!=null?quantity(counts.columns)+' columns':''];
+          const delta=metrics[l.target]?.otherBranches?.[l.source];
+          if(delta)values.push(quantity(delta)+' more via other inputs');
+          list.append(element('div','route-count',values.filter(Boolean).join(' · ')));
+        }
       }
       label.append(list);target.append(label);
     }
@@ -1238,9 +1324,10 @@ function review(){
   lastReview=stamp;pane.replaceChildren();
   if(!report){pane.append(element('p','','Read saved image metadata and model paths. Sample saturation where requested. No changes are written.'));return;}
   if(!report.rows){pane.append(element('p','step-detail',report.status));return;}
+  if(report.fieldCount)pane.append(pair('Planned fields',report.fieldCount),element('p','step-detail','Volumes use the dimensions of one representative field per well, weighted by the selected fields and replicates.'));
   const concerns=report.rows.filter(row=>row.findings.some(f=>f.level!=='note'));
   pane.append(pair('Checked',report.rows.length),pair('Images to review',concerns.length),pair('Uncompressed input',bytes(report.inputBytes)),pair('Image outputs ≈',bytes(report.outputBytes)),pair('Project space free',bytes(report.free)),pair('Largest plane · float',bytes(report.planeBytes)),pair('Java heap limit',bytes(report.maxHeap)));
-  pane.append(element('p','','Estimates exclude temporary files, compression, pyramids, labels and models. GPU requirements depend on the backend.'));
+  pane.append(element('p','','Estimates exclude temporary files, compression, pyramids and models. Labels use 4 bytes per pixel. GPU requirements depend on the backend.'));
   for(const issue of report.common)pane.append(issueRow(issue));
   const list=element('div','audit-list');
   const filter=element('input');filter.type='search';filter.placeholder='Filter by image or issue…';

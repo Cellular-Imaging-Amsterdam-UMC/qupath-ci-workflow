@@ -70,6 +70,7 @@ public final class WorkflowWindow {
     private WorkflowTrial trial;
     private Thread auditor;
     private JsonObject audit;
+    private JsonObject historicalMetrics;
     private boolean trialPanel;
     private boolean trialStale;
     private long editorVersion;
@@ -490,6 +491,7 @@ public final class WorkflowWindow {
 
     private void replace(Workflow next, String filename,Path snapshot) {
         viewedRun=snapshot;
+        historicalMetrics=null;
         resetReview();
         editorVersion++;
         resetMetadata();
@@ -513,6 +515,7 @@ public final class WorkflowWindow {
         var previews=new PreviewSeries(next,this::render);
         restored=previews;
         Thread.ofVirtual().name("ci-workflow-archives").start(()->{
+            var metrics=snapshot==null?RunStats.latest(path,filename,next):RunStats.load(snapshot);
             var results=new HashMap<String,java.nio.file.Path>();
             var thumbs=new HashMap<String,Path>();
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
@@ -551,6 +554,7 @@ public final class WorkflowWindow {
             }
             Platform.runLater(()->{
                 if(project!=gui.getProject()||restored!=previews||active!=null)return;
+                historicalMetrics=next.equals(workflow)?metrics:null;
                 previousAnalysis.putAll(results);
                 if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
@@ -809,6 +813,7 @@ public final class WorkflowWindow {
         if(undo.size()>60) undo.removeLast();
         redo.clear();
         if(!next.links().equals(workflow.links()) || !next.steps().equals(workflow.steps()))cancelAudit();
+        if(!next.links().equals(workflow.links())||!next.steps().equals(workflow.steps()))historicalMetrics=null;
         workflow=next;
         dirty=!workflow.equals(baseline);
         refreshSteps(id);
@@ -1038,6 +1043,7 @@ public final class WorkflowWindow {
         var entry = images.isEmpty() ? null : images.getFirst();
         var previousInputs = active != null && step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
                 ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
+        if(active!=null && !active.sameSelection(images))previousInputs=List.of();
         if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && previousInputs.isEmpty() && upstreamHcs(id) == null)
             previousInputs = List.copyOf(images);
         var project = project();
@@ -1417,7 +1423,7 @@ public final class WorkflowWindow {
 
     private void rerunAnalysis() {
         var previous = active;
-        if (previous == null || !previous.canRerunAnalysis(workflow))
+        if (previous == null || !previous.sameSelection(images) || !previous.canRerunAnalysis(workflow))
             throw new IllegalStateException("Configure Interactive Analysis after a workflow run with measurements.");
         var next=new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
                 List.of(), this::updateProgress, previous);
@@ -1472,7 +1478,11 @@ public final class WorkflowWindow {
         back.setDisable(isRunning()||undo.isEmpty());
         forward.setDisable(isRunning()||redo.isEmpty());
         reuse.setDisable(isRunning());
-        rerunAnalysis.setDisable(trialPanel || testing() || active == null || !active.canRerunAnalysis(workflow));
+        boolean inputsMatch=active!=null && active.sameSelection(images) && active.canRerunAnalysis(workflow);
+        rerunAnalysis.setDisable(trialPanel || testing() || !inputsMatch);
+        if(!isRunning())rerunAnalysis.getTooltip().setText(inputsMatch?
+                "Reuse saved measurements. Run and first inputs:\n"+active.analysisScope():
+                "Run the current inputs and upstream settings first, then configure Interactive Analysis.");
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
         var ports = new HashMap<String,EnumSet<Workflow.Port>>();
@@ -1551,6 +1561,7 @@ public final class WorkflowWindow {
         data.addProperty("imageCount", images.size());
         if (active != null) data.add("run", active.snapshot());
         else {
+            if(historicalMetrics!=null)data.add("historicalMetrics",historicalMetrics);
             data.add("previousAnalysis",Workflow.JSON.toJsonTree(previousAnalysis.keySet()));
             data.addProperty("edited",dirty);
         }

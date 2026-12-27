@@ -88,11 +88,17 @@ final class WorkflowImageObjects {
             WorkflowImageSettings.check(cancelled);
             var entry = entries.get(i);
             progress.accept((double) i / entries.size(), entry.getImageName() + " · " + operation);
+            long begin=System.nanoTime();
             var data = entry.readImageData();
             try (var server = data.getServer()) {
+                RunStats.elapsed("read",begin);
+                long measured=System.nanoTime();
                 var result = processor.apply(data);
+                if(operation.contains("measur"))RunStats.elapsed("measure",measured);
+                long saved=System.nanoTime();
                 WorkflowImageSettings.check(cancelled);
                 if (result.changed()) saveObjects(gui, project, entry, data, operation, cancelled);
+                RunStats.elapsed("write",saved);
                 var item = new LinkedHashMap<String, Object>();
                 item.put("imageId", entry.getID());
                 item.put("image", entry.getImageName());

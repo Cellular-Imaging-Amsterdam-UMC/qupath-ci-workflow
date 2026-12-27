@@ -70,6 +70,7 @@ final class AnimationRecord {
                 String type=step.settings().get("objectType").getAsString();
                 if(type.equals("DETECTIONS")&&!obj.isDetection() || type.equals("ANNOTATIONS")&&!obj.isAnnotation())continue;
             }
+            RunStats.count(obj);
             var type=obj.getPathClass();
             String label=type==null?(obj.isDetection()?"Detection":"Annotation"):type.toString();
             classes.merge(label,1,Integer::sum);
@@ -153,6 +154,12 @@ final class AnimationRecord {
                     if(parent>=0&&parent<parents.size())origin.put(id,origin.getOrDefault(parents.get(parent).getID(),parents.get(parent).getID()));
                 }
                 String layer="";
+                if(!step.bypass() && (step.kind()==Kind.TRACKASTRA || step.importsHcsCells() || hasLayer(step)&&remaining<=0) && entry.hasImageData()){
+                    for(var o:entry.readHierarchy().getFlattenedObjectList(null))
+                        if((step.kind()!=Kind.SEGMENTATION||step.id().equals(o.getMetadata().get("CI Workflow step")))
+                                && (step.kind()!=Kind.TRACKASTRA || o.isDetection() && o.getMeasurementList().containsKey("Tracking: Track ID")))
+                            RunStats.count(o);
+                }
                 if(!step.bypass() && hasLayer(step) && remaining>0 && entry.hasImageData()){
                     try{
                         var data=GSON.toJson(layer(entry,step)).getBytes(java.nio.charset.StandardCharsets.UTF_8);

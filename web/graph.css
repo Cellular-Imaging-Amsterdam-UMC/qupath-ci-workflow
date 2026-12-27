@@ -321,3 +321,10 @@ aside{padding-right:21px}
 #switcher button.has-warnings{color:var(--warn)}
 #trial .test-recap{overflow-wrap:anywhere}
 body[data-panel=trial] .preview small{background:#176d64;color:white}
+
+.run-facts{background:rgba(38,161,136,.09);padding:3px 10px;border-radius:8px}
+.route-count{font-size:11px;line-height:1.45;color:var(--muted);margin:0 0 7px;overflow-wrap:anywhere}
+.time-meter{display:flex;height:8px;overflow:hidden;border-radius:6px;margin:6px 0 10px}
+.qc-detail{padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
+.qc-detail summary{cursor:pointer;overflow-wrap:anywhere}
+.export-choice{margin:4px 0;font-size:12px;border-left:3px solid #35b398;padding-left:8px;overflow-wrap:anywhere}
