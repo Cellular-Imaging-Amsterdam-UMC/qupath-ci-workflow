@@ -42,6 +42,8 @@ def verify(player, browser):
             well = key.split("/")[0]
             page.locator(f'[data-well="{well}"]').click()
             if page.locator("#fieldPicker").is_visible():
+                assert page.evaluate("""Array.from(document.querySelectorAll('.fieldChoice')).every(b=>
+                    b.lastElementChild.getBoundingClientRect().bottom<=b.getBoundingClientRect().bottom+1)""")
                 page.locator(f'[data-key="{key}"]').click()
             for _ in range(100):
                 page.wait_for_timeout(40)

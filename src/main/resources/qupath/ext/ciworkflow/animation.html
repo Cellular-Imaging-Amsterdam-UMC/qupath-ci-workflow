@@ -128,9 +128,9 @@ dialog{max-height:86dvh}
 .fieldHeading{padding:18px 22px 10px;border-bottom:1px solid var(--line);background:#10242a}
 #pickerTitle{font-size:clamp(20px,3vw,26px)}
 #pickerCount{font-size:14px;color:#bfd0d1}
-#fieldGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:12px;padding:18px;overflow:auto;overscroll-behavior:contain}
-.fieldChoice{padding:0;gap:0;flex-direction:column;overflow:hidden;background:#142b31;color:#c5f6e5;scroll-margin:10px}
-.fieldChoice img,.fieldChoice .missing{width:100%;aspect-ratio:1.28;object-fit:contain;background:#050d10;display:block}
+#fieldGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));grid-auto-rows:max-content;align-content:start;min-height:0;gap:12px;padding:18px;overflow:auto;overscroll-behavior:contain}
+.fieldChoice{padding:0;gap:0;flex-direction:column;overflow:hidden;min-height:max-content;background:#142b31;color:#c5f6e5;scroll-margin:10px}
+.fieldChoice img,.fieldChoice .missing{width:100%;flex:none;aspect-ratio:1.28;object-fit:contain;background:#050d10;display:block}
 .fieldChoice span{padding:8px;font-size:14px}
 .fieldChoice[aria-pressed=true]{border:2px solid #ffc175;color:#ffce90}
 .fieldChoice:hover{border-color:var(--mint);background:#20524b}
