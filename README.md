@@ -241,7 +241,9 @@ Open the HTML file in a current desktop browser. It contains all media. Play, pa
 * Plots, movies and table excerpts can describe the entire batch. They are labelled separately from the selected input. Disable those options if needed. Inspect image names, labels, table contents, credits and plots for sensitive data. This export does not anonymise research data. The media budget is 110 MB before Base64 encoding.
 * Suggested pseudocode uses local pattern matching. Review conditional logic, names and assumptions against the actual script. A script with no recognised operations gets a generic outline. No external model is contacted.
 
-The regression test in `tools/AnimationTest.java` uses an isolated two-image project. Compile with the QuPath libraries and CI Workflow JAR and run with assertions enabled to check selection, cancellation, safe serialization and earlier run support.
+The default longest side is 1440 pixels. Smaller input frames keep their native dimensions. **Plate overview and template** adds two opening scenes for an HCS field. The first uses one representative thumbnail per recorded well of that plate and replicate. The second shows the saved condition codes. Point to or select a well to inspect it. The amber outline identifies the replay well. Clear the checkbox to exclude the plate map and the other well thumbnails. This does not filter analysis results. A different replay input never reruns a step.
+
+Use `tools/test_animation_player.py` with Playwright and exported HTML files to reproduce the first-frame timing edge case and test replay and plate navigation. The regression test in `tools/AnimationTest.java` uses an isolated two-image project. Compile with the QuPath libraries and CI Workflow JAR and run with assertions enabled to check selection, cancellation, safe serialization and earlier run support.
 
 ## Headless workflow
 

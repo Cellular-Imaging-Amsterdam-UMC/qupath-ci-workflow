@@ -98,6 +98,24 @@ dialog{max-height:86dvh}
 #jump{max-width:20vw}
 @media(max-width:850px){h1{max-width:50vw}aside{gap:9px}#jump{max-width:42vw}#code{justify-content:start}#data{justify-content:start}#info,#full{padding:6px 8px}.clock{order:0}#title{font-size:21px}}
 @media(max-width:500px){#jump{width:100%;max-width:none;order:4}.clock{order:3}.transport{gap:6px}.buttons{gap:4px}#focus{font-size:13px;padding-inline:6px}#play{min-width:72px}#controls button{padding-inline:6px}#rate{max-width:69px}.tools{gap:4px}}
+
+#plateView{width:100%;height:100%;min-height:0;display:grid;grid-template-rows:minmax(0,1fr) auto;gap:12px;padding:14px;background:radial-gradient(ellipse at center,#1f363a,#08151b);position:absolute;inset:0}
+#plateGrid{align-self:center;justify-self:center;display:grid;gap:var(--gap);font-size:clamp(10px,1vw,13px);line-height:1;align-items:stretch;color:#b9d1cf}
+#plateGrid .axis{align-self:center;text-align:center;font-size:min(1em,var(--label))}
+#plateGrid .well{display:grid;place-items:center;min-height:0;min-width:0;padding:0;border:1px solid #284149;overflow:hidden;border-radius:22%;background:#16272e;line-height:1;color:#e5efee;font-size:var(--label);position:relative;font-weight:600}
+#plateGrid .well.recorded{border-color:#58968e;background:#123d3a}
+#plateGrid .well img{width:100%;height:100%;object-fit:contain;position:absolute;inset:0}
+#plateGrid .well.focus{outline:2px solid #ffc175;outline-offset:1px;z-index:1}
+#plateGrid .well:focus-visible,#plateGrid .well:hover{outline:2px solid #93ffdd;z-index:2}
+#plateGrid .well.assigned{color:var(--ink);background:var(--paint)}
+#plateGrid .well.muted{opacity:.55}
+#plateKey{display:flex;align-items:center;gap:8px 15px;justify-content:center;flex-wrap:wrap;font-size:12px;color:#d0dfdf}
+#plateKey span:before{content:"";display:inline-block;width:10px;height:10px;border:2px solid var(--key);border-radius:3px;margin-right:5px}
+#plateDetail{display:flex;align-items:center;gap:13px;border:1px solid #39565e;border-radius:12px;padding:10px 12px;background:#0d1920}
+#plateDetail img{height:76px;width:76px;object-fit:contain;border-radius:8px;background:#03090b}
+#plateDetail small{display:block;color:#abc2c4}
+#plateDetail strong{font-size:19px;color:#ffce90}
+@media(max-width:850px){#plateView{padding:5px;gap:6px}#plateKey{font-size:10px;gap:3px 8px}#plateDetail img{height:51px;width:51px}}
 </style></head>
 <body><main>
 <header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
@@ -106,12 +124,13 @@ dialog{max-height:86dvh}
 <div id="stage">
 <canvas id="canvas" aria-label="Image from this workflow"></canvas>
 <img id="plot" alt="" hidden>
+<div id="plateView" hidden><div id="plateGrid" aria-label="Plate wells"></div><div id="plateKey"></div></div>
 <div id="code" hidden></div><div id="data" hidden></div><div id="card" hidden></div>
 <div id="readout"><i></i><span id="time"></span></div>
 <div id="frameNav"><button id="prevFrame" title="Previous frame" aria-label="Previous frame">‹</button><button id="nextFrame" title="Next frame" aria-label="Next frame">›</button></div>
 <div id="controls"><button id="before" hidden>Show input</button><button id="view" hidden>Hide objects</button></div>
 </div>
-<aside><div><div class="kicker" id="step"></div><h2 id="title"></h2></div><p id="story"></p><div id="stats"></div><div id="legend"></div><div id="note"></div><div id="dots"></div></aside>
+<aside><div><div class="kicker" id="step"></div><h2 id="title"></h2></div><p id="story"></p><div id="plateDetail" hidden></div><div id="stats"></div><div id="legend"></div><div id="note"></div><div id="dots"></div></aside>
 </section>
 <div class="timeline"><span id="at">00:00</span><input id="seek" type="range" min="0" value="0" step="0.05" aria-label="Timeline"><span id="end"></span></div>
 <div class="transport" id="transport"><div class="buttons"><button id="back" title="Previous scene (←)" aria-label="Previous scene"><svg viewBox="0 0 24 24"><path d="M18 5 8 12l10 7zM5 5v14"/></svg></button><button id="play">Play</button><button id="next" title="Next scene (→)" aria-label="Next scene"><svg viewBox="0 0 24 24"><path d="m6 5 10 7-10 7zM19 5v14"/></svg></button><select id="rate" title="Playback speed" aria-label="Playback speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
@@ -287,6 +306,64 @@ function draw(s,f){
  $('time').textContent=labels.join('  ·  ')||'Image';
  $('prevFrame').disabled=f===0;$('nextFrame').disabled=f>=s.count-1;
 }
+function plateLayout(){
+ if($('plateView').hidden||!D.plate)return;
+ const grid=$('plateGrid'),plate=D.plate;
+ const x=plate.columns.length+1,y=plate.rows.length+1;
+ const r=$('plateView').getBoundingClientRect();
+ const gap=r.width<500?2:Math.min(7,Math.max(3,Math.floor(r.width/x*.14)));
+ const size=Math.max(2,Math.min(100,(r.width-32-gap*(x-1))/x,(r.height-$('plateKey').offsetHeight-44-gap*(y-1))/y));
+ grid.style.setProperty('--gap',gap+'px');
+ grid.style.setProperty('--label',Math.min(size*.4,16)+'px');
+ grid.style.gridTemplateColumns='repeat('+x+','+size+'px)';
+ grid.style.gridTemplateRows='repeat('+y+','+size+'px)';
+}
+new ResizeObserver(plateLayout).observe($('plateView'));
+function showPlate(template){
+ const p=D.plate, grid=$('plateGrid'),key=$('plateKey');
+ grid.replaceChildren();key.replaceChildren();
+ function colorKey(color,text){const l=tag('span',text);l.style.setProperty('--key',color);key.append(l)}
+ colorKey('#ffc175','Replay well');
+ if(template){colorKey('#71cfc0','Selected');colorKey('#52646b','Outside selection')}
+ else{colorKey('#58968e','Recorded');colorKey('#284149','No recorded field')}
+ function add(el,row,col){el.style.gridRow=row+2;el.style.gridColumn=col+2;grid.append(el)}
+ p.rows.forEach((v,i)=>add(tag('span',v,'axis'),i,-1));
+ p.columns.forEach((v,i)=>add(tag('span',v,'axis'),-1,i));
+ const selected=p.wells.find(w=>w.id===p.focus);
+ function detail(w){
+   const el=$('plateDetail');el.replaceChildren();
+   if(w.media>=0){const img=tag('img');img.src=D.media[w.media];img.alt='Well '+w.id;el.append(img)}
+   const caption=tag('div');
+   caption.append(tag('strong',w.id+' · '+(w.condition==='E'?'Unassigned':w.condition)),tag('small',w.fields+' recorded field'+(w.fields===1?'':'s')+(w.id===p.focus?' · Replay well':w.selected?' · Selected':' · Outside selection')));
+   el.append(caption)
+ }
+ for(const w of p.wells){
+   const cell=tag('button',null,'well');
+   cell.classList.toggle('recorded',w.fields>0);
+   cell.classList.toggle('focus',w.id===p.focus);
+   cell.title=w.id+' · '+w.condition+' · '+w.fields+' fields';cell.setAttribute('aria-label',cell.title);
+   if(template){
+     cell.classList.toggle('muted',!w.selected&&!w.fields);
+     if(w.condition!=='E'){
+       const hue=w.condition==='CTL'?158:(188+Number(w.condition.slice(1))*43)%360;
+       cell.classList.add('assigned');
+       cell.style.setProperty('--paint','hsl('+hue+', 44%, 28%)');
+       cell.style.setProperty('--ink','hsl('+hue+', 86%, 88%)');
+       cell.textContent=w.condition;
+     }else if(w.selected||w.fields)cell.textContent='E';
+   }else if(w.media>=0){
+     const img=tag('img');img.alt='';img.src=D.media[w.media];cell.append(img);
+   }else if(w.fields)cell.textContent='·';
+   cell.onclick=()=>{pause();detail(w)};
+   cell.onpointerenter=()=>detail(w);cell.onfocus=()=>detail(w);
+   add(cell,w.row,w.column);
+ }
+ detail(selected);plateLayout();
+ stats([[p.acquired,'Wells with recorded fields'],[p.fields,'Fields on this plate']]);
+ $('note').textContent=template?'CTL = control. C1, C2, … are condition codes. E = unassigned. The amber outline marks the replay well.':'One thumbnail per recorded well, first time point. The full image sequence follows the chosen field. A well without a recorded field can still contain data.';
+ $('story').textContent=p.plate+' · '+scenes[index].body;
+}
+
 function showScene(i){
  index=i;frame=line=-1;overlay=true;compare=false;stamp++;
  const s=scenes[i],n=nodes.get(s.step),kind=s.type;
@@ -302,6 +379,8 @@ function showScene(i){
  ctx.clearRect(0,0,$('canvas').width,$('canvas').height);
  $('plot').hidden=!(s.result&&['plot','image'].includes(kind));
  $('code').hidden=kind!=='code';$('data').hidden=kind!=='table';$('card').hidden=kind!=='note';
+ const isPlate=kind==='overview'||kind==='template';
+ $('plateView').hidden=$('plateDetail').hidden=!isPlate;
  const notes=[];
  if(n.category==='input')notes.push(D.input+' · '+D.date.slice(0,10)+'.');
  if(s.model)notes.push('Model · '+s.model+'.');
@@ -342,10 +421,11 @@ function showScene(i){
    $('story').textContent='Recorded workflow step';
  }
  $('note').textContent=notes.join(' ');
+ if(isPlate)showPlate(kind==='template');
  const same=scenes.map((item,k)=>item.step===s.step?k:-1).filter(k=>k>=0);
  if(same.length>1){
    for(const [j,k] of same.entries()){
-    const b=tag('button',(j+1)+' '+({code:'Script',movie:'Movie',table:'Table',plot:'Plot',image:'Image',note:'Step'}[scenes[k].type]));
+    const b=tag('button',(j+1)+' '+({overview:'Overview',template:'Template',code:'Script',movie:'Movie',table:'Table',plot:'Plot',image:'Image',note:'Step'}[scenes[k].type]));
     b.title=scenes[k].title;b.onclick=()=>jump(k);b.classList.toggle('on',i===k);$('dots').append(b);
     if(k===i)$('dots').scrollTop=b.offsetTop-$('dots').offsetTop;
    }
@@ -354,7 +434,8 @@ function showScene(i){
  $('pos').textContent='Scene '+(i+1)+' of '+scenes.length;
 }
 function render(){
- let i=scenes.findLastIndex(s=>s.start<=at);
+ at=Math.max(0,Math.min(total,at));
+ const i=scenes.findLastIndex(s=>s.start<=at);
  if(i!==index)showScene(i);
  const s=scenes[i],p=Math.min(.999999,(at-s.start)/s.duration);
  const same=scenes.filter(v=>v.step===s.step);
@@ -376,12 +457,14 @@ function pause(){playing=false;cancelAnimationFrame(animation);$('play').textCon
 function jump(i){if(i<0||i>=scenes.length)return;at=scenes[i].start;pause();render()}
 function tick(t){
  if(!playing)return;
- at=Math.min(total,at+Math.min(.25,(t-last)/1000)*Number($('rate').value));last=t;render();
+ // A frame timestamp can precede the click. Use the same clock for both samples.
+ const delta=last===null?0:Math.max(0,Math.min(.25,(t-last)/1000));
+ last=t;at+=delta*Number($('rate').value);render();
  if(at>=total)pause();else animation=requestAnimationFrame(tick)
 }
 function play(){
  if(playing){pause();return}
- if(at===total)at=0;playing=true;last=performance.now();$('play').textContent='Pause';animation=requestAnimationFrame(tick)
+ if(at===total)at=0;playing=true;last=null;$('play').textContent='Pause';animation=requestAnimationFrame(tick)
 }
 function stepFrame(d){
  const s=scenes[index];if(frame<0)return;
@@ -403,4 +486,6 @@ document.addEventListener('keydown',e=>{
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});
 render();
+// Gallery links opt in. Standalone files still open paused at the start.
+if(location.hash==='#play' && !document.hidden)play();
 </script></body></html>

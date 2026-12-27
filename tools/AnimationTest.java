@@ -5,6 +5,7 @@ import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CancellationException;
 import com.google.gson.JsonObject;
+import com.google.gson.JsonParser;
 import qupath.lib.images.ImageData;
 import qupath.lib.images.servers.ImageServers;
 import qupath.lib.projects.Projects;
@@ -65,6 +66,35 @@ public class AnimationTest {
         Files.delete(run.resolve("animation.zip"));
         var legacy=new AnimationRun(project,"Example",run);
         assert legacy.legacy && legacy.inputs.size()==1 && legacy.inputs.getFirst().ref().name().equals("Field 1");
+        // The chosen field changes the focus, never the plate-wide selection.
+        var plateDir=WorkflowRunDirectory.create(project.getPath(),"Plate",java.time.Instant.now());
+        var plateSettings=JsonParser.parseString("""
+                {"keepOutputInProject":true,"wells":{"A01":{"selected":true,"content":"CTL"},
+                "A02":{"selected":true,"content":"C1"},"A03":{"selected":false,"content":"E"}}}""").getAsJsonObject();
+        var plateStep=new Step("plate",Kind.HCS_PLATE,0,0,plateSettings);
+        var plateGraph=new Workflow(1,List.of(plateStep),List.of());
+        Files.writeString(plateDir.resolve("workflow.json"),JSON.toJson(plateGraph));
+        for(int i=0;i<2;i++){
+            entries.get(i).getMetadata().put("HCS plate","Example");
+            entries.get(i).getMetadata().put("HCS well","A0"+(i+1));
+        }
+        var plateRecord=new AnimationRecord();
+        plateRecord.start(plateDir);
+        plateRecord.capture(plateStep,entries,entries);
+        plateRecord.finish(Map.of(),true);
+        var plate=new AnimationRun(project,"Plate",plateDir);
+        for(int i=0;i<2;i++){
+            var chosen=plate.inputs.get(i);
+            var view=AnimationPlate.build(plate,chosen,new AnimationFrames(plate,1440,24,()->{},ignored->{}));
+            assert view.acquired()==2 && view.fields()==2 && view.wells().size()==3;
+            assert view.focus().equals("A0"+(i+1));
+            assert view.wells().stream().filter(w->w.media()>=0).count()==2;
+            assert view.wells().stream().filter(AnimationPlate.Well::selected).count()==2;
+            assert !view.wells().getLast().selected();
+        }
+        var single=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),false);
+        new AnimationExport(plate,plate.inputs.getFirst(),single,()->false,x->{}).write(result);
+        assert !Files.readString(result).contains("Field 1");
         System.out.println("ANIMATION_TEST_OK");
     }
 }

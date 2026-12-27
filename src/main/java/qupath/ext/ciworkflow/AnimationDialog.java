@@ -24,6 +24,7 @@ final class AnimationDialog {
     private final ComboBox<AnimationRun.Input> image=new ComboBox<>();
     private final TextField search=new TextField(),title=new TextField();
     private final TextArea credit=new TextArea();
+    private final CheckBox plate=new CheckBox("Plate overview and template");
     private final CheckBox results=new CheckBox("Plots, images and movies"),tables=new CheckBox("Table excerpts");
     private final ComboBox<Integer> resolution=new ComboBox<>(),frames=new ComboBox<>();
     private final Label status=new Label(),source=new Label(),scope=new Label();
@@ -78,11 +79,22 @@ final class AnimationDialog {
         search.textProperty().addListener((o,b,a)->filter());
         image.valueProperty().addListener((o,b,a)->{
             save.setDisable(a==null||exporting);
+            boolean hcs=a!=null&&current.graph.step(a.step()).kind()==Workflow.Kind.HCS_PLATE;
+            plate.setVisible(hcs);
+            if(a!=null)scope.setText((hcs?"Overview includes other wells. ":"")+
+                    (hcs||current.inputs.size()>1?"The chosen input changes the replay only. Analysis results keep their original scope. ":"")+
+                    "Check image names and results before sharing. Original scripts are excluded.");
             var entry=a==null?null:current.entry(a.ref());
             cite.setDisable(entry==null||entry.getDescription()==null||entry.getDescription().isBlank());
             if(a!=null)open.setVisible(false);
         });
-        resolution.getItems().addAll(640,960,1440,2048);resolution.setValue(960);
+        resolution.getItems().addAll(640,960,1440,2048);resolution.setValue(1440);
+        resolution.setId("animation-resolution");
+        plate.setId("animation-plate");
+        plate.setSelected(true);
+        plate.setVisible(false);
+        plate.managedProperty().bind(plate.visibleProperty());
+        plate.setTooltip(new Tooltip("Includes other recorded wells from the same plate and their saved assignments."));
         frames.getItems().addAll(10,24,60,120,240,360);frames.setValue(24);
         frames.setTooltip(new Tooltip("Evenly sample long series, including the first and last frame."));
         for(var box:List.of(runs,image,resolution,frames))box.setMaxWidth(Double.MAX_VALUE);
@@ -94,7 +106,7 @@ final class AnimationDialog {
         details.setAnimated(false);details.setExpanded(false);
         details.managedProperty().bind(details.visibleProperty());
         body.getChildren().addAll(field("Saved run",runs),source,field("One image or plate field",search),image,
-                field("Presentation title",title),attribution,credit,options,new FlowPane(16,6,results,tables),scope,details);
+                field("Presentation title",title),attribution,credit,options,new FlowPane(16,6,results,tables),plate,scope,details);
         body.setPadding(new Insets(12,18,14,18));body.setFillWidth(true);
         var scroll=new ScrollPane(body);
         details.expandedProperty().addListener((o,b,expanded)->{
@@ -153,8 +165,6 @@ final class AnimationDialog {
                     int count=current.inputs.size();
                     source.setText(count+" recorded input"+(count==1?"":"s")+(snapshot.legacy?
                         " · Older run. Available object overlays are reconstructed from current project data.":" · Saved workflow and recorded step references."));
-                    scope.setText((count>1?"Analysis results may include other images or wells from the run. ":"")+
-                        "Check image names and results before sharing. Original scripts are excluded.");
                     if(!suggestions.isEmpty()){
                         var note=new Label("Review these suggested outlines. Edit one instruction per line or clear the text to omit it. Changes apply to this export only.");
                         note.setWrapText(true);scripts.getChildren().add(note);
@@ -198,7 +208,7 @@ final class AnimationDialog {
             if(!value.isBlank())text.put(edit.getKey(),value);
         }
         var config=new AnimationExport.Options(title.getText().isBlank()?current.name:title.getText().strip(),
-                credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text);
+                credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text,plate.isSelected() && plate.isVisible());
         var picked=image.getValue();
         var snapshot=current;
         save.setDisable(true);open.setVisible(false);body.setDisable(true);exporting=true;

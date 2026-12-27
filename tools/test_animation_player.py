@@ -1,0 +1,56 @@
+"""Run with Playwright and an exported HTML path. No network or QuPath required."""
+from pathlib import Path
+import argparse
+from playwright.sync_api import sync_playwright
+
+
+def verify(player, browser):
+    page = browser.new_page(offline=True)
+    errors = []
+    page.on("pageerror", lambda error: errors.append(str(error)))
+    page.goto(player.resolve().as_uri())
+    # The first repaint can have an earlier timestamp than the click handler.
+    page.evaluate("""() => {
+        const raf = window.requestAnimationFrame.bind(window);
+        let first = true;
+        window.requestAnimationFrame = fn => raf(t => {
+            if (first) { first = false; fn(t - 120); }
+            else fn(t);
+        });
+        document.querySelector('#play').click();
+    }""")
+    for _ in range(50):
+        page.wait_for_timeout(40)
+        if page.evaluate("at > 0.1"):
+            break
+    assert page.evaluate("index === 0 && playing && at > 0"), errors
+    page.keyboard.press("Space")
+    time = page.evaluate("at")
+    page.wait_for_timeout(150)
+    assert page.evaluate("at") == time
+    if page.evaluate("!!D.plate"):
+        assert page.locator("#plateGrid img").count() == page.evaluate("D.plate.acquired - D.plate.missing")
+        page.keyboard.press("ArrowRight")
+        assert page.evaluate("scenes[index].type") == "template"
+        assert page.locator("#plateGrid .focus").count() == 1
+        page.keyboard.press("ArrowRight")
+        assert page.evaluate("scenes[index].type") == "image"
+    page.evaluate("at=total;render();pause()")
+    page.click("#play")
+    page.wait_for_timeout(550)
+    assert page.evaluate("index === 0 && playing && at > 0"), errors
+    assert not errors, errors
+    page.close()
+
+
+if __name__ == "__main__":
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("html", type=Path, nargs="+")
+    parser.add_argument("--browser", help="Optional path to a Chromium browser")
+    args = parser.parse_args()
+    with sync_playwright() as pw:
+        browser = pw.chromium.launch(headless=True, executable_path=args.browser)
+        for player in args.html:
+            verify(player, browser)
+            print("Passed", player.name)
+        browser.close()

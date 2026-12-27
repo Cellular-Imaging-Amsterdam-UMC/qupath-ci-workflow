@@ -13,7 +13,10 @@ import static qupath.ext.ciworkflow.AnimationRecord.*;
 /** Builds a standalone presentation from one immutable run definition, never invoking its scripts. */
 final class AnimationExport {
     record Options(String title,String credit,int size,int limit,boolean results,boolean tables,
-                   Map<String,String> scripts) {
+                   Map<String,String> scripts,boolean includePlate) {
+        Options(String title,String credit,int size,int limit,boolean results,boolean tables,Map<String,String> scripts){
+            this(title,credit,size,limit,results,tables,scripts,true);
+        }
         Options {
             if(size<256||size>2048||limit<1||limit>360)throw new IllegalArgumentException("Invalid display limits.");
             scripts=Map.copyOf(scripts);
@@ -21,6 +24,7 @@ final class AnimationExport {
     }
     record Report(int steps,int slides,int media,List<String> warnings){}
     record Node(String id,String name,String category,List<String> parents){}
+    private AnimationPlate plate;
     private final AnimationRun run;
     private final AnimationRun.Input input;
     private final Options options;
@@ -191,6 +195,15 @@ final class AnimationExport {
             }
             routed.put(id,refs);seen.add(id);
             nodes.add(new Node(id,s.kind().label,s.kind().category(),parents));
+            if(s.kind()==Kind.HCS_PLATE && options.includePlate()){
+                plate=AnimationPlate.build(run,input,pool);
+                if(plate==null)warnings.add("Plate overview unavailable · check field metadata.");
+                else {
+                    if(plate.missing()>0)warnings.add(plate.missing()+" unavailable well thumbnails");
+                    slide(s,"overview","Plate overview","One representative field per recorded well. Select a well to inspect its thumbnail.");
+                    slide(s,"template","Plate template","The saved well assignments for this run. Select a well to inspect its condition and field count.");
+                }
+            }
             int first=scenes.size();
             if(state.equals("Deferred")){
                 slide(s,"note",s.kind().label,"Deferred. The run collected inputs for a later analysis.");continue;
@@ -237,7 +250,7 @@ final class AnimationExport {
                     for(var item:artifacts.stream().sorted(Comparator.comparing(a->a.type().equals("table"))).toList()){
                         var c=slide(s,item.type(),item.title(),description(s));
                         c.put("result",item);
-                        c.put("shared",run.inputs.size()>1 && s.kind()!=Kind.TRACKASTRA);
+                        c.put("shared",(run.inputs.size()>1 || run.graph.has(Kind.HCS_PLATE)) && s.kind()!=Kind.TRACKASTRA);
                     }
                 }catch(AnimationFrames.Full e){throw e;}
                 catch(IOException|JsonParseException e){warnings.add(s.kind().label+" · results unreadable");}
@@ -260,6 +273,7 @@ final class AnimationExport {
             throw new IOException("Save the presentation outside its run folder so it survives run deletion.");
         build();
         var data=new LinkedHashMap<String,Object>();
+        if(plate!=null)data.put("plate",plate);
         data.put("title",options.title);data.put("credit",options.credit);
         data.put("date",run.run.getFileName().toString().replace('_',' '));
         data.put("input",input.ref().name());data.put("sources",run.inputs.size());

@@ -76,7 +76,7 @@ final class AnimationFrames {
         }
     }
 
-    private static BufferedImage display(ImageServer<BufferedImage> server,BufferedImage tile,int only,Map<Integer,double[]> ranges){
+    static BufferedImage display(ImageServer<BufferedImage> server,BufferedImage tile,int only,Map<Integer,double[]> ranges){
         int w=tile.getWidth(),h=tile.getHeight();
         var rgb=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
         if(server.isRGB() && only<0){
