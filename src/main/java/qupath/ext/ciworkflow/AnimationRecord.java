@@ -47,12 +47,16 @@ final class AnimationRecord {
     }
 
     static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step) throws IOException {
+        return layer(entry,step,false);
+    }
+
+    static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step,boolean markersOnly) throws IOException {
         var hierarchy=entry.readHierarchy();
         var classes=new TreeMap<String,Integer>();
         var stats=new LinkedHashMap<String,DoubleSummaryStatistics>();
         List<Mark> marks=new ArrayList<>();
         int count=0, budget=1_200_000;
-        boolean dense=hierarchy.nObjects()>5000;
+        boolean dense=markersOnly || hierarchy.nObjects()>5000;
         // Spread the display budget over the entire series, including its final frames.
         int stride=Math.max(1,Math.ceilDiv(hierarchy.nObjects(),40000));
         for(var obj:hierarchy.getFlattenedObjectList(null)){

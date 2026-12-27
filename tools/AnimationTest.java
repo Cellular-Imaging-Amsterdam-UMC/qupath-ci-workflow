@@ -111,6 +111,26 @@ public class AnimationTest {
         var single=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),false);
         new AnimationExport(plate,plate.inputs.getFirst(),single,()->false,x->{}).write(result);
         assert !Files.readString(result).contains("Field 1");
+        // Same well with two non-consecutive field names. A limited export must
+        // include the requested field even when it comes last in the saved order.
+        entries.get(1).getMetadata().put("HCS well","A01");
+        entries.getFirst().getMetadata().put("HCS field","A/1/0");
+        entries.getLast().getMetadata().put("HCS field","A/1/7");
+        var chosen=plate.inputs.getLast();
+        var compact=AnimationPlate.build(plate,chosen,new AnimationFrames(plate,1440,24,()->{},ignored->{}));
+        assert compact.wells().getFirst().choices().size()==1;
+        assert compact.wells().getFirst().choices().getFirst().entryId().equals(chosen.ref().id());
+        var multi=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),true,2);
+        new AnimationExport(plate,chosen,multi,()->false,s->{}).write(result);
+        var deck=JsonParser.parseString(Files.readString(result).split("const D=",2)[1].split(";\\Rconst ",2)[0]).getAsJsonObject();
+        var fields=deck.getAsJsonObject("plate").getAsJsonArray("wells").get(0).getAsJsonObject().getAsJsonArray("choices");
+        assert fields.size()==2;
+        assert fields.get(0).getAsJsonObject().get("label").getAsString().equals("Field 0");
+        assert fields.get(1).getAsJsonObject().get("label").getAsString().equals("Field 7");
+        assert fields.get(1).getAsJsonObject().get("key").getAsString().equals("A01");
+        assert deck.getAsJsonObject("wellReplays").has("A01/0");
+        entries.getFirst().getMetadata().put("HCS replicate","Other");
+        assert AnimationPlate.counts(plate,chosen).equals(List.of(1));
         System.out.println("ANIMATION_TEST_OK");
     }
 }

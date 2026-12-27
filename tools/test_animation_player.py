@@ -38,13 +38,17 @@ def verify(player, browser):
         page.click("#returnPlate")
         original = page.evaluate("D.plate.focus")
         page.evaluate("window.resultsBefore = scenes.filter(s => s.shared)")
-        for well in [*page.evaluate("Object.keys(D.wellReplays)"), original]:
+        for key in [*page.evaluate("Object.keys(D.wellReplays)"), original]:
+            well = key.split("/")[0]
             page.locator(f'[data-well="{well}"]').click()
+            if page.locator("#fieldPicker").is_visible():
+                page.locator(f'[data-key="{key}"]').click()
             for _ in range(100):
                 page.wait_for_timeout(40)
                 if page.evaluate("playing && scenes[index].series !== undefined"):
                     break
             assert page.evaluate("playing && activeWell") == well, errors
+            assert page.evaluate("activeKey") == key, errors
             assert page.evaluate("resultsBefore.every(s => scenes.includes(s))")
             page.click("#returnPlate")
             assert page.locator("#plateGrid .focus").get_attribute("data-well") == well

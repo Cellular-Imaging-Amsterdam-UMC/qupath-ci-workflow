@@ -15,6 +15,10 @@ final class AnimationFrames {
     record Series(int width,int height,int planes,int times,double pixelWidth,double pixelHeight,List<Integer> t,List<Integer> z,
                   List<String> clock,List<Integer> frames,String channel){}
     private final Map<String,Series> cache=new HashMap<>();
+    // HCS steps often display the same field as a composite and as individual
+    // channels. Keep at most one bounded static plane, never a plate or time stack.
+    private record Plane(String id,String file,ImageServerMetadata metadata,BufferedImage tile,Series series){}
+    private Plane lastPlane;
     private final AnimationRun source;
     final List<String> media=new ArrayList<>();
     private final int size,limit;
@@ -41,6 +45,17 @@ final class AnimationFrames {
     Series load(Ref ref,String channel,boolean firstZ)throws Exception{
         var key=List.of(ref.id(),ref.file(),Objects.toString(channel,""),String.valueOf(firstZ)).toString();
         if(cache.containsKey(key))return cache.get(key);
+        if(lastPlane!=null && lastPlane.id.equals(ref.id()) && lastPlane.file.equals(ref.file())){
+            var meta=lastPlane.metadata;
+            int only=channelIndex(meta,channel);
+            var prior=lastPlane.series;
+            if(only<0 && prior.channel().isEmpty())return prior;
+            int frame=encode(display(meta,lastPlane.tile,only,new HashMap<>()));
+            var result=new Series(prior.width,prior.height,1,1,prior.pixelWidth,prior.pixelHeight,
+                    prior.t,prior.z,prior.clock,List.of(frame),only<0?"":channel);
+            cache.put(key,result);
+            return result;
+        }
         var entry=source.entry(ref);
         var path=source.data(ref);
         if(path==null&&entry==null)throw new IOException("Image no longer available.");
@@ -52,9 +67,8 @@ final class AnimationFrames {
             var clock=new ArrayList<String>();
             var cal=server.getPixelCalibration();
             double pixel=cal.getPixelWidthMicrons();
-            int only=-1;
-            if(channel!=null)for(int c=0;c<server.nChannels();c++)
-                if(channel.equals(server.getChannel(c).getName())){only=c;break;}
+            int only=channelIndex(server.getMetadata(),channel);
+            BufferedImage still=null;
             var ranges=new HashMap<Integer,double[]>();
             for(int i=0;i<count;i++){
                 check.run();
@@ -62,22 +76,34 @@ final class AnimationFrames {
                 int t=nt>1?sample(i,nt,count):0;
                 int z=firstZ?0:nt>1?nz/2:sample(i,nz,count);
                 var tile=server.readRegion(RegionRequest.createInstance(server.getPath(),ds,0,0,w,h,z,t));
-                var rgb=display(server,tile,only,ranges);
-                var out=new ByteArrayOutputStream();
-                ImageIO.write(rgb,"jpg",out);
-                frames.add(put(out.toByteArray(),"jpeg"));times.add(t);planes.add(z);
+                if(nt==1 && nz==1 && (long)tile.getWidth()*tile.getHeight()*server.nChannels()<=16_000_000L)
+                    still=tile;
+                frames.add(encode(display(server.getMetadata(),tile,only,ranges)));times.add(t);planes.add(z);
                 double seconds=cal.getTimepoint(t);
                 if(Double.isFinite(seconds)&&cal.getTimeUnit()!=null)seconds*=cal.getTimeUnit().toNanos(1)/1e9;
                 clock.add(nt>1&&Double.isFinite(seconds)?String.format(Locale.ROOT,"%.2f s",seconds):"");
             }
             double y=cal.getPixelHeightMicrons();
             var series=new Series(w,h,nz,nt,Double.isFinite(pixel)&&pixel>0?pixel:0,Double.isFinite(y)&&y>0?y:0,times,planes,clock,frames,only<0?"":channel);
+            if(still!=null)lastPlane=new Plane(ref.id(),ref.file(),server.getMetadata(),still,series);
             cache.put(key,series);
             return series;
         }
     }
 
-    static BufferedImage display(ImageServer<BufferedImage> server,BufferedImage tile,int only,Map<Integer,double[]> ranges){
+    private static int channelIndex(ImageServerMetadata metadata,String channel){
+        if(channel!=null)for(int i=0;i<metadata.getSizeC();i++)
+            if(channel.equals(metadata.getChannel(i).getName()))return i;
+        return -1;
+    }
+
+    private int encode(BufferedImage rgb)throws IOException{
+        var out=new ByteArrayOutputStream();
+        ImageIO.write(rgb,"jpg",out);
+        return put(out.toByteArray(),"jpeg");
+    }
+
+    static BufferedImage display(ImageServerMetadata server,BufferedImage tile,int only,Map<Integer,double[]> ranges){
         int w=tile.getWidth(),h=tile.getHeight();
         var rgb=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
         if(server.isRGB() && only<0){
@@ -87,7 +113,7 @@ final class AnimationFrames {
         }
         int[] pixels=new int[w*h];
         var raster=tile.getRaster();
-        for(int c=0;c<Math.min(server.nChannels(),raster.getNumBands());c++){
+        for(int c=0;c<Math.min(server.getSizeC(),raster.getNumBands());c++){
             if(only>=0 && c!=only)continue;
             var raw=raster.getSamples(0,0,w,h,c,(float[])null);
             var range=ranges.get(c);
@@ -104,7 +130,7 @@ final class AnimationFrames {
                 ranges.put(c,range);
             }
             Integer color=server.getChannel(c).getColor();
-            int tint=only>=0||server.nChannels()==1||color==null||(color&0xffffff)==0?0xffffff:color;
+            int tint=only>=0||server.getSizeC()==1||color==null||(color&0xffffff)==0?0xffffff:color;
             for(int i=0;i<raw.length;i++){
                 int level=(int)Math.clamp((raw[i]-range[0])*range[1],0,255);
                 int prior=pixels[i],mixed=0;

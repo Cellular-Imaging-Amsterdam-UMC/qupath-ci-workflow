@@ -14,11 +14,16 @@ import static qupath.ext.ciworkflow.AnimationRecord.*;
 /** Builds a standalone presentation from one immutable run definition, never invoking its scripts. */
 final class AnimationExport {
     record Options(String title,String credit,int size,int limit,boolean results,boolean tables,
-                   Map<String,String> scripts,boolean includePlate) {
+                   Map<String,String> scripts,boolean includePlate,int fieldsPerWell) {
+        Options(String title,String credit,int size,int limit,boolean results,boolean tables,
+                Map<String,String> scripts,boolean includePlate){
+            this(title,credit,size,limit,results,tables,scripts,includePlate,1);
+        }
         Options(String title,String credit,int size,int limit,boolean results,boolean tables,Map<String,String> scripts){
             this(title,credit,size,limit,results,tables,scripts,true);
         }
         Options {
+            if(fieldsPerWell<1)throw new IllegalArgumentException("Select at least one field per well.");
             if(size<256||size>2048||limit<1||limit>360)throw new IllegalArgumentException("Invalid display limits.");
             scripts=Map.copyOf(scripts);
         }
@@ -26,6 +31,7 @@ final class AnimationExport {
     record Report(int steps,int slides,int media,List<String> warnings){}
     record Node(String id,String name,String category,List<String> parents){}
     private AnimationPlate plate;
+    private boolean markersOnly;
     private final AnimationRun run;
     private final AnimationRun.Input input;
     private final Options options;
@@ -147,7 +153,7 @@ final class AnimationExport {
         if(!hasLayer(step))return;
         Layer layer=run.overlay(ref);
         if(layer==null && run.entry(ref)!=null && run.entry(ref).hasImageData()){
-            layer=AnimationRecord.layer(run.entry(ref),step);
+            layer=AnimationRecord.layer(run.entry(ref),step,markersOnly);
             slide.put("reconstructed",true);
             if(!run.legacy)warnings.add(step.kind().label+" · using current project objects");
         }
@@ -198,12 +204,12 @@ final class AnimationExport {
             routed.put(id,refs);seen.add(id);
             nodes.add(new Node(id,s.kind().label,s.kind().category(),parents));
             if(!fieldOnly && s.kind()==Kind.HCS_PLATE && options.includePlate()){
-                plate=AnimationPlate.build(run,input,pool);
+                plate=AnimationPlate.build(run,input,pool,options.fieldsPerWell());
                 if(plate==null)warnings.add("Plate overview unavailable · check field metadata.");
                 else {
                     if(plate.missing()>0)warnings.add(plate.missing()+" unavailable well thumbnails");
-                    slide(s,"overview","Plate overview","Select a recorded well to play its image steps. The analysis still covers the original run.");
-                    slide(s,"template","Plate template","Point to a well to inspect its assignment. Select a recorded well to start playback.");
+                    slide(s,"overview","Plate overview","Choose a recorded well to explore its fields. The analysis still covers the original run.");
+                    slide(s,"template","Plate template","Point to a well to inspect its assignment. Select a recorded well to explore its fields.");
                 }
             }
             int first=scenes.size();
@@ -270,7 +276,7 @@ final class AnimationExport {
         warnings.addAll(results.warnings);
     }
 
-    /** Compress fields separately. The player decodes a single well on demand.
+    /** Compress fields separately. The player decodes a single field on demand.
      * Plots and tables from the run are included just once, in the primary sequence. */
     private Map<String,String> wellReplays()throws IOException{
         var byId=new HashMap<String,AnimationRun.Input>();
@@ -278,44 +284,58 @@ final class AnimationExport {
             byId.put(candidate.ref().id(),candidate);
         var replays=new LinkedHashMap<String,String>();
         long available=110_000_000L-pool.bytes();
-        int remaining=plate.acquired()-1;
-        for(var well:plate.wells()){
-            if(well.id().equals(plate.focus())||well.fields()==0)continue;
+        int total=plate.wells().stream().mapToInt(w->w.choices().size()).sum();
+        int remaining=total-1;
+        int reduced=0;
+        for(var well:plate.wells())for(var field:well.choices()){
+            if(field.key().equals(plate.focus()))continue;
             pool.check.run();
-            var pick=byId.get(well.entryId());
+            var pick=byId.get(field.entryId());
             if(pick==null)continue;
-            status.accept("Preparing well "+well.id()+" · "+(plate.acquired()-remaining+1)+" / "+plate.acquired());
+            String label=well.id()+" · "+field.label();
+            status.accept("Preparing "+label+" · "+(total-remaining+1)+" / "+total);
             int size=options.size(),limit=options.limit();
             long share=available/Math.max(1,remaining--);
+            // Bound the first read for very large multi-field exports.
+            if(options.fieldsPerWell()>1 && share<500_000L)
+                size=Math.min(size,Math.clamp((int)(700*Math.sqrt(share/500000.0)),300,480));
             while(true){
                 var config=new Options(options.title(),options.credit(),size,limit,options.results(),options.tables(),Map.of(),false);
                 var other=new AnimationExport(run,pick,config,cancelled,ignored->{});
+                other.markersOnly=size<=480 && share<500_000L;
                 try{
                     other.build(true);
                     var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")).toList();
+                    if(other.markersOnly){
+                        for(var scene:images)if(scene.get("layer") instanceof Layer layer)
+                            scene.put("layer",new Layer(layer.count(),layer.marks().stream()
+                                    .map(m->new Mark(m.t(),m.z(),m.x(),m.y(),"",m.color())).toList(),
+                                    layer.classes(),layer.means(),layer.samples()));
+                    }
                     var bytes=new ByteArrayOutputStream();
                     try(var zip=new GZIPOutputStream(bytes);
                         var out=new OutputStreamWriter(zip,StandardCharsets.UTF_8)){
                         GSON.toJson(Map.of("input",pick.ref().name(),"scenes",images,"media",other.pool.media),out);
                     }
-                    if(bytes.size()<=share || (bytes.size()<=available && (size<=480&&limit<=1 || remaining==0))){
-                        replays.put(well.id(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
+                    if(bytes.size()<=share || (bytes.size()<=available && (size<=256&&limit<=1 || remaining==0))){
+                        replays.put(field.key(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
                         available-=bytes.size();
-                        if(size!=options.size()||limit!=options.limit())warnings.add(well.id()+" · reduced display sampling to fit the presentation");
-                        for(var note:other.warnings)warnings.add(well.id()+" · "+note);
+                        if(size!=options.size()||limit!=options.limit()||other.markersOnly)reduced++;
+                        for(var note:other.warnings)warnings.add(label+" · "+note);
                         break;
                     }
                 }catch(CancellationException cancelled){throw cancelled;}
                 catch(AnimationFrames.Full full){ /* Retry this field with less display data. */ }
                 catch(Exception e){
-                    warnings.add(well.id()+" · field unavailable for replay");
+                    warnings.add(label+" · field unavailable for replay");
                     break;
                 }
                 if(limit>1 && (other.pool.media.size()>8 || size<=480))limit=Math.max(1,limit/2);
-                else if(size>480)size=Math.max(480,size*2/3);
-                else throw new IOException("Plate replay is too large. Reduce the size or frame limit, or export without the plate overview.");
+                else if(size>256)size=Math.max(256,size*2/3);
+                else throw new IOException("Plate replay is too large. Reduce fields per well, image size or the frame limit.");
             }
         }
+        if(reduced>0)warnings.add("Reduced display sampling in "+reduced+" fields to fit the offline file. Dense outlines may be shown as points.");
         return replays;
     }
 

@@ -123,9 +123,25 @@ dialog{max-height:86dvh}
 #plateDetail .well-play{color:var(--mint);font-size:12px;margin-top:5px;padding:4px 10px;min-height:28px;border-color:#3e7165}
 #plateDetail>div{min-width:0;overflow-wrap:anywhere}
 @media(max-width:620px){header:has(#returnPlate:not([hidden])){height:auto;flex-wrap:wrap;padding:9px 0;gap:8px}header:has(#returnPlate:not([hidden])) h1{max-width:76vw}#returnPlate{margin-right:auto}.tools:has(#returnPlate:not([hidden])){width:100%}}
+#fieldPicker{width:min(760px,94vw);padding:0;max-height:88dvh;overflow:hidden}
+#fieldPicker[open]{display:flex;flex-direction:column}
+.fieldHeading{padding:18px 22px 10px;border-bottom:1px solid var(--line);background:#10242a}
+#pickerTitle{font-size:clamp(20px,3vw,26px)}
+#pickerCount{font-size:14px;color:#bfd0d1}
+#fieldGrid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(145px,100%),1fr));gap:12px;padding:18px;overflow:auto;overscroll-behavior:contain}
+.fieldChoice{padding:0;gap:0;flex-direction:column;overflow:hidden;background:#142b31;color:#c5f6e5;scroll-margin:10px}
+.fieldChoice img,.fieldChoice .missing{width:100%;aspect-ratio:1.28;object-fit:contain;background:#050d10;display:block}
+.fieldChoice span{padding:8px;font-size:14px}
+.fieldChoice[aria-pressed=true]{border:2px solid #ffc175;color:#ffce90}
+.fieldChoice:hover{border-color:var(--mint);background:#20524b}
+#changeField{color:var(--mint);background:#132d2a;border-color:#457265}
+@media(max-width:850px){.tools:has(#changeField:not([hidden])){width:100%;gap:6px;flex-wrap:wrap}
+ header:has(#changeField:not([hidden])){height:auto;flex-wrap:wrap;padding:9px 0;gap:7px}
+ #changeField,#returnPlate{padding-inline:7px;font-size:13px}}
+@media(max-width:540px){#fieldGrid{grid-template-columns:repeat(2,minmax(0,1fr));padding:12px;gap:9px}.fieldHeading{padding:14px}}
 </style></head>
 <body><main>
-<header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="returnPlate" hidden>↩ Plate</button><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
+<header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="returnPlate" hidden>↩ Plate</button><button id="changeField" hidden></button><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
 <nav aria-label="Workflow steps"><div id="graph"><svg id="wires"></svg></div></nav>
 <section id="show">
 <div id="stage">
@@ -143,6 +159,10 @@ dialog{max-height:86dvh}
 <div class="transport" id="transport"><div class="buttons"><button id="back" title="Previous scene (←)" aria-label="Previous scene"><svg viewBox="0 0 24 24"><path d="M18 5 8 12l10 7zM5 5v14"/></svg></button><button id="play">Play</button><button id="next" title="Next scene (→)" aria-label="Next scene"><svg viewBox="0 0 24 24"><path d="m6 5 10 7-10 7zM19 5v14"/></svg></button><select id="rate" title="Playback speed" aria-label="Playback speed"><option value=".5">0.5×</option><option value="1" selected>1×</option><option value="1.5">1.5×</option><option value="2">2×</option></select></div>
 <select id="jump" aria-label="Jump to a scene"></select><div class="clock"><span id="pos"></span><span class="hideSmall">· Space to pause · ← → to step</span></div>
 <button id="focus" aria-pressed="false">Large view</button></div>
+<dialog id="fieldPicker" aria-labelledby="pickerTitle" aria-describedby="pickerCount">
+<div class="fieldHeading"><div class="row"><div><div class="kicker">Choose a field</div><h2 id="pickerTitle"></h2></div><button id="closeFields">Close</button></div><p id="pickerCount"></p></div>
+<div id="fieldGrid"></div>
+</dialog>
 <dialog id="about"><div class="row"><h2>About this run</h2><button id="close">Close</button></div><div id="context"></div>
 <p>This presentation plays locally. No script is executed and no images are uploaded. Microscopy frames are sampled and scaled for display. Colours and contrast may differ between steps. Use the original data for measurements.</p>
 <p>The diagram follows the selected input. Parallel branches play in sequence. Frame timing is accelerated. XY overlays use the displayed plane. Dense or complex outlines can appear as points.</p></dialog>
@@ -300,7 +320,7 @@ function draw(s,f){
  img.src=mediaFor(s)[seq[f]];
  const labels=[];
  if(series){
-  if(D.plate)labels.push('Well '+activeWell);
+  if(D.plate)labels.push('Well '+activeWell+' · '+currentField(currentWell()).label);
   if(series.times>1)labels.push('T '+(series.t[f]+1)+' / '+series.times);
   if(series.planes>1)labels.push('Z '+(series.z[f]+1)+' / '+series.planes);
   if(series.clock[f])labels.push(series.clock[f]);
@@ -333,19 +353,53 @@ function plateLayout(){
  grid.style.gridTemplateRows='repeat('+y+','+size+'px)';
 }
 new ResizeObserver(plateLayout).observe($('plateView'));
-let activeWell=D.plate?.focus,activeInput=D.input,alternate=null,wellRequest=0,lastPlate=0;
+let activeWell=D.plate?.focus,activeKey=activeWell,activeInput=D.input,alternate=null,wellRequest=0,lastPlate=0;
 function mediaFor(scene){
  return scene.local?alternate.media:D.media;
 }
-function canPlayWell(w){
- return w.id===D.plate.focus || Object.hasOwn(D.wellReplays,w.id);
+function playableFields(w){
+ return w.choices.filter(f=>f.key===D.plate.focus || Object.hasOwn(D.wellReplays,f.key));
 }
+function canPlayWell(w){return playableFields(w).length>0}
+function currentWell(){return D.plate.wells.find(w=>w.id===activeWell)}
+function currentField(w){return w.choices.find(f=>f.key===activeKey)}
+function chooseField(w){
+ const fields=playableFields(w);
+ if(fields.length===1){replayWell(w,fields[0]);return}
+ if(!fields.length)return;
+ pause();wellRequest++;
+ const dialog=$('fieldPicker'),grid=$('fieldGrid');
+ $('pickerTitle').textContent='Well '+w.id+' · '+(w.condition==='E'?'Unassigned':w.condition);
+ $('pickerCount').textContent=fields.length+' of '+w.fields+' recorded fields included. Choose one to play. Plate results stay the same.';
+ grid.replaceChildren();
+ for(const f of fields){
+   const b=tag('button',null,'fieldChoice');
+   b.dataset.key=f.key;
+   b.setAttribute('aria-pressed',String(f.key===activeKey));
+   b.setAttribute('aria-label','Play '+w.id+' · '+f.label);
+   if(f.thumbnail>=0){
+     const img=tag('img');img.src=D.media[f.thumbnail];img.alt='';b.append(img)
+   }else b.append(tag('span','Preview unavailable','missing'));
+   b.append(tag('span','▶  '+f.label));
+   b.onclick=()=>{dialog.close();replayWell(w,f)};
+   grid.append(b)
+ }
+ dialog.showModal();
+ const target=grid.querySelector('[aria-pressed=true]')||grid.firstElementChild;
+ target.focus({preventScroll:true});target.scrollIntoView({block:'nearest'});
+}
+$('closeFields').onclick=()=>$('fieldPicker').close();
+$('changeField').onclick=()=>chooseField(currentWell());
 function displayWell(){
  const b=$('returnPlate');
  b.hidden=!D.plate;
  if(!D.plate)return;
  b.textContent='↩ Plate · '+activeWell;
  b.title='Choose another well · '+activeInput;
+ const w=currentWell(),field=currentField(w);
+ $('changeField').hidden=playableFields(w).length<2;
+ $('changeField').textContent=field.label+' ▾';
+ $('changeField').title='Choose a field in '+w.id;
  $('context').firstElementChild.textContent=activeInput;
 }
 function fieldScenes(variant){
@@ -368,17 +422,17 @@ function fieldScenes(variant){
  }
  return sequence;
 }
-async function replayWell(w){
+async function replayWell(w,field){
  pause();
  const request=++wellRequest;
  const origin=index;
- const template=scenes[index].type==='template';
- const isPrimary=w.id===D.plate.focus;
+ const template=scenes[index].type==='template'||(scenes[index].type!=='overview'&&lastPlate===1);
+ const isPrimary=field.key===D.plate.focus;
  $('plateKey').textContent='Opening well '+w.id+'…';
  try{
    let next=null;
    if(!isPrimary){
-     const bytes=Uint8Array.from(atob(D.wellReplays[w.id]),c=>c.charCodeAt(0));
+     const bytes=Uint8Array.from(atob(D.wellReplays[field.key]),c=>c.charCodeAt(0));
      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
      next=await new Response(stream).json();
    }
@@ -387,7 +441,7 @@ async function replayWell(w){
    const target=list.findIndex(s=>s.series);
    if(target<0)throw Error('Missing field');
    lastPlate=template?1:0;
-   alternate=next;activeWell=w.id;activeInput=next?.input||D.input;
+   alternate=next;activeWell=w.id;activeKey=field.key;activeInput=next?.input||D.input;
    scenes=list;index=-1;timeline();displayWell();jump(target);play();
  }catch(error){
    if(request===wellRequest&&origin===index){
@@ -412,12 +466,14 @@ function showPlate(template){
  const selected=p.wells.find(w=>w.id===activeWell);
  function detail(w){
    const el=$('plateDetail');el.replaceChildren();
-   if(w.media>=0){const img=tag('img');img.src=D.media[w.media];img.alt='Well '+w.id;el.append(img)}
+   const thumb=currentField(w)?.thumbnail??w.media;
+   if(thumb>=0){const img=tag('img');img.src=D.media[thumb];img.alt='Well '+w.id;el.append(img)}
    const caption=tag('div');
    caption.append(tag('strong',w.id+' · '+(w.condition==='E'?'Unassigned':w.condition)),tag('small',w.fields+' recorded field'+(w.fields===1?'':'s')+(w.id===activeWell?' · Replay well':w.selected?' · Selected':' · Outside selection')));
    if(canPlayWell(w)){
-     const start=tag('button','▶ Play '+w.id,'well-play');
-     start.onclick=()=>replayWell(w);
+     const count=playableFields(w).length;
+     const start=tag('button',count>1?'Choose field · '+count:'▶ Play '+w.id,'well-play');
+     start.onclick=()=>chooseField(w);
      caption.append(start);
    }
    el.append(caption)
@@ -436,14 +492,14 @@ function showPlate(template){
        cell.style.setProperty('--ink','hsl('+hue+', 86%, 88%)');
        cell.textContent=w.condition;
      }else if(w.selected||w.fields)cell.textContent='E';
-   }else if(w.media>=0){
-     const img=tag('img');img.alt='';img.src=D.media[w.media];cell.append(img);
+   }else if((currentField(w)?.thumbnail??w.media)>=0){
+     const img=tag('img');img.alt='';img.src=D.media[currentField(w)?.thumbnail??w.media];cell.append(img);
    }else if(w.fields)cell.textContent='·';
    cell.dataset.well=w.id;
    if(canPlayWell(w)){
      cell.classList.add('playable');
-     cell.setAttribute('aria-label','Play well '+cell.title);
-     cell.onclick=()=>replayWell(w);
+     cell.setAttribute('aria-label',(playableFields(w).length>1?'Choose a field in well ':'Play well ')+cell.title);
+     cell.onclick=()=>chooseField(w);
    }else{
      cell.setAttribute('aria-disabled','true');cell.tabIndex=-1;
      cell.onclick=()=>detail(w);
@@ -453,7 +509,7 @@ function showPlate(template){
  }
  detail(selected);plateLayout();
  stats([[p.acquired,'Wells with recorded fields'],[p.fields,'Fields on this plate']]);
- $('note').textContent=template?'CTL = control. C1, C2, … are condition codes. E = unassigned. The amber outline marks the replay well.':'One thumbnail per recorded well, first time point. The full image sequence follows the chosen field. A well without a recorded field can still contain data.';
+ $('note').textContent=template?'CTL = control. C1, C2, … are condition codes. E = unassigned. The amber outline marks the replay well.':'Choose a recorded well. If it contains several exported fields, select one thumbnail to start. The amber outline marks the active well.';
  $('story').textContent=p.plate+' · '+scenes[index].body;
 }
 
@@ -574,8 +630,8 @@ $('info').onclick=()=>{wellRequest++;pause();$('about').showModal()};$('close').
 $('focus').onclick=()=>{large=!large;document.body.classList.toggle('large',large);$('focus').setAttribute('aria-pressed',String(large));$('focus').textContent=large?'Show details':'Large view'};
 $('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{$('focus').click()}};
 document.addEventListener('keydown',e=>{
- if($('about').open||e.altKey||e.ctrlKey||e.metaKey||e.target.tagName==='SELECT')return;
- if(e.code==='Space' && e.target.matches('button.well,.well-play,#returnPlate'))return;
+ if($('about').open||$('fieldPicker').open||e.altKey||e.ctrlKey||e.metaKey||e.target.tagName==='SELECT')return;
+ if(e.code==='Space' && e.target.matches('button.well,.well-play,#returnPlate,#changeField'))return;
  if(e.code==='Space'){e.preventDefault();play()}else if(e.key==='ArrowRight'){e.preventDefault();jump(index+1)}else if(e.key==='ArrowLeft'){e.preventDefault();jump(index-1)}else if(e.key==='Home')jump(0);else if(e.key==='End')jump(scenes.length-1);else if(e.key.toLowerCase()==='f')$('full').click();else if(e.key==='Escape'&&large)$('focus').click()
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});

@@ -26,6 +26,9 @@ final class AnimationDialog {
     private final TextArea credit=new TextArea();
     private final CheckBox plate=new CheckBox("Plate overview and template");
     private final CheckBox results=new CheckBox("Plots, images and movies"),tables=new CheckBox("Table excerpts");
+    private final ComboBox<Integer> fieldsPerWell=new ComboBox<>();
+    private final Label fieldCount=new Label();
+    private List<Integer> wellCounts=List.of();
     private final ComboBox<Integer> resolution=new ComboBox<>(),frames=new ComboBox<>();
     private final Label status=new Label(),source=new Label(),scope=new Label();
     private final ProgressBar busy=new ProgressBar();
@@ -81,7 +84,9 @@ final class AnimationDialog {
             save.setDisable(a==null||exporting);
             boolean hcs=a!=null&&current.graph.step(a.step()).kind()==Workflow.Kind.HCS_PLATE;
             plate.setVisible(hcs);
-            if(a!=null)scope.setText((hcs?"The optional plate map includes a playable field from each recorded well. ":"")+
+            wellCounts=hcs?AnimationPlate.counts(current,a):List.of();
+            if(hcs)configureFields();
+            if(a!=null)scope.setText((hcs?"The plate map includes other wells. ":"")+
                     (hcs||current.inputs.size()>1?"The chosen input changes the replay only. Analysis results keep their original scope. ":"")+
                     "Check image names and results before sharing. Original scripts are excluded.");
             var entry=a==null?null:current.entry(a.ref());
@@ -94,7 +99,26 @@ final class AnimationDialog {
         plate.setSelected(true);
         plate.setVisible(false);
         plate.managedProperty().bind(plate.visibleProperty());
-        plate.setTooltip(new Tooltip("Include a playable field from each recorded well of this plate, with thumbnails and condition codes."));
+        plate.setTooltip(new Tooltip("Add a plate map with playable fields and the saved condition codes."));
+        fieldsPerWell.setId("animation-fields-per-well");
+        fieldsPerWell.setPrefWidth(185);
+        fieldsPerWell.setValue(1);
+        fieldsPerWell.setConverter(new StringConverter<>(){
+            public String toString(Integer n){
+                if(n==null || n==1)return "1 · Compact";
+                if(!fieldsPerWell.getItems().isEmpty() && n.equals(fieldsPerWell.getItems().getLast()))return "All · up to "+n;
+                return "Up to "+n;
+            }
+            public Integer fromString(String value){return fieldsPerWell.getValue();}
+        });
+        fieldsPerWell.valueProperty().addListener((o,b,a)->updateFieldCount());
+        fieldCount.setWrapText(true);
+        var fieldOptions=new HBox(12,field("Fields per well",fieldsPerWell),fieldCount);
+        fieldOptions.setAlignment(Pos.CENTER_LEFT);
+        fieldsPerWell.visibleProperty().bind(plate.visibleProperty().and(plate.selectedProperty())
+                .and(javafx.beans.binding.Bindings.size(fieldsPerWell.getItems()).greaterThan(1)));
+        fieldOptions.visibleProperty().bind(fieldsPerWell.visibleProperty());
+        fieldOptions.managedProperty().bind(fieldOptions.visibleProperty());
         frames.getItems().addAll(10,24,60,120,240,360);frames.setValue(24);
         frames.setTooltip(new Tooltip("Evenly sample long series, including the first and last frame."));
         for(var box:List.of(runs,image,resolution,frames))box.setMaxWidth(Double.MAX_VALUE);
@@ -105,8 +129,8 @@ final class AnimationDialog {
         source.setWrapText(true);
         details.setAnimated(false);details.setExpanded(false);
         details.managedProperty().bind(details.visibleProperty());
-        body.getChildren().addAll(field("Saved run",runs),source,field("One image or plate field",search),image,
-                field("Presentation title",title),attribution,credit,options,new FlowPane(16,6,results,tables),plate,scope,details);
+        body.getChildren().addAll(field("Saved run",runs),source,field("Starting image or plate field",search),image,
+                field("Presentation title",title),attribution,credit,options,new FlowPane(16,6,results,tables),plate,fieldOptions,scope,details);
         body.setPadding(new Insets(12,18,14,18));body.setFillWidth(true);
         var scroll=new ScrollPane(body);
         details.expandedProperty().addListener((o,b,expanded)->{
@@ -141,6 +165,25 @@ final class AnimationDialog {
         var label=new Label(name);label.setLabelFor(input);label.setStyle("-fx-font-weight:bold;");
         return new VBox(4,label,input);
     }
+    private void configureFields(){
+        int max=wellCounts.stream().mapToInt(Integer::intValue).max().orElse(1);
+        int selected=Objects.requireNonNullElse(fieldsPerWell.getValue(),1);
+        var choices=new ArrayList<Integer>();
+        for(int i=1;i<=Math.min(max,25);i++)choices.add(i);
+        if(max>25)choices.add(max);
+        fieldsPerWell.getItems().setAll(choices);
+        fieldsPerWell.setValue(choices.contains(selected)?selected:1);
+        updateFieldCount();
+    }
+
+    private void updateFieldCount(){
+        int limit=Objects.requireNonNullElse(fieldsPerWell.getValue(),1);
+        int total=wellCounts.stream().mapToInt(n->Math.min(limit,n)).sum();
+        fieldCount.setText(total+" fields across "+wellCounts.size()+" wells. "+
+                (limit==1?"One per well keeps the file smaller.":
+                total>200?"Large exports may use fewer frames and smaller previews.":"More fields increase HTML size and export time."));
+    }
+
     private void filter(){
         image.getItems().clear();
         if(current==null)return;
@@ -151,7 +194,7 @@ final class AnimationDialog {
     }
     private void load(Path path){
         int request=++revision;
-        current=null;search.clear();filter();source.setText("");scope.setText("");
+        current=null;fieldsPerWell.setValue(1);search.clear();filter();source.setText("");scope.setText("");
         edits.clear();scripts.getChildren().clear();details.setVisible(false);
         save.setDisable(true);open.setVisible(false);
         busy.setProgress(-1);status.setText("Reading saved run…");
@@ -208,7 +251,8 @@ final class AnimationDialog {
             if(!value.isBlank())text.put(edit.getKey(),value);
         }
         var config=new AnimationExport.Options(title.getText().isBlank()?current.name:title.getText().strip(),
-                credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text,plate.isSelected() && plate.isVisible());
+                credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text,plate.isSelected() && plate.isVisible(),
+                fieldsPerWell.isVisible()?fieldsPerWell.getValue():1);
         var picked=image.getValue();
         var snapshot=current;
         save.setDisable(true);open.setVisible(false);body.setDisable(true);exporting=true;
