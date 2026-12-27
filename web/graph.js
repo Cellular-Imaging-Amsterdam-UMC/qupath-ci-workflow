@@ -1213,6 +1213,8 @@ function timingPanel(target,m){
       const item=pair(v,duration(seconds));item.style.borderLeft='3px solid '+color;item.style.paddingLeft='7px';
       target.append(item);
     }
+    if(m.overlap>0)target.append(pair('Measurements, total',duration(m.measurementWall)),
+       pair('Overlapped with next image',duration(m.overlap)),element('p','step-detail','The bar counts overlapping time once, under processing.'));
     target.append(element('p','step-detail','Processing includes any reading, measurement and writing the adapter does not time separately. Other includes workflow overhead.'));
   }
 }

@@ -86,6 +86,12 @@ final class RunStats {
             if(kind==Kind.SEGMENTATION && Files.isRegularFile(folder.resolve("segmentation-metrics.json"))){
                 var data=JsonParser.parseString(Files.readString(folder.resolve("segmentation-metrics.json"))).getAsJsonObject();
                 read=data.get("read").getAsDouble();measure=data.get("measurements").getAsDouble();write=data.get("write").getAsDouble();
+                if(data.has("overlapSeconds") && data.get("overlapSeconds").getAsDouble()>0){
+                    double overlap=Math.min(measure,data.get("overlapSeconds").getAsDouble());
+                    row.addProperty("measurementWall",measure);
+                    row.addProperty("overlap",overlap);
+                    measure-=overlap;
+                }
                 int empty=0;for(var item:data.getAsJsonArray("images"))
                     for(var count:item.getAsJsonObject().getAsJsonObject("detectionsByFrame").entrySet())
                         if(count.getValue().getAsInt()==0)empty++;

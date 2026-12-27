@@ -126,6 +126,12 @@ final class ObjectAssignment {
         return hasRoi(o) && (step.isEmpty()||step.equals(o.getMetadata().get("CI Workflow step"))) && hasClass(o,cls);
     }
 
+    // Bounding boxes only select candidates. Exact contains/intersection and tie-breaking remain unchanged.
+    private static Envelope bounds(ROI roi) {
+        return new Envelope(roi.getBoundsX(),roi.getBoundsX()+roi.getBoundsWidth(),
+                roi.getBoundsY(),roi.getBoundsY()+roi.getBoundsHeight());
+    }
+
     static Counts measure(PathObjectHierarchy hierarchy,Options opt,BooleanSupplier cancelled){
         var regions=new LinkedHashMap<PathObject,Integer>();
         var byPlane=new HashMap<ImagePlane,STRtree>();
@@ -141,7 +147,7 @@ final class ObjectAssignment {
             if(roi==null||!roi.isArea())continue;
             var region=new Region(obj,roi,opt.target()==Target.CYTOPLASM?nucleus:null);
             regions.put(obj,0);
-            byPlane.computeIfAbsent(plane(roi),k->new STRtree()).insert(roi.getGeometry().getEnvelopeInternal(),region);
+            byPlane.computeIfAbsent(plane(roi),k->new STRtree()).insert(bounds(roi),region);
         }
         int assigned=0,total=0,positive=0;
         var prefix=opt.prefix();
@@ -154,7 +160,7 @@ final class ObjectAssignment {
             Region best=null;
             double score=0;
             if(index!=null){
-                var envelope=new Envelope(roi.getGeometry().getEnvelopeInternal());
+                var envelope=bounds(roi);
                 envelope.expandBy(1);
                 for(var candidate:index.query(envelope)){
                     var region=(Region)candidate;

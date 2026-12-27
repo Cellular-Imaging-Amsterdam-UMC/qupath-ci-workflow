@@ -357,3 +357,9 @@ Select a step heading to inspect counts, branch differences and time by phase. A
 Check inputs before a run. CI HCS 0.1.21 adds per-well field counts including replicates. The estimate uses one example per selected well. Check inputs also identifies missing channels on derived images, unsupported colocalization and absent crop annotations. Image Quality Check uses full coverage unless Quick sample is selected. The decision uses the aggregate fraction per channel. The quality report includes the finite sample count and worst sampled frame.
 
 Run analysis only requires the same source selection, groups and upstream settings. Editing plots alone is supported. With Reuse unchanged enabled, local OME-Zarr intermediates from eligible image branches can be copied into an independent new run even when Keep images in project is off. The local index verifies paths, file sizes, timestamps and settings. It never restores an old object hierarchy onto a new temporary image. Missing inputs or unsupported branches are recomputed. Allow space for the new copy. See tools/TemporaryReuseTest.java for the fixture test.
+
+## Batch processing in 0.1.46
+
+Extra Measurements now indexes each candidate by its ROI bounds before applying the existing exact centroid or overlap rule. Assignment thresholds, tie-breaking, classifications and measurement names are unchanged.
+
+With CI DL Segmentation 0.4.18, Inspect shows how much histogram measurement time overlapped the next image. The time bar counts shared intervals once. See segmentation-metrics.json for gross measurements, overlapSeconds and pipelinedFields. The workflow runner still processes a whole step before starting the next step.
