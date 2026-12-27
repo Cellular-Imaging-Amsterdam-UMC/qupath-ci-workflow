@@ -27,7 +27,12 @@ final class AnimationDialog {
     private final CheckBox plate=new CheckBox("Plate overview and template");
     private final CheckBox results=new CheckBox("Plots, images and movies"),tables=new CheckBox("Table excerpts");
     private final ComboBox<Integer> fieldsPerWell=new ComboBox<>();
-    private final Label fieldCount=new Label();
+    private final ComboBox<Integer> extraResolution=new ComboBox<>();
+    private final Label fieldCount=new Label(),estimate=new Label();
+    private final javafx.animation.PauseTransition debounce=new javafx.animation.PauseTransition(javafx.util.Duration.millis(350));
+    private final java.util.concurrent.ExecutorService estimates=java.util.concurrent.Executors.newSingleThreadExecutor(
+            Thread.ofPlatform().daemon().name("ci-animation-size").factory());
+    private volatile int estimateRevision;
     private List<Integer> wellCounts=List.of();
     private final ComboBox<Integer> resolution=new ComboBox<>(),frames=new ComboBox<>();
     private final Label status=new Label(),source=new Label(),scope=new Label();
@@ -40,7 +45,7 @@ final class AnimationDialog {
     private AnimationRun current;
     private int revision;
     private Path exported;
-    private boolean exporting;
+    private boolean exporting,estimating;
 
     AnimationDialog(Stage owner,Project<BufferedImage> project,String filename,List<Path> folders,Path viewed){
         this.project=project;this.filename=filename;
@@ -92,16 +97,26 @@ final class AnimationDialog {
             var entry=a==null?null:current.entry(a.ref());
             cite.setDisable(entry==null||entry.getDescription()==null||entry.getDescription().isBlank());
             if(a!=null)open.setVisible(false);
+            scheduleEstimate();
         });
         resolution.getItems().addAll(640,960,1440,2048);resolution.setValue(1440);
         resolution.setId("animation-resolution");
+        resolution.setTooltip(new Tooltip("Maximum longest side of the starting image or field. Smaller images keep their original resolution."));
+        extraResolution.setId("animation-extra-resolution");
+        extraResolution.getItems().addAll(0,256,320,480,512,640,768,960,1024,1200,1440,2048);
+        extraResolution.setValue(0);
+        extraResolution.setConverter(new StringConverter<>(){
+            public String toString(Integer n){return n==null||n==0?"Automatic":n.toString();}
+            public Integer fromString(String value){return extraResolution.getValue();}
+        });
+        extraResolution.setTooltip(new Tooltip("Maximum longest side for every other field, including other wells. Automatic starts at the main size and may reduce resolution or frames to fit."));
         plate.setId("animation-plate");
         plate.setSelected(true);
         plate.setVisible(false);
         plate.managedProperty().bind(plate.visibleProperty());
         plate.setTooltip(new Tooltip("Add a plate map with playable fields and the saved condition codes."));
         fieldsPerWell.setId("animation-fields-per-well");
-        fieldsPerWell.setPrefWidth(185);
+        fieldsPerWell.setPrefWidth(165);
         fieldsPerWell.setValue(1);
         fieldsPerWell.setConverter(new StringConverter<>(){
             public String toString(Integer n){
@@ -111,17 +126,27 @@ final class AnimationDialog {
             }
             public Integer fromString(String value){return fieldsPerWell.getValue();}
         });
-        fieldsPerWell.valueProperty().addListener((o,b,a)->updateFieldCount());
         fieldCount.setWrapText(true);
-        var fieldOptions=new HBox(12,field("Fields per well",fieldsPerWell),fieldCount);
-        fieldOptions.setAlignment(Pos.CENTER_LEFT);
+        var perWell=field("Fields per well",fieldsPerWell);
+        var extra=field("Extra fields (px)",extraResolution);
+        var fieldRow=new HBox(12,perWell,extra);
+        var fieldOptions=new VBox(7,fieldRow,fieldCount);
+        perWell.visibleProperty().bind(fieldsPerWell.visibleProperty());
+        extra.visibleProperty().bind(extraResolution.visibleProperty());
+        for(var control:List.of(perWell,extra)){
+            control.managedProperty().bind(control.visibleProperty());
+            HBox.setHgrow(control,Priority.ALWAYS);
+        }
         fieldsPerWell.visibleProperty().bind(plate.visibleProperty().and(plate.selectedProperty())
                 .and(javafx.beans.binding.Bindings.size(fieldsPerWell.getItems()).greaterThan(1)));
-        fieldOptions.visibleProperty().bind(fieldsPerWell.visibleProperty());
+        fieldOptions.visibleProperty().bind(plate.visibleProperty().and(plate.selectedProperty())
+                .and(fieldsPerWell.visibleProperty().or(extraResolution.visibleProperty())));
         fieldOptions.managedProperty().bind(fieldOptions.visibleProperty());
         frames.getItems().addAll(10,24,60,120,240,360);frames.setValue(24);
         frames.setTooltip(new Tooltip("Evenly sample long series, including the first and last frame."));
-        for(var box:List.of(runs,image,resolution,frames))box.setMaxWidth(Double.MAX_VALUE);
+        frames.setId("animation-frames");
+        results.setId("animation-results");tables.setId("animation-tables");
+        for(var box:List.of(runs,image,resolution,frames,extraResolution,fieldsPerWell))box.setMaxWidth(Double.MAX_VALUE);
         var options=new HBox(12,field("Longest side (px)",resolution),field("Frames per series",frames));
         options.getChildren().forEach(n->HBox.setHgrow(n,Priority.ALWAYS));
         results.setSelected(true);tables.setSelected(true);tables.disableProperty().bind(results.selectedProperty().not());
@@ -147,13 +172,22 @@ final class AnimationDialog {
         save.setOnAction(e->chooseFile());
         cancel.setCancelButton(true);
         cancel.setOnAction(e->{if(exporting){stopped.set(true);status.setText("Stopping…");}else stage.close();});
-        var footer=new VBox(9,busy,status,actions);footer.setPadding(new Insets(10,18,14,18));
+        estimate.setId("animation-estimate");estimate.setWrapText(true);
+        estimate.managedProperty().bind(estimate.visibleProperty());estimate.setVisible(false);
+        estimate.setTooltip(new Tooltip("Based on encoded samples of the saved images, overlays and selected results. File size may vary between fields and frames."));
+        debounce.setOnFinished(e->requestEstimate());
+        for(var value:List.of(resolution.valueProperty(),frames.valueProperty(),fieldsPerWell.valueProperty(),
+                extraResolution.valueProperty(),plate.selectedProperty(),results.selectedProperty(),
+                tables.selectedProperty(),title.textProperty(),credit.textProperty())){
+            value.addListener((o,b,a)->scheduleEstimate());
+        }
+        var footer=new VBox(8,busy,estimate,status,actions);footer.setPadding(new Insets(10,18,14,18));
         var root=new BorderPane(scroll,top,null,footer,null);
         var screens=Screen.getScreensForRectangle(owner.getX(),owner.getY(),owner.getWidth(),owner.getHeight());
         var bounds=(screens.isEmpty()?Screen.getPrimary():screens.getFirst()).getVisualBounds();
-        stage.setScene(new Scene(root,Math.min(620,bounds.getWidth()*.9),Math.min(760,bounds.getHeight()*.79)));
+        stage.setScene(new Scene(root,Math.min(640,bounds.getWidth()*.9),Math.min(880,bounds.getHeight()*.85)));
         stage.setMinWidth(Math.min(475,bounds.getWidth()*.8));stage.setMinHeight(420);
-        stage.setOnHidden(e->{revision++;stopped.set(true);});
+        stage.setOnHidden(e->{revision++;stopEstimate();estimates.shutdown();stopped.set(true);});
         stage.show();
         runs.setValue(viewed!=null && folders.contains(viewed)?viewed:folders.getFirst());
     }
@@ -179,9 +213,10 @@ final class AnimationDialog {
     private void updateFieldCount(){
         int limit=Objects.requireNonNullElse(fieldsPerWell.getValue(),1);
         int total=wellCounts.stream().mapToInt(n->Math.min(limit,n)).sum();
-        fieldCount.setText(total+" fields across "+wellCounts.size()+" wells. "+
-                (limit==1?"One per well keeps the file smaller.":
-                total>200?"Large exports may use fewer frames and smaller previews.":"More fields increase HTML size and export time."));
+        extraResolution.setVisible(plate.isVisible() && plate.isSelected() && total>1);
+        fieldCount.setText(total+" field"+(total==1?"":"s")+" across "+wellCounts.size()+(wellCounts.size()==1?" well. ":" wells. ")+
+                (total==1?"":extraResolution.getValue()==0?"Automatic may reduce extra field size and frames to fit.":
+                "Only the starting field uses the main resolution."));
     }
 
     private void filter(){
@@ -194,7 +229,7 @@ final class AnimationDialog {
     }
     private void load(Path path){
         int request=++revision;
-        current=null;fieldsPerWell.setValue(1);search.clear();filter();source.setText("");scope.setText("");
+        current=null;stopEstimate();fieldsPerWell.setValue(1);extraResolution.setValue(0);search.clear();filter();source.setText("");scope.setText("");
         edits.clear();scripts.getChildren().clear();details.setVisible(false);
         save.setDisable(true);open.setVisible(false);
         busy.setProgress(-1);status.setText("Reading saved run…");
@@ -214,6 +249,7 @@ final class AnimationDialog {
                         suggestions.forEach((id,outline)->{
                             var box=new TextArea(outline);box.setPrefRowCount(5);box.setWrapText(true);
                             box.setId("animation-script-"+id);
+                            box.textProperty().addListener((o,b,a)->scheduleEstimate());
                             scripts.getChildren().add(field(current.graph.step(id).kind().label+" · "+id,box));edits.put(id,box);
                         });
                         details.setText("Review pseudocode ("+edits.size()+")");details.setVisible(true);
@@ -241,18 +277,66 @@ final class AnimationDialog {
         export(dest);
     }
 
-    void export(Path destination){
+    private void stopEstimate(){
+        estimateRevision++;
+        debounce.stop();
+        estimating=false;
+        estimate.setVisible(false);
+    }
+    private void scheduleEstimate(){
+        stopEstimate();
+        updateFieldCount();
+        if(current==null || image.getValue()==null || exporting || estimates.isShutdown())return;
+        showEstimate("Estimating HTML size…",false);
+        estimating=true;
+        debounce.playFromStart();
+    }
+    private void showEstimate(String text,boolean warn){
+        estimating=false;
+        estimate.setStyle("-fx-font-weight:bold;-fx-padding:6 9;-fx-background-radius:5;-fx-background-color:"+
+                (warn?"rgba(230,150,30,0.27)":"rgba(38,161,136,0.16)")+";");
+        estimate.setText(text);estimate.setVisible(true);
+    }
+    private void requestEstimate(){
+        int request=estimateRevision;
+        var snapshot=current;
+        var picked=image.getValue();
+        if(snapshot==null || picked==null || exporting || estimates.isShutdown())return;
+        var config=options();
+        if(config==null){stopEstimate();return;}
+        estimates.execute(()->{
+            if(request!=estimateRevision)return;
+            try{
+                var result=new AnimationExport(snapshot,picked,config,()->request!=estimateRevision,s->{}).estimate();
+                String size="Estimated HTML  ≈ "+AnimationExport.fileSize(result.htmlBytes());
+                String warning=result.overBudget()?"  ·  May exceed the media limit. Choose fewer fields, smaller images or fewer frames.":"";
+                Platform.runLater(()->{if(request==estimateRevision)showEstimate(size+warning,result.overBudget());});
+            }catch(Exception|LinkageError e){
+                Platform.runLater(()->{if(request==estimateRevision)showEstimate(e instanceof AnimationFrames.Full?
+                        "Media limit reached. Reduce the size or frame count.":"HTML estimate unavailable for this selection.",true);});
+            }
+        });
+    }
+
+    private AnimationExport.Options options(){
         var text=new LinkedHashMap<String,String>();
         for(var edit:edits.entrySet()){
             var value=edit.getValue().getText().strip();
             if(value.length()>3000||value.lines().count()>36||value.lines().anyMatch(l->l.length()>150)){
-                status.setText("Use up to 36 short lines per script, with at most 150 characters per line.");return;
+                status.setText("Use up to 36 short lines per script, with at most 150 characters per line.");return null;
             }
             if(!value.isBlank())text.put(edit.getKey(),value);
         }
-        var config=new AnimationExport.Options(title.getText().isBlank()?current.name:title.getText().strip(),
+        return new AnimationExport.Options(title.getText().isBlank()?current.name:title.getText().strip(),
                 credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text,plate.isSelected() && plate.isVisible(),
-                fieldsPerWell.isVisible()?fieldsPerWell.getValue():1);
+                fieldsPerWell.isVisible()?fieldsPerWell.getValue():1,extraResolution.isVisible()?extraResolution.getValue():0);
+    }
+
+    void export(Path destination){
+        var config=options();
+        if(config==null)return;
+        boolean pending=estimating;
+        if(pending)stopEstimate();
         var picked=image.getValue();
         var snapshot=current;
         save.setDisable(true);open.setVisible(false);body.setDisable(true);exporting=true;
@@ -262,14 +346,16 @@ final class AnimationDialog {
                 var exporter=new AnimationExport(snapshot,picked,config,stopped::get,
                     label->Platform.runLater(()->{if(!stopped.get())status.setText(label);}));
                 var report=exporter.write(destination);
+                String actual=AnimationExport.fileSize(Files.size(destination));
                 Platform.runLater(()->{
                     exported=destination;open.setVisible(true);
-                    status.setText("Saved "+report.slides()+" scenes · "+destination.getFileName()+
+                    status.setText("Saved "+actual+" · "+report.slides()+" scenes · "+destination.getFileName()+
                             (report.warnings().isEmpty()?"":" · "+report.warnings().size()+" notes in About. "+report.warnings().getFirst()));
                 });
             }catch(Exception|LinkageError e){Platform.runLater(()->status.setText(stopped.get()?"Export cancelled.":message(e)));}
             finally{Platform.runLater(()->{
                 exporting=false;body.setDisable(false);cancel.setText("Close");save.setDisable(false);busy.setProgress(0);
+                if(pending)scheduleEstimate();
             });}
         });
     }

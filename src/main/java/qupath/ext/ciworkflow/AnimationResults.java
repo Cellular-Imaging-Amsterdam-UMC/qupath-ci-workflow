@@ -174,8 +174,12 @@ final class AnimationResults {
             if(w<1||h<1||(long)w*h*total>64_000_000)throw new IOException("Oversized GIF");
             var canvas=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
             var ids=new ArrayList<Integer>();
-            int count=Math.min(limit,total);
-            for(int i=0;i<total;i++){
+            int wanted=Math.min(limit,total),count=pool.samples(wanted);
+            long before=pool.bytes();
+            // GIF frames depend on earlier frames. Sample a short contiguous prefix
+            // while estimating instead of decoding every frame up to the last.
+            int decoded=pool.estimating?count:total;
+            for(int i=0;i<decoded;i++){
                 pool.check.run();
                 var m=reader.getImageMetadata(i);
                 var info=m.getAsTree(m.getNativeMetadataFormatName());
@@ -195,7 +199,7 @@ final class AnimationResults {
                 var g=canvas.createGraphics();
                 try{
                     g.drawImage(frame,x,y,null);
-                    if(ids.size()<count && i==AnimationFrames.sample(ids.size(),total,count)){
+                    if(ids.size()<count && i==AnimationFrames.sample(ids.size(),decoded,count)){
                         var out=new ByteArrayOutputStream();ImageIO.write(canvas,"jpg",out);
                         ids.add(pool.put(out.toByteArray(),"jpeg"));
                     }
@@ -205,6 +209,7 @@ final class AnimationResults {
                     }
                 }finally{g.dispose();}
             }
+            pool.extrapolate(before,wanted,ids.size());
             return new Item("movie",title,ids,List.of(),total);
         }finally{reader.dispose();}
     }

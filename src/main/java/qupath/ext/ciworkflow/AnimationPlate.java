@@ -106,6 +106,9 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
         var columns=cols.stream().map(n->String.format(Locale.ROOT,"%02d",n)).toList();
         var wells=new ArrayList<Well>();
         String chosen="";
+        long before=pool.bytes();
+        int total=images.values().stream().mapToInt(entries->Math.min(entries.size(),fieldLimit)).sum();
+        int thumbs=0,sampled=0;
         int missing=0,done=0;
         for(var pos:content.keySet()){
             int col=cols.indexOf(pos.column());
@@ -124,7 +127,12 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
                     boolean main=entry.getID().equals(representative.getID());
                     if(!main && extra==0)continue;
                     if(!main)extra--;
-                    int thumb=thumbnail(entry,pool);
+                    int thumb=0;
+                    int index=thumbs++;
+                    if(!pool.estimating || index==AnimationFrames.sample(sampled,total,Math.min(5,total))){
+                        thumb=thumbnail(entry,pool);
+                        sampled++;
+                    }
                     if(main)media=thumb;
                     choices.add(new Field(main?id:id+"/"+i,entry.getID(),label(entry,i+1),thumb));
                 }
@@ -133,6 +141,7 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
             wells.add(new Well(id,rows.indexOf(pos.row()),col,content.get(pos),selected.contains(pos),
                     available.size(),media,choices));
         }
+        pool.extrapolate(before,thumbs,sampled);
         return new AnimationPlate(plate,chosen,rows,columns,wells,images.values().stream().mapToInt(List::size).sum(),images.size(),missing);
     }
 }

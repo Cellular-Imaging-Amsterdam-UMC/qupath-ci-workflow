@@ -22,7 +22,18 @@ final class AnimationFrames {
     private final AnimationRun source;
     final List<String> media=new ArrayList<>();
     private final int size,limit;
-    private long bytes;
+    static final long MEDIA_LIMIT=110_000_000L;
+    private long bytes,projected;
+    boolean estimating;
+
+    // Sample display data with the same renderer and codec as the real export.
+    // Count each encoded series once even when several scenes reuse it.
+    int samples(int count){return estimating?Math.min(3,count):count;}
+    void extrapolate(long before,int wanted,int sampled){
+        if(estimating && sampled>0 && wanted>sampled)
+            projected+=Math.round((bytes-before)*(double)(wanted-sampled)/sampled);
+    }
+    long projectedBytes(){return bytes+projected;}
     final Runnable check;
     final Consumer<String> status;
     AnimationFrames(AnimationRun source,int size,int limit,Runnable check,Consumer<String> status){
@@ -31,7 +42,7 @@ final class AnimationFrames {
 
     long bytes(){return bytes;}
     int put(byte[] image,String mime)throws IOException{
-        if(bytes+image.length>110_000_000)throw new Full();
+        if(bytes+image.length>MEDIA_LIMIT)throw new Full();
         bytes+=image.length;
         media.add("data:image/"+mime+";base64,"+Base64.getEncoder().encodeToString(image));
         return media.size()-1;
@@ -61,7 +72,8 @@ final class AnimationFrames {
         if(path==null&&entry==null)throw new IOException("Image no longer available.");
         try(var server=path!=null ? ImageServers.buildServer(path.toUri()):entry.getServerBuilder().build()){
             int w=server.getWidth(),h=server.getHeight(),nt=server.nTimepoints(),nz=server.nZSlices();
-            int count=Math.min(limit,nt>1?nt:firstZ?1:nz);
+            int wanted=Math.min(limit,nt>1?nt:firstZ?1:nz),count=samples(wanted);
+            long before=bytes;
             double ds=Math.max(1,Math.max(w,h)/(double)size);
             List<Integer> frames=new ArrayList<>(),times=new ArrayList<>(),planes=new ArrayList<>();
             var clock=new ArrayList<String>();
@@ -83,6 +95,7 @@ final class AnimationFrames {
                 if(Double.isFinite(seconds)&&cal.getTimeUnit()!=null)seconds*=cal.getTimeUnit().toNanos(1)/1e9;
                 clock.add(nt>1&&Double.isFinite(seconds)?String.format(Locale.ROOT,"%.2f s",seconds):"");
             }
+            extrapolate(before,wanted,count);
             double y=cal.getPixelHeightMicrons();
             var series=new Series(w,h,nz,nt,Double.isFinite(pixel)&&pixel>0?pixel:0,Double.isFinite(y)&&y>0?y:0,times,planes,clock,frames,only<0?"":channel);
             if(still!=null)lastPlane=new Plane(ref.id(),ref.file(),server.getMetadata(),still,series);

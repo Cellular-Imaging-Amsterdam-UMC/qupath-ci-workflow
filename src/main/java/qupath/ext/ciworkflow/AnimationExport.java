@@ -14,7 +14,11 @@ import static qupath.ext.ciworkflow.AnimationRecord.*;
 /** Builds a standalone presentation from one immutable run definition, never invoking its scripts. */
 final class AnimationExport {
     record Options(String title,String credit,int size,int limit,boolean results,boolean tables,
-                   Map<String,String> scripts,boolean includePlate,int fieldsPerWell) {
+                   Map<String,String> scripts,boolean includePlate,int fieldsPerWell,int extraSize) {
+        Options(String title,String credit,int size,int limit,boolean results,boolean tables,
+                Map<String,String> scripts,boolean includePlate,int fieldsPerWell){
+            this(title,credit,size,limit,results,tables,scripts,includePlate,fieldsPerWell,0);
+        }
         Options(String title,String credit,int size,int limit,boolean results,boolean tables,
                 Map<String,String> scripts,boolean includePlate){
             this(title,credit,size,limit,results,tables,scripts,includePlate,1);
@@ -23,6 +27,8 @@ final class AnimationExport {
             this(title,credit,size,limit,results,tables,scripts,true);
         }
         Options {
+            if(extraSize!=0 && (extraSize<256 || extraSize>2048))
+                throw new IllegalArgumentException("Invalid extra field resolution.");
             if(fieldsPerWell<1)throw new IllegalArgumentException("Select at least one field per well.");
             if(size<256||size>2048||limit<1||limit>360)throw new IllegalArgumentException("Invalid display limits.");
             scripts=Map.copyOf(scripts);
@@ -32,6 +38,16 @@ final class AnimationExport {
     record Node(String id,String name,String category,List<String> parents){}
     private AnimationPlate plate;
     private boolean markersOnly;
+    private long projectedReplays;
+    private int sampledFields;
+    record Estimate(long htmlBytes,long mediaBytes,int sampledFields){
+        boolean overBudget(){return mediaBytes>AnimationFrames.MEDIA_LIMIT;}
+    }
+    static String fileSize(long bytes){
+        return bytes>=1_000_000_000?String.format(Locale.ROOT,"%.2f GB",bytes/1e9):
+                bytes>=1_000_000?String.format(Locale.ROOT,"%.1f MB",bytes/1e6):
+                String.format(Locale.ROOT,"%.0f kB",bytes/1e3);
+    }
     private final AnimationRun run;
     private final AnimationRun.Input input;
     private final Options options;
@@ -283,26 +299,37 @@ final class AnimationExport {
         for(var candidate:run.inputs)if(candidate.step().equals(input.step()))
             byId.put(candidate.ref().id(),candidate);
         var replays=new LinkedHashMap<String,String>();
-        long available=110_000_000L-pool.bytes();
+        long available=AnimationFrames.MEDIA_LIMIT-pool.projectedBytes();
         int total=plate.wells().stream().mapToInt(w->w.choices().size()).sum();
-        int remaining=total-1;
+        int extras=total-1,index=0;
+        int samples=pool.estimating?Math.min(extras,5):extras;
+        boolean auto=options.extraSize()==0;
+        long sampledBytes=0;
         int reduced=0;
         for(var well:plate.wells())for(var field:well.choices()){
             if(field.key().equals(plate.focus()))continue;
             pool.check.run();
+            int remaining=extras-index;
+            int current=index++;
+            if(pool.estimating){
+                if(current!=AnimationFrames.sample(sampledFields,extras,samples))continue;
+                sampledFields++;
+            }
             var pick=byId.get(field.entryId());
             if(pick==null)continue;
             String label=well.id()+" · "+field.label();
-            status.accept("Preparing "+label+" · "+(total-remaining+1)+" / "+total);
-            int size=options.size(),limit=options.limit();
-            long share=available/Math.max(1,remaining--);
+            status.accept("Preparing "+label+" · "+(index+1)+" / "+total);
+            int size=auto?options.size():options.extraSize(),limit=options.limit();
+            long share=Math.max(0,available/remaining);
+            remaining--;
             // Bound the first read for very large multi-field exports.
-            if(options.fieldsPerWell()>1 && share<500_000L)
+            if(auto && options.fieldsPerWell()>1 && share<500_000L)
                 size=Math.min(size,Math.clamp((int)(700*Math.sqrt(share/500000.0)),300,480));
             while(true){
                 var config=new Options(options.title(),options.credit(),size,limit,options.results(),options.tables(),Map.of(),false);
                 var other=new AnimationExport(run,pick,config,cancelled,ignored->{});
-                other.markersOnly=size<=480 && share<500_000L;
+                other.pool.estimating=pool.estimating;
+                other.markersOnly=auto && size<=480 && share<500_000L;
                 try{
                     other.build(true);
                     var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")).toList();
@@ -317,10 +344,21 @@ final class AnimationExport {
                         var out=new OutputStreamWriter(zip,StandardCharsets.UTF_8)){
                         GSON.toJson(Map.of("input",pick.ref().name(),"scenes",images,"media",other.pool.media),out);
                     }
-                    if(bytes.size()<=share || (bytes.size()<=available && (size<=256&&limit<=1 || remaining==0))){
-                        replays.put(field.key(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
-                        available-=bytes.size();
-                        if(size!=options.size()||limit!=options.limit()||other.markersOnly)reduced++;
+                    // Gzip removes most of the Base64 expansion inside this field.
+                    long length=bytes.size()+other.pool.projectedBytes()-other.pool.bytes();
+                    boolean fixedOrMinimum=!auto || (size<=256 && limit<=1) || remaining==0;
+                    if(length<=share || (fixedOrMinimum && (pool.estimating || length<=available))){
+                        if(pool.estimating){
+                            sampledBytes+=length;
+                            projectedReplays=Math.round(sampledBytes*(double)extras/sampledFields);
+                            int next=sampledFields<samples?AnimationFrames.sample(sampledFields,extras,samples):extras;
+                            available=AnimationFrames.MEDIA_LIMIT-pool.projectedBytes()
+                                    -Math.round(sampledBytes*(double)next/sampledFields);
+                        }else{
+                            replays.put(field.key(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
+                            available-=length;
+                        }
+                        if(auto && (size!=options.size()||limit!=options.limit()||other.markersOnly))reduced++;
                         for(var note:other.warnings)warnings.add(label+" · "+note);
                         break;
                     }
@@ -330,7 +368,9 @@ final class AnimationExport {
                     warnings.add(label+" · field unavailable for replay");
                     break;
                 }
-                if(limit>1 && (other.pool.media.size()>8 || size<=480))limit=Math.max(1,limit/2);
+                if(!auto)throw new IOException("Plate exceeds the media limit. Choose Automatic, a smaller extra field size or fewer fields.");
+                if(limit>1 && (other.pool.media.size()>8 || size<=480))
+                    limit=Math.max(1,limit/2);
                 else if(size>256)size=Math.max(256,size*2/3);
                 else throw new IOException("Plate replay is too large. Reduce fields per well, image size or the frame limit.");
             }
@@ -339,9 +379,7 @@ final class AnimationExport {
         return replays;
     }
 
-    Report write(Path destination)throws Exception{
-        if(destination.toAbsolutePath().normalize().startsWith(run.run))
-            throw new IOException("Save the presentation outside its run folder so it survives run deletion.");
+    private Map<String,Object> presentation()throws Exception{
         build(false);
         var data=new LinkedHashMap<String,Object>();
         if(plate!=null){
@@ -353,10 +391,10 @@ final class AnimationExport {
         data.put("input",input.ref().name());data.put("sources",run.inputs.size());
         data.put("legacy",run.legacy);data.put("analysisOnly",run.analysisOnly);
         data.put("nodes",nodes);data.put("scenes",scenes);data.put("media",pool.media);data.put("warnings",warnings);
-        if(!destination.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".html"))
-            throw new IOException("Select an HTML file.");
-        pool.check.run();
-        status.accept("Writing offline HTML…");
+        return data;
+    }
+
+    private static String[] template()throws IOException{
         String html;
         try(var stream=AnimationExport.class.getResourceAsStream("animation.html")){
             if(stream==null)throw new IOException("Missing animation player.");
@@ -364,6 +402,39 @@ final class AnimationExport {
         }
         var parts=html.split("__PRESENTATION__",-1);
         if(parts.length!=2)throw new IOException("Invalid animation template.");
+        return parts;
+    }
+
+    /** Use a separate exporter so sampled frames cannot enter a real presentation. */
+    Estimate estimate()throws Exception{
+        var sample=new AnimationExport(run,input,options,cancelled,ignored->{});
+        sample.pool.estimating=true;
+        var data=sample.presentation();
+        sample.pool.check.run();
+        long bytes=0;
+        for(var part:template())bytes+=part.getBytes(StandardCharsets.UTF_8).length;
+        // Count the actual UTF-8 markup, shared results and geometry once. No temporary file.
+        var counter=new OutputStream(){
+            long length;
+            public void write(int b){length++;}
+            public void write(byte[] b,int off,int len){length+=len;}
+        };
+        try(var writer=new OutputStreamWriter(counter,StandardCharsets.UTF_8)){
+            GSON.toJson(data,writer);
+        }
+        long media=sample.pool.projectedBytes()+sample.projectedReplays;
+        return new Estimate(bytes+counter.length+4*((media-sample.pool.bytes()+2)/3),media,sample.sampledFields);
+    }
+
+    Report write(Path destination)throws Exception{
+        if(destination.toAbsolutePath().normalize().startsWith(run.run))
+            throw new IOException("Save the presentation outside its run folder so it survives run deletion.");
+        if(!destination.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".html"))
+            throw new IOException("Select an HTML file.");
+        var data=presentation();
+        pool.check.run();
+        status.accept("Writing offline HTML…");
+        var parts=template();
         Path tmp=Files.createTempFile(destination.toAbsolutePath().getParent(),".ci-animation-",".tmp");
         try{
             try(var writer=Files.newBufferedWriter(tmp)){

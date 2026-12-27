@@ -13,6 +13,15 @@ import static qupath.ext.ciworkflow.Workflow.*;
 
 /** Run with -ea and the installed QuPath libraries. Uses an isolated synthetic project. */
 public class AnimationTest {
+    private static int frameWidth(com.google.gson.JsonObject data)throws Exception{
+        int index=data.getAsJsonArray("scenes").asList().stream().map(e->e.getAsJsonObject())
+                .filter(s->s.has("series")).findFirst().orElseThrow().getAsJsonObject("series")
+                .getAsJsonArray("frames").get(0).getAsInt();
+        var uri=data.getAsJsonArray("media").get(index).getAsString();
+        var bytes=Base64.getDecoder().decode(uri.substring(uri.indexOf(',')+1));
+        return javax.imageio.ImageIO.read(new java.io.ByteArrayInputStream(bytes)).getWidth();
+    }
+
     public static void main(String[] args)throws Exception{
         ImageServers.getServerBuilderFactory();
         qupath.lib.scripting.QP.getCoreClasses();
@@ -27,10 +36,10 @@ public class AnimationTest {
         var run=WorkflowRunDirectory.create(project.getPath(),"Example",java.time.Instant.now());
         Files.writeString(run.resolve("workflow.json"),JSON.toJson(graph));
         for(int i=0;i<2;i++){
-            var image=new BufferedImage(200,100,BufferedImage.TYPE_INT_RGB);
+            var image=new BufferedImage(600,300,BufferedImage.TYPE_INT_RGB);
             var brush=image.createGraphics();
             brush.setColor(i==0?java.awt.Color.RED:java.awt.Color.GREEN);
-            brush.fillRect(0,0,200,100);brush.dispose();
+            brush.fillRect(0,0,600,300);brush.dispose();
             var file=dir.resolve(i+".png");
             javax.imageio.ImageIO.write(image,"png",file.toFile());
             try(var server=ImageServers.buildServer(file.toUri())){
@@ -51,7 +60,11 @@ public class AnimationTest {
         var cfg=new AnimationExport.Options(title,"Study",640,10,true,false,Map.of("operation","Measure each object"));
         var result=dir.resolve("show.html");
         var exporter=new AnimationExport(source,source.inputs.get(1),cfg,()->false,s->{});
+        var estimate=exporter.estimate();
+        assert !estimate.overBudget() && estimate.sampledFields()==0;
         var report=exporter.write(result);
+        assert estimate.htmlBytes()==Files.size(result);
+        assert AnimationExport.fileSize(1_565_350L).equals("1.6 MB");
         assert report.steps()==2 && report.media()==1;
         String html=Files.readString(result);
         assert html.contains("Measure each object") && html.contains("Field 1");
@@ -121,7 +134,18 @@ public class AnimationTest {
         assert compact.wells().getFirst().choices().size()==1;
         assert compact.wells().getFirst().choices().getFirst().entryId().equals(chosen.ref().id());
         var multi=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),true,2);
-        new AnimationExport(plate,chosen,multi,()->false,s->{}).write(result);
+        assert multi.extraSize()==0;
+        var export=new AnimationExport(plate,chosen,multi,()->false,s->{});
+        var forecast=export.estimate();
+        assert forecast.sampledFields()==1;
+        export.write(result);
+        assert Math.abs(forecast.htmlBytes()-Files.size(result))<200;
+        for(int edge:List.of(-1,1,255,2049)){
+            try{
+                new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),true,2,edge);
+                throw new AssertionError("Invalid extra size accepted");
+            }catch(IllegalArgumentException expected){}
+        }
         var deck=JsonParser.parseString(Files.readString(result).split("const D=",2)[1].split(";\\Rconst ",2)[0]).getAsJsonObject();
         var fields=deck.getAsJsonObject("plate").getAsJsonArray("wells").get(0).getAsJsonObject().getAsJsonArray("choices");
         assert fields.size()==2;
@@ -129,6 +153,20 @@ public class AnimationTest {
         assert fields.get(1).getAsJsonObject().get("label").getAsString().equals("Field 7");
         assert fields.get(1).getAsJsonObject().get("key").getAsString().equals("A01");
         assert deck.getAsJsonObject("wellReplays").has("A01/0");
+        var sized=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),true,2,320);
+        var custom=new AnimationExport(plate,chosen,sized,()->false,s->{});
+        assert custom.estimate().htmlBytes()<forecast.htmlBytes();
+        custom.write(result);
+        var customDeck=JsonParser.parseString(Files.readString(result).split("const D=",2)[1].split(";\\Rconst ",2)[0]).getAsJsonObject();
+        assert frameWidth(customDeck)==600;
+        var packed=Base64.getDecoder().decode(customDeck.getAsJsonObject("wellReplays").get("A01/0").getAsString());
+        try(var in=new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(packed))){
+            assert frameWidth(JsonParser.parseString(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject())==320;
+        }
+        try{
+            new AnimationExport(plate,chosen,sized,()->true,s->{}).estimate();
+            throw new AssertionError("Estimation ignored cancellation");
+        }catch(CancellationException expected){}
         entries.getFirst().getMetadata().put("HCS replicate","Other");
         assert AnimationPlate.counts(plate,chosen).equals(List.of(1));
         System.out.println("ANIMATION_TEST_OK");

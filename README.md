@@ -245,7 +245,11 @@ The default longest side is 1440 pixels. Smaller input frames keep their native 
 
 Select a well on either map. With multiple exported fields, choose a thumbnail to start that field. Use the **Field** button to switch within a well and the **Plate** button to return. The run-wide plots and table excerpts are shared. Choosing a field never reruns the analysis.
 
-The browser decodes one compressed field sequence at a time. Use a current browser with gzip DecompressionStream support. Additional fields increase the HTML size and export time. To stay within the export budget the exporter can sample fewer frames, reduce display size or show centres instead of outlines for additional fields. Review About this run for warnings. Unrecorded wells do not have a play action. Check the content of all included fields before sharing.
+**Estimated HTML** updates in the background when you change the input, resolution, frame limit, fields or included results. The estimate uses the actual HTML player, encoded image samples, overlays and shared results. Heterogeneous fields and long series can change the final size. The status shows the actual file size after saving.
+
+**Extra fields (px)** controls the longest side of every included field except the starting one, including other wells with one recording. Choose **Automatic** to adapt to the available space, or choose a limit between 256 and 2048 pixels. The exporter never upscales smaller fields. A fixed size preserves the selected resolution and frame limits. If the media exceed the 110 MB budget before outer Base64 encoding, choose a smaller size, fewer fields or Automatic. The final HTML can be larger than the media budget.
+
+The browser decodes one compressed field sequence at a time. Use a current browser with gzip DecompressionStream support. Additional fields increase the HTML size and export time. In Automatic mode the exporter can sample fewer frames, reduce display size or show centres instead of outlines for additional fields. Review About this run for warnings. Unrecorded wells do not have a play action. Check the content of all included fields before sharing.
 
 Use `tools/test_animation_player.py` with Playwright and exported HTML files to check starting at zero, switching fields, shared result identity and replay. The regression test in `tools/AnimationTest.java` uses an isolated two-image project. Compile with the QuPath libraries and CI Workflow JAR and run with assertions enabled to check selection, cancellation, safe serialization and earlier run support.
 
