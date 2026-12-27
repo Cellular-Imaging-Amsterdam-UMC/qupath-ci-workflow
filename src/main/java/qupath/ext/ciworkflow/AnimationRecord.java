@@ -1,0 +1,190 @@
+package qupath.ext.ciworkflow;
+
+import com.google.gson.Gson;
+import qupath.lib.projects.ProjectImageEntry;
+import java.awt.geom.PathIterator;
+import java.awt.image.BufferedImage;
+import java.io.*;
+import java.nio.file.*;
+import java.util.*;
+import java.util.zip.*;
+import static qupath.ext.ciworkflow.Workflow.*;
+
+/** Keep the routing and the geometry as seen at each step. Pixels stay in the
+ * source or run folder. No network reads, bitmap copies or extra project entries. */
+final class AnimationRecord {
+    static final String FILE="animation.zip";
+    static final Gson GSON=new Gson();
+    record Ref(String origin,String id,String name,String file,String overlay){}
+    record Index(int version,Map<String,List<Ref>> steps,Map<String,String> states){}
+    record Mark(int t,int z,double x,double y,String path,String color){}
+    record Layer(int count,List<Mark> marks,Map<String,Integer> classes,Map<String,Double> means,Map<String,Integer> samples){}
+    private final Map<String,List<Ref>> steps=new LinkedHashMap<>();
+    private final Map<String,String> origin=new HashMap<>();
+    private final Map<String,String> files=new HashMap<>();
+    private Path root,temp;
+    private ZipOutputStream zip;
+    private long remaining=128L<<20;
+    private int number;
+    private static void warn(Exception e){
+        org.slf4j.LoggerFactory.getLogger(AnimationRecord.class).warn("Animation snapshot unavailable",e);
+    }
+    void start(Path folder){
+        try {
+            root=folder.toAbsolutePath().normalize();
+            temp=Files.createTempFile(root,".animation-",".tmp");
+            zip=new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)));
+            zip.setLevel(Deflater.BEST_SPEED);
+        } catch(Exception e){warn(e);}
+    }
+
+    static boolean hasLayer(Step s){
+        return switch(s.kind()){
+            case PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
+                 MEASURE_OBJECTS, EXTRA_MEASUREMENTS, GROOVY -> true;
+            default -> false;
+        };
+    }
+
+    static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step) throws IOException {
+        var hierarchy=entry.readHierarchy();
+        var classes=new TreeMap<String,Integer>();
+        var stats=new LinkedHashMap<String,DoubleSummaryStatistics>();
+        List<Mark> marks=new ArrayList<>();
+        int count=0, budget=1_200_000;
+        boolean dense=hierarchy.nObjects()>5000;
+        // Spread the display budget over the entire series, including its final frames.
+        int stride=Math.max(1,Math.ceilDiv(hierarchy.nObjects(),40000));
+        for(var obj:hierarchy.getFlattenedObjectList(null)){
+            var roi=obj.getROI();
+            if(roi==null||roi.isEmpty())continue;
+            if(step.kind()==Kind.SEGMENTATION && !step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
+            if(step.kind()==Kind.PIXELS && obj.isDetection()!=(step.settings().has("detections")
+                    && step.settings().get("detections").getAsBoolean()))continue;
+            if((step.kind()==Kind.WATERSHED||step.kind()==Kind.OBJECT_CLASSIFIER) && !obj.isDetection())continue;
+            if(step.kind()==Kind.FILTER_OBJECTS && step.settings().has("objectType")){
+                String type=step.settings().get("objectType").getAsString();
+                if(type.equals("DETECTIONS")&&!obj.isDetection() || type.equals("ANNOTATIONS")&&!obj.isAnnotation())continue;
+            }
+            var type=obj.getPathClass();
+            String label=type==null?(obj.isDetection()?"Detection":"Annotation"):type.toString();
+            classes.merge(label,1,Integer::sum);
+            var list=obj.getMeasurementList();
+            if((count<50 || step.kind()==Kind.EXTRA_MEASUREMENTS && stats.size()<2) && stats.size()<12)for(var key:list.getNames()){
+                if(stats.size()>=12)break;
+                if(step.kind()==Kind.EXTRA_MEASUREMENTS && !key.startsWith("Extra") && !key.endsWith(": Count") && !key.endsWith(": Positive"))continue;
+                if(!key.contains("ID") && !key.contains("Index"))stats.computeIfAbsent(key,k->new DoubleSummaryStatistics());
+            }
+            for(var stat:stats.entrySet()){
+                double value=list.get(stat.getKey());
+                if(Double.isFinite(value))stat.getValue().accept(value);
+            }
+            count++;
+            if((count-1)%stride!=0||!Double.isFinite(roi.getCentroidX()+roi.getCentroidY()))continue;
+            String shape="";
+            if(!dense && budget>0 && roi.isArea()){
+                var outline=roi.getShape();
+                if(roi.getNumPoints()>65 && step.kind()!=Kind.PIXELS){
+                    try{
+                        outline=qupath.lib.roi.ShapeSimplifier.simplifyPath(new java.awt.geom.Path2D.Double(outline),1.0);
+                    }catch(RuntimeException ignored){ /* Retain the original path. */ }
+                }
+                var it=outline.getPathIterator(null,.6);
+                double[] xy=new double[6];
+                var path=new StringBuilder();
+                while(!it.isDone() && path.length()<(step.kind()==Kind.PIXELS?400000:6000)){
+                    int cmd=it.currentSegment(xy);
+                    if(cmd==PathIterator.SEG_CLOSE)path.append('Z');
+                    else path.append(cmd==PathIterator.SEG_MOVETO?'M':'L').append(Math.round(xy[0]*10)).append(' ').append(Math.round(xy[1]*10));
+                    it.next();
+                }
+                if(it.isDone())shape=path.toString();
+                budget-=shape.length();
+            }
+            String color=type==null||type.getColor()==null?"#63ffd0":"#"+Integer.toHexString((type.getColor()&0xffffff)|0x1000000).substring(1);
+            if(step.kind()==Kind.EXTRA_MEASUREMENTS && step.settings().has("assignment")){
+                if(label.toLowerCase(Locale.ROOT).endsWith(" positive"))color="#ffbd62";
+                else if(label.toLowerCase(Locale.ROOT).endsWith(" negative"))color="#68c6e0";
+            }
+            marks.add(new Mark(roi.getT(),roi.getZ(),Math.round(roi.getCentroidX()*10)/10.,Math.round(roi.getCentroidY()*10)/10.,shape,color));
+        }
+        // Avoid drawing detailed outlines only in the first tiles of a large field.
+        if(budget<=0)marks.replaceAll(m->new Mark(m.t,m.z,m.x,m.y,"",m.color));
+        var means=new LinkedHashMap<String,Double>();
+        stats.forEach((name,stat)->{if(Double.isFinite(stat.getAverage()))means.put(name,stat.getAverage());});
+        var samples=new LinkedHashMap<String,Integer>();
+        stats.forEach((name,stat)->samples.put(name,(int)stat.getCount()));
+        return new Layer(count,marks,classes,means,samples);
+    }
+
+    private String relative(ProjectImageEntry<BufferedImage> e){
+        try{
+            for(var uri:e.getURIs()) if("file".equalsIgnoreCase(uri.getScheme())){
+                var file=Path.of(uri).toAbsolutePath().normalize();
+                if(file.startsWith(root))return root.relativize(file).toString().replace('\\','/');
+            }
+        }catch(Exception ignored){}
+        return "";
+    }
+
+    void capture(Step step,Collection<ProjectImageEntry<BufferedImage>> inputs,List<ProjectImageEntry<BufferedImage>> outputs){
+        if(zip==null)return;
+        try{
+            var refs=new ArrayList<Ref>();
+            var parents=List.copyOf(inputs);
+            var images=outputs.isEmpty() && !step.kind().producesProjectImages()?parents:outputs;
+            int i=0;
+            for(var entry:images){
+                String id=entry.getID();
+                String file=files.getOrDefault(id,"");
+                if(step.kind().isSource())origin.put(id,id);
+                else if(step.kind().producesProjectImages()&&!step.bypass()){
+                    file=relative(entry);
+                    files.put(id,file);
+                    int parent=parents.size()==1?0:parents.size()==images.size()?i:-1;
+                    if(step.kind()==Kind.IMAGE_PREPARATION && !file.isBlank()){
+                        var name=Path.of(file).getFileName().toString();
+                        if(name.matches("[0-9]+-[0-9]+-prepared\\.ome\\.zarr"))parent=Integer.parseInt(name.split("-")[0])-1;
+                    }
+                    if(parent>=0&&parent<parents.size())origin.put(id,origin.getOrDefault(parents.get(parent).getID(),parents.get(parent).getID()));
+                }
+                String layer="";
+                if(!step.bypass() && hasLayer(step) && remaining>0 && entry.hasImageData()){
+                    try{
+                        var data=GSON.toJson(layer(entry,step)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                        if(data.length<=remaining && data.length<=4_000_000){
+                            String key="layers/"+(++number)+".json";
+                            put(key,data);
+                            remaining-=data.length;
+                            layer=key;
+                        }
+                    }catch(Exception e){warn(e);}
+                }
+                refs.add(new Ref(origin.getOrDefault(id,id),id,entry.getImageName(),file,layer));
+                i++;
+            }
+            steps.put(step.id(),refs);
+        }catch(Exception e){warn(e);}
+    }
+
+    private void put(String key,byte[] bytes)throws IOException{
+        zip.putNextEntry(new ZipEntry(key));
+        zip.write(bytes);
+        zip.closeEntry();
+    }
+    void finish(Map<String,WorkflowRun.Progress> states,boolean success){
+        if(temp==null)return;
+        try{
+            try(var out=zip){
+                if(!success || out==null)return;
+                Map<String,String> status=new LinkedHashMap<>();
+                states.forEach((key,p)->status.put(key,p.state()));
+                put("index.json",GSON.toJson(new Index(1,steps,status)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            }
+            Files.move(temp,root.resolve(FILE));
+        }catch(Exception e){warn(e);}
+        finally{
+            try{Files.deleteIfExists(temp);}catch(IOException e){warn(e);}
+        }
+    }
+}

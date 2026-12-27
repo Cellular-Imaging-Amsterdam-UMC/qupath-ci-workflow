@@ -142,6 +142,7 @@ final class WorkflowRun {
         var exportFolders = new ArrayList<Path>();
         var runInputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
         var temporaryOutputs = new LinkedHashMap<String, ProjectImageEntry<BufferedImage>>();
+        var animation = new AnimationRecord();
         var started = java.time.Instant.now();
         String outcome = "Finished";
         String summary = analysisOnly ? "Analysis completed using measurements from the previous run." : "Workflow completed.";
@@ -151,6 +152,7 @@ final class WorkflowRun {
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
                 if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Analysis using previous measurements.");
             }
+            if(trialPreview==null)animation.start(output);
             if(workflow.separateFields()){
                 fields=WorkflowRunDirectory.fieldProject(project.getPath(),workflowName,true);
                 if(fields==null)throw new java.io.IOException("Cannot open the workflow field project.");
@@ -187,6 +189,7 @@ final class WorkflowRun {
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
                     if(pass!=null && (!cleanup.enabled()||resume))pass.source(current);
+                    animation.capture(step,input,input);
                     preview(step,input,null);
                     progress(current, "Done", 1, detail, 0);
                     continue;
@@ -214,6 +217,7 @@ final class WorkflowRun {
                         pass.source(id);
                     }
                     outputs.put(id, fields);
+                    animation.capture(step,fields,fields);
                     preview(step,fields,null);
                     fields.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     var detail = Files.isRegularFile(folder.resolve("hcs-input.json")) && sourceSummary.get() != null
@@ -273,6 +277,7 @@ final class WorkflowRun {
                     var routed = new java.util.EnumMap<Workflow.Port,List<ProjectImageEntry<BufferedImage>>>(Workflow.Port.class);
                     forwarded.forEach((port, entries) -> routed.put(port,List.copyOf(entries.values())));
                     specific.put(current, routed);
+                    animation.capture(step,selected.values(),List.copyOf(selected.values()));
                     preview(step,selected.values(),null);
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
@@ -284,6 +289,7 @@ final class WorkflowRun {
                         involved.addAll(cached);
                         WorkflowImageObjects.applyOnFx(()->WorkflowImageObjects.requireSaved(gui,project,involved,"reusing step outputs"));
                         outputs.put(current,cached);
+                        animation.capture(step,selected.values(),cached);
                         series.reuse(step,cached);
                         progress(current,"Cached",1,"Reused verified project output",0);
                         continue;
@@ -337,6 +343,7 @@ final class WorkflowRun {
                         || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
+                animation.capture(step,selected.values(),result);
                 var view=workflow.editor().boxes().get(id);
                 if(temporary && result.size()==1 && view!=null && view.preview()){
                     try{
@@ -407,6 +414,7 @@ final class WorkflowRun {
             outcome = stopped ? "Stopped" : "Failed";
             summary = stopAt(current, stopped, text);
         } finally {
+            animation.finish(states,"Finished".equals(outcome));
             for (var folder : exportFolders) {
                 try {
                     var report = snapshot();

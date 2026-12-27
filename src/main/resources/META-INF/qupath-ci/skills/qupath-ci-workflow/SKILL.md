@@ -103,3 +103,7 @@ Use workflow_validate before running. Missing required settings block a run. Int
 ## Desktop test mode
 
 Use the editor's Check inputs for read-only inspection. For a rehearsal use Test on a copy or Inspect → Test to here. The test isolates one saved image, crop, time interval or HCS well. It skips Send to OMERO and defaults to excluding scripts. Scripts run with real user privileges. Do not equate workflow_run with a test. It runs on actual data. Confirm the selected scope and any deletion options before a normal run.
+
+## Presenting a saved run
+
+Direct users to Runs → Export animated workflow… in the desktop editor. Choose one image or plate field, review the run-wide results and the editable pseudocode, then save an offline HTML file. The recorder uses animation.zip and saved output files. Historical overlays may depend on current project objects. Never assume a displayed field limits a connected batch analysis. Review credits and identifying information before sharing. The HTML player does not execute workflow scripts.

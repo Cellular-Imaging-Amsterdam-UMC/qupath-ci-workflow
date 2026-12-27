@@ -1,0 +1,292 @@
+package qupath.ext.ciworkflow;
+
+import com.google.gson.JsonParseException;
+import java.io.*;
+import java.nio.charset.StandardCharsets;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import java.util.function.*;
+import static qupath.ext.ciworkflow.Workflow.*;
+import static qupath.ext.ciworkflow.AnimationRecord.*;
+
+/** Builds a standalone presentation from one immutable run definition, never invoking its scripts. */
+final class AnimationExport {
+    record Options(String title,String credit,int size,int limit,boolean results,boolean tables,
+                   Map<String,String> scripts) {
+        Options {
+            if(size<256||size>2048||limit<1||limit>360)throw new IllegalArgumentException("Invalid display limits.");
+            scripts=Map.copyOf(scripts);
+        }
+    }
+    record Report(int steps,int slides,int media,List<String> warnings){}
+    record Node(String id,String name,String category,List<String> parents){}
+    private final AnimationRun run;
+    private final AnimationRun.Input input;
+    private final Options options;
+    private final Consumer<String> status;
+    private final AnimationFrames pool;
+    private final AnimationResults results;
+    private final List<Map<String,Object>> scenes=new ArrayList<>();
+    private final List<Node> nodes=new ArrayList<>();
+    private final Map<String,List<Ref>> routed=new HashMap<>();
+    private final Map<String,AnimationFrames.Series> shown=new HashMap<>();
+    private final List<String> warnings=new ArrayList<>();
+
+    AnimationExport(AnimationRun run,AnimationRun.Input input,Options options,BooleanSupplier cancelled,Consumer<String> status){
+        this.run=run;this.input=input;this.options=options;this.status=status;
+        if(!run.inputs.contains(input))throw new IllegalArgumentException("Choose a recorded input.");
+        pool=new AnimationFrames(run,options.size,options.limit,()->{
+            if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new CancellationException();
+        },status);
+        results=new AnimationResults(pool,options.limit,options.tables);
+    }
+
+    static Map<String,String> scripts(Workflow graph){
+        var scripts=new LinkedHashMap<String,String>();
+        for(var s:graph.steps())if(!s.bypass()&&(s.kind()==Kind.ANALYSIS||s.kind()==Kind.GROOVY)){
+            String source=value(s,"script","");
+            var lines=new ArrayList<String>();
+            if(s.kind()==Kind.GROOVY){
+                lines.add("For each routed image");
+                if(source.contains("readRegion"))lines.add("Read pixel regions from the image");
+                if(source.contains("accumulate(")&&source.contains("Frame index"))lines.add("Accumulate signal by frame across optical sections");
+                if(source.contains("getMeasurementList")||source.contains("measurementList"))lines.add("Read or update object measurements");
+                if(source.contains("setPathClass"))lines.add("Apply object classifications");
+                if(source.contains("addObject"))lines.add("Add objects to the hierarchy");
+            }else{
+                if(source.contains("link_tracks") && source.contains("link_counts")){
+                    lines.add("Read frame counts and tracking coordinates");
+                    if(source.contains("counts.Objects.sum()"))lines.add("Check observations against the sum of counts");
+                    if(source.contains("Median speed"))lines.add("Group valid speeds by frame → median speed");
+                    if(source.contains("Track ID"))lines.add("Group positions by track ID → paths");
+                }else if(source.contains("Frame index"))lines.add("Read measurements and order them by frame");
+                else lines.add("Read the connected workflow inputs");
+                if(source.contains("threshold_otsu("))lines.add("Estimate the intensity cutoff with Otsu’s method");
+                if(source.contains("Counter(")&&source.contains("Classification"))lines.add("Count objects in each class");
+                if(source.contains("cKDTree("))lines.add("Look up nearby points in the image");
+                if(source.contains("groupby(")&&!source.contains("link_tracks"))lines.add("Group records and calculate summaries");
+                if(source.contains(".corr(") && (!source.contains("coverage_confluence_fields") ||
+                        graph.links().stream().anyMatch(link->link.target().equals(s.id()) && graph.step(link.source()).kind()==Kind.CONFLUENCE)))
+                    lines.add("Compare related measurements by correlation");
+                if(source.contains("qupath_image"))lines.add("Prepare the image and object overlay");
+                if(source.contains("savefig("))lines.add(source.contains("to_csv(")?"Render plots and write tables":"Render figures");
+                else if(source.contains("to_csv("))lines.add("Write result tables");
+                if(source.contains("shutil.copyfile") && source.contains("movies"))lines.add("Include any incoming movies");
+                if(lines.size()==1)lines.add("Collect the analysis outputs");
+            }
+            scripts.put(s.id(),String.join("\n",lines));
+        }
+        return scripts;
+    }
+    private static String value(Step s,String key,String fallback){
+        var v=s.settings().get(key);
+        return v==null||!v.isJsonPrimitive()?fallback:v.getAsString();
+    }
+
+    static String description(Step s){
+        return switch(s.kind()){
+            case INPUT -> "The selected project image supplies the source pixels for this run.";
+            case HCS_PLATE -> "One field from a plate selection. The following steps show its path through the workflow.";
+            case IMAGE_CHECK -> "Check the selected quality criteria before processing the image.";
+            case CALIBRATION -> "Set the physical scale for subsequent measurements.";
+            case IMAGE_PREPARATION -> "Prepare channels and regions for the next step. Z projection: "+value(s,"projection","None")+".";
+            case DENOISE -> "Reduce noise with "+value(s,"model","Noise2Noise FMD").replace('_',' ')+" at "+value(s,"strength","100")+"% strength.";
+            case DECONVOLVE -> "Correct optical blur using the microscope settings and the point spread function. Iterations: "+value(s,"iterations","automatic")+".";
+            case UNMIX -> "Separate overlapping channel signals using "+value(s,"method","the selected method").toLowerCase(Locale.ROOT)+" correction.";
+            case SEGMENTATION -> "Locate objects with "+value(s,"engine","the configured model").replace('_',' ')+
+                    (StepPreview.channel(s)==null?"":" on "+StepPreview.channel(s))+".";
+            case WATERSHED -> "Find nuclei with the QuPath watershed detector on the first image plane.";
+            case PIXELS -> "Classify pixels and create "+(Boolean.parseBoolean(value(s,"detections","false"))?"detections":"annotations")+" from connected regions.";
+            case OBJECT_CLASSIFIER -> "Apply the saved classifier to measured objects. Colours indicate object classes.";
+            case MEASURE_OBJECTS -> "Measure "+(Boolean.parseBoolean(value(s,"shape","true"))?
+                    Boolean.parseBoolean(value(s,"intensity","true"))?"shape and channel intensity":"shape":"channel intensity")+" on the existing objects.";
+            case EXTRA_MEASUREMENTS -> s.settings().has("assignment")&&s.settings().get("assignment").isJsonObject()
+                    && s.settings().getAsJsonObject("assignment").has("enabled") && s.settings().getAsJsonObject("assignment").get("enabled").getAsBoolean()
+                    ?"Assign detections to target objects and record counts and positivity.":"Add the selected features to the object measurements.";
+            case FILTER_OBJECTS -> "Apply the saved "+value(s,"action","filter").toLowerCase(Locale.ROOT)+
+                    " rule to "+value(s,"objectType","objects").toLowerCase(Locale.ROOT)+". The overlay shows the resulting selection.";
+            case CONFLUENCE -> "Estimate the fraction of the field covered by cells.";
+            case TRACKASTRA -> "Link detections across frames using "+value(s,"model","Trackastra")+". Each trail follows the same track ID.";
+            case HCS_PLATE_QUALITY -> "Review acquisition and coverage across wells and fields.";
+            case ANALYSIS -> "Summarise the routed data with the saved analysis script.";
+            case INTERACTIVE_ANALYSIS -> "Visualise the measurements with the saved plot settings.";
+            case GROOVY -> "Apply a QuPath script to the image and its objects.";
+            case EXPORT -> "Export the selected images, labels and measurement tables to the run folder.";
+            case SAVE_RESULTS -> "Save the selected analysis results and optional report.";
+            case OMERO_RESULTS -> "Publish selected results to OMERO. Playback makes no network requests.";
+        };
+    }
+
+    private Map<String,Object> slide(Step s,String type,String title,String body){
+        var m=new LinkedHashMap<String,Object>();
+        m.put("step",s.id());m.put("type",type);m.put("title",title);m.put("body",body);
+        scenes.add(m);return m;
+    }
+    private void image(Step step,Ref ref,List<String> parents)throws Exception{
+        var series=pool.load(ref,StepPreview.channel(step),step.kind()==Kind.WATERSHED);
+        var slide=slide(step,"image",step.kind().label,description(step));
+        slide.put("series",series);
+        if(step.kind().producesProjectImages()&&parents.size()==1){
+            var before=shown.get(parents.getFirst());
+            if(before!=null && before.width()==series.width()&&before.height()==series.height()
+                    &&before.t().equals(series.t())&&before.z().equals(series.z()))slide.put("before",before.frames());
+        }
+        shown.put(step.id(),series);
+        if(step.kind()==Kind.SEGMENTATION){
+            var model=value(step,"model","").replace('\\','/');
+            if(!model.isBlank() && !model.contains(":"))slide.put("model",model.substring(model.lastIndexOf('/')+1));
+            else if(model.matches("^[A-Za-z]:/.*"))slide.put("model",model.substring(model.lastIndexOf('/')+1));
+        }
+        if(!hasLayer(step))return;
+        Layer layer=run.overlay(ref);
+        if(layer==null && run.entry(ref)!=null && run.entry(ref).hasImageData()){
+            layer=AnimationRecord.layer(run.entry(ref),step);
+            slide.put("reconstructed",true);
+            if(!run.legacy)warnings.add(step.kind().label+" · using current project objects");
+        }
+        if(layer==null)warnings.add(step.kind().label+" · no archived object layer");
+        else{
+            slide.put("layer",layer);
+            if(layer.count()>layer.marks().size())warnings.add(step.kind().label+" · some markers omitted");
+            if(step.kind()==Kind.EXTRA_MEASUREMENTS){
+                var layerSamples=layer.samples();
+                layer.means().entrySet().stream().filter(e->e.getKey().endsWith(": Positive"))
+                        .findFirst().ifPresent(e->{
+                            slide.put("positive",e.getValue());
+                            if(layerSamples!=null && layerSamples.containsKey(e.getKey()))
+                                slide.put("targets",layerSamples.get(e.getKey()));
+                        });
+            }
+        }
+    }
+
+    private void build()throws Exception{
+        var seen=new HashSet<String>();
+        for(String id:run.graph.layoutOrder()){
+            pool.check.run();
+            var s=run.graph.step(id);
+            if(s.kind().isSource()&&!id.equals(input.step()))continue;
+            var parents=run.graph.links().stream().filter(l->l.target().equals(id)&&seen.contains(l.source())).map(Link::source).distinct().toList();
+            if(!id.equals(input.step()) && parents.isEmpty())continue;
+            var state=run.states.getOrDefault(id,"");
+            if(state.equals("Skipped")||state.equals("Waiting"))continue;
+            var refs=run.matching(s,input);
+            if(!run.legacy && !run.refs.getOrDefault(id,List.of()).isEmpty() && refs.isEmpty())continue;
+            if(!run.legacy && s.kind().producesProjectImages() && refs.isEmpty() && !s.bypass())continue;
+            if(run.legacy && run.inputs.size()>1 && run.refs.containsKey(id)&&refs.isEmpty())continue;
+            status.accept(s.kind().label);
+            var prior=parents.stream().flatMap(k->routed.getOrDefault(k,List.of()).stream()).distinct().toList();
+            if(refs.isEmpty()&&!s.kind().producesProjectImages())refs=prior;
+            if(s.bypass()){
+                routed.put(id,prior);
+                seen.add(id);
+                nodes.add(new Node(id,s.kind().label,"bypass",parents));
+                slide(s,"note",s.kind().label,"Bypassed in this run. No processing was performed by this step.");
+                continue;
+            }
+            if(refs.isEmpty()&&s.kind().producesProjectImages()&&run.inputs.size()>1&&!s.bypass()){
+                warnings.add(s.kind().label+" · no unambiguous output for this input");
+                continue;
+            }
+            routed.put(id,refs);seen.add(id);
+            nodes.add(new Node(id,s.kind().label,s.kind().category(),parents));
+            int first=scenes.size();
+            if(state.equals("Deferred")){
+                slide(s,"note",s.kind().label,"Deferred. The run collected inputs for a later analysis.");continue;
+            }
+            if(options.scripts.containsKey(id)){
+                var lines=options.scripts.get(id).lines().map(String::strip).filter(l->!l.isEmpty()).toList();
+                for(int i=0;i<lines.size();i+=6){
+                    var card=slide(s,"code",s.kind()==Kind.GROOVY?"QuPath script":"Analysis script",description(s));
+                    card.put("lines",lines.subList(i,Math.min(i+6,lines.size())));
+                }
+            }
+            if(s.kind().isSource() || s.kind().producesProjectImages() || hasLayer(s)
+                    || s.kind()==Kind.IMAGE_CHECK||s.kind()==Kind.CALIBRATION||s.kind()==Kind.HCS_PLATE_QUALITY){
+                if(refs.isEmpty()&&s.kind().producesProjectImages())warnings.add(s.kind().label+" · missing intermediate image");
+                for(var ref:refs){
+                    pool.check.run();
+                    try{image(s,ref,parents);}
+                    catch(AnimationFrames.Full|CancellationException e){throw e;}
+                    catch(Exception e){
+                        if(s.kind().isSource())throw new IOException("Cannot read the selected source. Check the original image location.",e);
+                        warnings.add(s.kind().label+" · image or overlay unavailable");
+                    }
+                }
+            }
+            if(s.kind()==Kind.TRACKASTRA && !refs.isEmpty()){
+                var ref=refs.getFirst();
+                try{
+                    var series=pool.load(ref,null,false);
+                    var tracks=AnimationResults.tracks(run,s,ref.name(),series);
+                    if(tracks!=null){
+                        var trackSlide=slide(s,"image","Trajectories",description(s));
+                        trackSlide.put("series",series);
+                        trackSlide.put("tracks",tracks);
+                    }
+                }catch(AnimationFrames.Full|CancellationException e){throw e;}
+                catch(Exception e){warnings.add("Track coordinates unavailable. Check the recorded results.");}
+            }
+            if(options.results && switch(s.kind()){
+                case TRACKASTRA, CONFLUENCE, INTERACTIVE_ANALYSIS, ANALYSIS, HCS_PLATE_QUALITY -> true; default -> false;
+            }){
+                String name=refs.isEmpty()?input.ref().name():refs.getFirst().name();
+                try{
+                    var artifacts=results.read(run,s,name);
+                    for(var item:artifacts.stream().sorted(Comparator.comparing(a->a.type().equals("table"))).toList()){
+                        var c=slide(s,item.type(),item.title(),description(s));
+                        c.put("result",item);
+                        c.put("shared",run.inputs.size()>1 && s.kind()!=Kind.TRACKASTRA);
+                    }
+                }catch(AnimationFrames.Full e){throw e;}
+                catch(IOException|JsonParseException e){warnings.add(s.kind().label+" · results unreadable");}
+            }
+            if(first==scenes.size()){
+                String detail=description(s);
+                if(s.kind().producesProjectImages() || hasLayer(s))detail="No matching saved image is available for this step.";
+                else if(!options.results && s.kind().category().equals("analysis"))detail="Analysis results excluded from this presentation.";
+                slide(s,"note",s.kind().label,detail);
+            }
+        }
+        if(pool.media.isEmpty() && !run.analysisOnly)
+            throw new IOException("No saved images are available for this selection.");
+        if(scenes.isEmpty())throw new IOException("No playable output for this selection.");
+        warnings.addAll(results.warnings);
+    }
+
+    Report write(Path destination)throws Exception{
+        if(destination.toAbsolutePath().normalize().startsWith(run.run))
+            throw new IOException("Save the presentation outside its run folder so it survives run deletion.");
+        build();
+        var data=new LinkedHashMap<String,Object>();
+        data.put("title",options.title);data.put("credit",options.credit);
+        data.put("date",run.run.getFileName().toString().replace('_',' '));
+        data.put("input",input.ref().name());data.put("sources",run.inputs.size());
+        data.put("legacy",run.legacy);data.put("analysisOnly",run.analysisOnly);
+        data.put("nodes",nodes);data.put("scenes",scenes);data.put("media",pool.media);data.put("warnings",warnings);
+        if(!destination.getFileName().toString().toLowerCase(Locale.ROOT).endsWith(".html"))
+            throw new IOException("Select an HTML file.");
+        pool.check.run();
+        status.accept("Writing offline HTML…");
+        String html;
+        try(var stream=AnimationExport.class.getResourceAsStream("animation.html")){
+            if(stream==null)throw new IOException("Missing animation player.");
+            html=new String(stream.readAllBytes(),StandardCharsets.UTF_8);
+        }
+        var parts=html.split("__PRESENTATION__",-1);
+        if(parts.length!=2)throw new IOException("Invalid animation template.");
+        Path tmp=Files.createTempFile(destination.toAbsolutePath().getParent(),".ci-animation-",".tmp");
+        try{
+            try(var writer=Files.newBufferedWriter(tmp)){
+                writer.write(parts[0]);
+                GSON.toJson(data,writer); // HTML escaping enabled. Never interpolate JSON as markup.
+                writer.write(parts[1]);
+            }
+            pool.check.run();
+            try{Files.move(tmp,destination,StandardCopyOption.ATOMIC_MOVE,StandardCopyOption.REPLACE_EXISTING);}
+            catch(AtomicMoveNotSupportedException e){Files.move(tmp,destination,StandardCopyOption.REPLACE_EXISTING);}
+        }finally{Files.deleteIfExists(tmp);}
+        return new Report(nodes.size(),scenes.size(),pool.media.size(),List.copyOf(warnings));
+    }
+}

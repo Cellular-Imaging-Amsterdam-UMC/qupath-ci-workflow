@@ -1,0 +1,116 @@
+package qupath.ext.ciworkflow;
+
+import qupath.lib.images.servers.*;
+import qupath.lib.regions.RegionRequest;
+import javax.imageio.ImageIO;
+import java.awt.image.BufferedImage;
+import java.io.*;
+import java.util.*;
+import java.util.concurrent.TimeUnit;
+import java.util.function.*;
+import static qupath.ext.ciworkflow.AnimationRecord.Ref;
+
+/** Bounded display sampling. Stretch is fixed within a channel and series. */
+final class AnimationFrames {
+    record Series(int width,int height,int planes,int times,double pixelWidth,double pixelHeight,List<Integer> t,List<Integer> z,
+                  List<String> clock,List<Integer> frames,String channel){}
+    private final Map<String,Series> cache=new HashMap<>();
+    private final AnimationRun source;
+    final List<String> media=new ArrayList<>();
+    private final int size,limit;
+    private long bytes;
+    final Runnable check;
+    final Consumer<String> status;
+    AnimationFrames(AnimationRun source,int size,int limit,Runnable check,Consumer<String> status){
+        this.source=source;this.size=size;this.limit=limit;this.check=check;this.status=status;
+    }
+
+    int put(byte[] image,String mime)throws IOException{
+        if(bytes+image.length>110_000_000)throw new Full();
+        bytes+=image.length;
+        media.add("data:image/"+mime+";base64,"+Base64.getEncoder().encodeToString(image));
+        return media.size()-1;
+    }
+    static final class Full extends IOException{
+        Full(){super("Presentation exceeds the size limit. Choose fewer frames or a smaller image size.");}
+    }
+    static int sample(int i,int length,int count){
+        return count==1?length/2:(int)Math.round((double)i*(length-1)/(count-1));
+    }
+    Series load(Ref ref,String channel,boolean firstZ)throws Exception{
+        var key=List.of(ref.id(),ref.file(),Objects.toString(channel,""),String.valueOf(firstZ)).toString();
+        if(cache.containsKey(key))return cache.get(key);
+        var entry=source.entry(ref);
+        var path=source.data(ref);
+        if(path==null&&entry==null)throw new IOException("Image no longer available.");
+        try(var server=path!=null ? ImageServers.buildServer(path.toUri()):entry.getServerBuilder().build()){
+            int w=server.getWidth(),h=server.getHeight(),nt=server.nTimepoints(),nz=server.nZSlices();
+            int count=Math.min(limit,nt>1?nt:firstZ?1:nz);
+            double ds=Math.max(1,Math.max(w,h)/(double)size);
+            List<Integer> frames=new ArrayList<>(),times=new ArrayList<>(),planes=new ArrayList<>();
+            var clock=new ArrayList<String>();
+            var cal=server.getPixelCalibration();
+            double pixel=cal.getPixelWidthMicrons();
+            int only=-1;
+            if(channel!=null)for(int c=0;c<server.nChannels();c++)
+                if(channel.equals(server.getChannel(c).getName())){only=c;break;}
+            var ranges=new HashMap<Integer,double[]>();
+            for(int i=0;i<count;i++){
+                check.run();
+                if(count>1)status.accept("Reading frame "+(i+1)+" of "+count);
+                int t=nt>1?sample(i,nt,count):0;
+                int z=firstZ?0:nt>1?nz/2:sample(i,nz,count);
+                var tile=server.readRegion(RegionRequest.createInstance(server.getPath(),ds,0,0,w,h,z,t));
+                var rgb=display(server,tile,only,ranges);
+                var out=new ByteArrayOutputStream();
+                ImageIO.write(rgb,"jpg",out);
+                frames.add(put(out.toByteArray(),"jpeg"));times.add(t);planes.add(z);
+                double seconds=cal.getTimepoint(t);
+                if(Double.isFinite(seconds)&&cal.getTimeUnit()!=null)seconds*=cal.getTimeUnit().toNanos(1)/1e9;
+                clock.add(nt>1&&Double.isFinite(seconds)?String.format(Locale.ROOT,"%.2f s",seconds):"");
+            }
+            double y=cal.getPixelHeightMicrons();
+            var series=new Series(w,h,nz,nt,Double.isFinite(pixel)&&pixel>0?pixel:0,Double.isFinite(y)&&y>0?y:0,times,planes,clock,frames,only<0?"":channel);
+            cache.put(key,series);
+            return series;
+        }
+    }
+
+    private static BufferedImage display(ImageServer<BufferedImage> server,BufferedImage tile,int only,Map<Integer,double[]> ranges){
+        int w=tile.getWidth(),h=tile.getHeight();
+        var rgb=new BufferedImage(w,h,BufferedImage.TYPE_INT_RGB);
+        if(server.isRGB() && only<0){
+            var g=rgb.createGraphics();
+            try{g.drawImage(tile,0,0,null);}finally{g.dispose();}
+            return rgb;
+        }
+        int[] pixels=new int[w*h];
+        var raster=tile.getRaster();
+        for(int c=0;c<Math.min(server.nChannels(),raster.getNumBands());c++){
+            if(only>=0 && c!=only)continue;
+            var raw=raster.getSamples(0,0,w,h,c,(float[])null);
+            var range=ranges.get(c);
+            if(range==null){
+                int stride=Math.max(1,raw.length/65000),n=0;
+                float[] sample=new float[1+raw.length/stride];
+                for(int j=0;j<raw.length;j+=stride)if(Float.isFinite(raw[j]))sample[n++]=raw[j];
+                if(n==0)continue;
+                Arrays.sort(sample,0,n);
+                double lo=sample[n/100],hi=sample[(int)(.998*n)];
+                if(!(hi>lo)){lo=sample[0];hi=sample[n-1];}
+                if(!(hi>lo))continue;
+                range=new double[]{lo,255/(hi-lo)};
+                ranges.put(c,range);
+            }
+            Integer color=server.getChannel(c).getColor();
+            int tint=only>=0||server.nChannels()==1||color==null||(color&0xffffff)==0?0xffffff:color;
+            for(int i=0;i<raw.length;i++){
+                int level=(int)Math.clamp((raw[i]-range[0])*range[1],0,255);
+                int prior=pixels[i],mixed=0;
+                for(int bit=0;bit<=16;bit+=8)mixed|=Math.min(255,((prior>>bit)&255)+level*((tint>>bit)&255)/255)<<bit;
+                pixels[i]=mixed;
+            }
+        }
+        rgb.setRGB(0,0,w,h,pixels,0,w);return rgb;
+    }
+}

@@ -229,6 +229,20 @@ The Save Results node writes into its step folder under `results/`.
 Stopping a run preserves
 the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
 
+## Export animated workflow
+
+After a normal run, choose **Runs → Export animated workflow…**. Select the timestamp and one image or field. Search by plate, well, field or image name. **Use image description** copies the current project description to Credits. Check it before sharing. Choose the longest side and the maximum number of frames. Review the suggested pseudocode for each script, one instruction per line. Clear it to omit that explanation. This changes only the presentation.
+
+Open the HTML file in a current desktop browser. It contains all media. Play, pause with Space, step with the arrow keys, scrub, select a node or jump directly to a result. Use the small arrows on a series to inspect individual sampled frames. Full screen and Large view help with projection. The original scripts never run in the player.
+
+* New successful runs record the input routing, relative generated-image paths and available object layers in `animation.zip`. Closing previews has no effect on recording. Source pixels and generated images remain in their normal locations. Keep them available until export. The HTML remains independent afterwards.
+* The recorder limits object data to 128 MiB of uncompressed snapshots per run. Complex shapes and dense fields use markers. Larger populations can be sampled. Earlier runs can use the project and run archives available at export time. Review **About this run** for omissions. Rerun if exact intermediate layers are required.
+* Time series are sampled across the recording. The player displays a middle optical section of a time volume, or a Z sequence for a static stack. The watershed detector operates on the first plane. Display ranges are visual aids. Original measurements stay in the project.
+* Plots, movies and table excerpts can describe the entire batch. They are labelled separately from the selected input. Disable those options if needed. Inspect image names, labels, table contents, credits and plots for sensitive data. This export does not anonymise research data. The media budget is 110 MB before Base64 encoding.
+* Suggested pseudocode uses local pattern matching. Review conditional logic, names and assumptions against the actual script. A script with no recognised operations gets a generic outline. No external model is contacted.
+
+The regression test in `tools/AnimationTest.java` uses an isolated two-image project. Compile with the QuPath libraries and CI Workflow JAR and run with assertions enabled to check selection, cancellation, safe serialization and earlier run support.
+
 ## Headless workflow
 
 The same engine can run on a local OME-Zarr input directory without starting

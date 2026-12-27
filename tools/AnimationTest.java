@@ -1,0 +1,70 @@
+package qupath.ext.ciworkflow;
+
+import java.awt.image.BufferedImage;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.CancellationException;
+import com.google.gson.JsonObject;
+import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageServers;
+import qupath.lib.projects.Projects;
+import static qupath.ext.ciworkflow.Workflow.*;
+
+/** Run with -ea and the installed QuPath libraries. Uses an isolated synthetic project. */
+public class AnimationTest {
+    public static void main(String[] args)throws Exception{
+        ImageServers.getServerBuilderFactory();
+        qupath.lib.scripting.QP.getCoreClasses();
+        var dir=Files.createTempDirectory("ci-presentation-");
+        var project=Projects.createProject(dir.toFile(),BufferedImage.class);
+        var input=Step.create("source",Kind.INPUT,0,0);
+        var settings=new JsonObject();
+        settings.addProperty("script","throw new Error('PRIVATE_SCRIPT_CONTENT')");
+        var script=new Step("operation",Kind.GROOVY,300,0,settings);
+        var graph=new Workflow(1,List.of(input,script),List.of(new Link("source","operation")));
+        String title="Study </script><script>window.injected=true</script>";
+        var run=WorkflowRunDirectory.create(project.getPath(),"Example",java.time.Instant.now());
+        Files.writeString(run.resolve("workflow.json"),JSON.toJson(graph));
+        for(int i=0;i<2;i++){
+            var image=new BufferedImage(200,100,BufferedImage.TYPE_INT_RGB);
+            var brush=image.createGraphics();
+            brush.setColor(i==0?java.awt.Color.RED:java.awt.Color.GREEN);
+            brush.fillRect(0,0,200,100);brush.dispose();
+            var file=dir.resolve(i+".png");
+            javax.imageio.ImageIO.write(image,"png",file.toFile());
+            try(var server=ImageServers.buildServer(file.toUri())){
+                var entry=project.addImage(server.getBuilder());
+                entry.setImageName("Field "+i);
+                entry.saveImageData(new ImageData<>(server,ImageData.ImageType.OTHER));
+            }
+        }
+        project.syncChanges();
+        var entries=project.getImageList();
+        var record=new AnimationRecord();
+        record.start(run);
+        record.capture(input,entries,entries);
+        record.capture(script,entries,entries);
+        record.finish(Map.of(),true);
+        var source=new AnimationRun(project,"Example",run);
+        assert source.inputs.size()==2;
+        var cfg=new AnimationExport.Options(title,"Study",640,10,true,false,Map.of("operation","Measure each object"));
+        var result=dir.resolve("show.html");
+        var exporter=new AnimationExport(source,source.inputs.get(1),cfg,()->false,s->{});
+        var report=exporter.write(result);
+        assert report.steps()==2 && report.media()==1;
+        String html=Files.readString(result);
+        assert html.contains("Measure each object") && html.contains("Field 1");
+        assert !html.contains("Field 0") && !html.contains("PRIVATE_SCRIPT_CONTENT");
+        assert !html.contains("</script><script>") && !html.contains("__PRESENTATION__");
+        assert AnimationFrames.sample(0,700,24)==0 && AnimationFrames.sample(23,700,24)==699;
+        try{
+            new AnimationExport(source,source.inputs.getFirst(),cfg,()->true,s->{}).write(result);
+            throw new AssertionError("Cancellation ignored");
+        }catch(CancellationException expected){assert Files.readString(result).equals(html);}
+        Files.writeString(run.resolve("preview-entries.json"),JSON.toJson(Map.of("source",List.of(List.of(entries.get(1).getID(),"Field 1")))));
+        Files.delete(run.resolve("animation.zip"));
+        var legacy=new AnimationRun(project,"Example",run);
+        assert legacy.legacy && legacy.inputs.size()==1 && legacy.inputs.getFirst().ref().name().equals("Field 1");
+        System.out.println("ANIMATION_TEST_OK");
+    }
+}

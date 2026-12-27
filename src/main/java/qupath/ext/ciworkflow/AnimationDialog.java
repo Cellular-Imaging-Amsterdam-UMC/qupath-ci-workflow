@@ -1,0 +1,222 @@
+package qupath.ext.ciworkflow;
+
+import javafx.application.Platform;
+import javafx.geometry.Insets;
+import javafx.geometry.Pos;
+import javafx.scene.Scene;
+import javafx.scene.control.*;
+import javafx.scene.layout.*;
+import javafx.stage.*;
+import javafx.util.StringConverter;
+import qupath.lib.gui.QuPathGUI;
+import qupath.lib.projects.Project;
+import java.awt.image.BufferedImage;
+import java.nio.file.*;
+import java.util.*;
+import java.util.concurrent.atomic.AtomicBoolean;
+
+/** One export per dialog. Run loading and image reads stay off the JavaFX thread. */
+final class AnimationDialog {
+    private final Stage stage=new Stage();
+    private final Project<BufferedImage> project;
+    private final String filename;
+    private final ComboBox<Path> runs=new ComboBox<>();
+    private final ComboBox<AnimationRun.Input> image=new ComboBox<>();
+    private final TextField search=new TextField(),title=new TextField();
+    private final TextArea credit=new TextArea();
+    private final CheckBox results=new CheckBox("Plots, images and movies"),tables=new CheckBox("Table excerpts");
+    private final ComboBox<Integer> resolution=new ComboBox<>(),frames=new ComboBox<>();
+    private final Label status=new Label(),source=new Label(),scope=new Label();
+    private final ProgressBar busy=new ProgressBar();
+    private final Button save=CiUi.button("Export HTML…"),cancel=CiUi.button("Close"),open=CiUi.button("Open HTML");
+    private final VBox body=new VBox(12),scripts=new VBox(10);
+    private final TitledPane details=new TitledPane("Script explanations",scripts);
+    private final Map<String,TextArea> edits=new LinkedHashMap<>();
+    private final AtomicBoolean stopped=new AtomicBoolean();
+    private AnimationRun current;
+    private int revision;
+    private Path exported;
+    private boolean exporting;
+
+    AnimationDialog(Stage owner,Project<BufferedImage> project,String filename,List<Path> folders,Path viewed){
+        this.project=project;this.filename=filename;
+        stage.initOwner(owner);
+        stage.initModality(Modality.WINDOW_MODAL);
+        stage.setTitle("Export animated workflow");
+        WorkflowIcon.apply(stage);
+        var heading=new Label("Export animated workflow",WorkflowIcon.view(30));
+        heading.setStyle("-fx-font-size:1.35em;-fx-font-weight:bold;");
+        var help=CiUi.button("Help");
+        help.setOnAction(e->QuPathGUI.openInBrowser(CiGuide.BASE+"workflow.html#animated-export"));
+        var top=new HBox(12,heading,spacer(),help);top.setAlignment(Pos.CENTER_LEFT);
+        top.setPadding(new Insets(14,18,14,18));
+        runs.setId("animation-run");image.setId("animation-image");save.setId("animation-save");
+        search.setId("animation-search");title.setId("animation-title");
+        runs.setConverter(new StringConverter<>(){
+            public String toString(Path p){
+                if(p==null)return "";
+                return p.getFileName().toString().replace('_',' ')+(p.equals(viewed)?"  ·  Viewing":"");
+            }
+            public Path fromString(String value){return null;}
+        });
+        runs.getItems().setAll(folders);
+        runs.valueProperty().addListener((o,b,a)->load(a));
+        title.setText(WorkflowRunDirectory.name(filename));
+        credit.setPromptText("Optional source, licence or presenter");
+        credit.setPrefRowCount(2);credit.setWrapText(true);
+        var cite=CiUi.button("Use image description");
+        cite.setId("animation-credit");
+        cite.setTooltip(new Tooltip("Copy the selected image description. Review it for private information before exporting."));
+        cite.setDisable(true);
+        cite.setOnAction(e->{
+            var selected=image.getValue();
+            if(selected!=null)credit.setText(current.entry(selected.ref()).getDescription());
+        });
+        var label=new Label("Credits");label.setStyle("-fx-font-weight:bold;");label.setLabelFor(credit);
+        var attribution=new HBox(6,label,spacer(),cite);attribution.setAlignment(Pos.CENTER_LEFT);
+        search.setPromptText("Find an image, plate, well or field…");
+        search.textProperty().addListener((o,b,a)->filter());
+        image.valueProperty().addListener((o,b,a)->{
+            save.setDisable(a==null||exporting);
+            var entry=a==null?null:current.entry(a.ref());
+            cite.setDisable(entry==null||entry.getDescription()==null||entry.getDescription().isBlank());
+            if(a!=null)open.setVisible(false);
+        });
+        resolution.getItems().addAll(640,960,1440,2048);resolution.setValue(960);
+        frames.getItems().addAll(10,24,60,120,240,360);frames.setValue(24);
+        frames.setTooltip(new Tooltip("Evenly sample long series, including the first and last frame."));
+        for(var box:List.of(runs,image,resolution,frames))box.setMaxWidth(Double.MAX_VALUE);
+        var options=new HBox(12,field("Longest side (px)",resolution),field("Frames per series",frames));
+        options.getChildren().forEach(n->HBox.setHgrow(n,Priority.ALWAYS));
+        results.setSelected(true);tables.setSelected(true);tables.disableProperty().bind(results.selectedProperty().not());
+        scope.setWrapText(true);scope.setStyle("-fx-padding:9;-fx-background-color:rgba(38,161,136,0.12);-fx-background-radius:6;");
+        source.setWrapText(true);
+        details.setAnimated(false);details.setExpanded(false);
+        details.managedProperty().bind(details.visibleProperty());
+        body.getChildren().addAll(field("Saved run",runs),source,field("One image or plate field",search),image,
+                field("Presentation title",title),attribution,credit,options,new FlowPane(16,6,results,tables),scope,details);
+        body.setPadding(new Insets(12,18,14,18));body.setFillWidth(true);
+        var scroll=new ScrollPane(body);
+        details.expandedProperty().addListener((o,b,expanded)->{
+            if(expanded)Platform.runLater(()->scroll.setVvalue(1));
+        });
+        scroll.setFitToWidth(true);scroll.setHbarPolicy(ScrollPane.ScrollBarPolicy.NEVER);
+        status.setWrapText(true);status.setMaxWidth(Double.MAX_VALUE);status.setId("animation-status");
+        busy.setMaxWidth(Double.MAX_VALUE);busy.setPrefHeight(5);
+        var actions=new HBox(9,open,spacer(),cancel,save);actions.setAlignment(Pos.CENTER_RIGHT);
+        open.managedProperty().bind(open.visibleProperty());open.setVisible(false);
+        open.setOnAction(e->{if(exported!=null)QuPathGUI.openInBrowser(exported.toUri().toString());});
+        save.setStyle("-fx-background-color:#176d64;-fx-text-fill:white;-fx-font-weight:bold;");
+        save.setDisable(true);
+        save.setOnAction(e->chooseFile());
+        cancel.setCancelButton(true);
+        cancel.setOnAction(e->{if(exporting){stopped.set(true);status.setText("Stopping…");}else stage.close();});
+        var footer=new VBox(9,busy,status,actions);footer.setPadding(new Insets(10,18,14,18));
+        var root=new BorderPane(scroll,top,null,footer,null);
+        var screens=Screen.getScreensForRectangle(owner.getX(),owner.getY(),owner.getWidth(),owner.getHeight());
+        var bounds=(screens.isEmpty()?Screen.getPrimary():screens.getFirst()).getVisualBounds();
+        stage.setScene(new Scene(root,Math.min(620,bounds.getWidth()*.9),Math.min(760,bounds.getHeight()*.79)));
+        stage.setMinWidth(Math.min(475,bounds.getWidth()*.8));stage.setMinHeight(420);
+        stage.setOnHidden(e->{revision++;stopped.set(true);});
+        stage.show();
+        runs.setValue(viewed!=null && folders.contains(viewed)?viewed:folders.getFirst());
+    }
+
+    private static Region spacer(){
+        var region=new Region();HBox.setHgrow(region,Priority.ALWAYS);return region;
+    }
+    private static VBox field(String name,Control input){
+        var label=new Label(name);label.setLabelFor(input);label.setStyle("-fx-font-weight:bold;");
+        return new VBox(4,label,input);
+    }
+    private void filter(){
+        image.getItems().clear();
+        if(current==null)return;
+        String q=search.getText().strip().toLowerCase(Locale.ROOT);
+        image.getItems().setAll(current.inputs.stream().filter(v->v.toString().toLowerCase(Locale.ROOT).contains(q)).toList());
+        if(!image.getItems().isEmpty())image.getSelectionModel().selectFirst();
+        else image.setPromptText("No matching input");
+    }
+    private void load(Path path){
+        int request=++revision;
+        current=null;search.clear();filter();source.setText("");scope.setText("");
+        edits.clear();scripts.getChildren().clear();details.setVisible(false);
+        save.setDisable(true);open.setVisible(false);
+        busy.setProgress(-1);status.setText("Reading saved run…");
+        Thread.ofPlatform().daemon().name("ci-animation-index").start(()->{
+            try{
+                var snapshot=new AnimationRun(project,filename,path);
+                var suggestions=AnimationExport.scripts(snapshot.graph);
+                Platform.runLater(()->{
+                    if(request!=revision)return;
+                    current=snapshot;filter();
+                    int count=current.inputs.size();
+                    source.setText(count+" recorded input"+(count==1?"":"s")+(snapshot.legacy?
+                        " · Older run. Available object overlays are reconstructed from current project data.":" · Saved workflow and recorded step references."));
+                    scope.setText((count>1?"Analysis results may include other images or wells from the run. ":"")+
+                        "Check image names and results before sharing. Original scripts are excluded.");
+                    if(!suggestions.isEmpty()){
+                        var note=new Label("Review these suggested outlines. Edit one instruction per line or clear the text to omit it. Changes apply to this export only.");
+                        note.setWrapText(true);scripts.getChildren().add(note);
+                        suggestions.forEach((id,outline)->{
+                            var box=new TextArea(outline);box.setPrefRowCount(5);box.setWrapText(true);
+                            box.setId("animation-script-"+id);
+                            scripts.getChildren().add(field(current.graph.step(id).kind().label+" · "+id,box));edits.put(id,box);
+                        });
+                        details.setText("Review pseudocode ("+edits.size()+")");details.setVisible(true);
+                    }
+                    busy.setProgress(0);status.setText("One self-contained HTML file. Playback works offline.");
+                });
+            }catch(Exception e){Platform.runLater(()->{if(request==revision){busy.setProgress(0);status.setText(message(e));}});}
+        });
+    }
+    private static String message(Throwable t){return Objects.toString(t.getMessage(),"Export unavailable.");}
+    private void chooseFile(){
+        if(current==null||image.getValue()==null||exporting)return;
+        var chooser=new FileChooser();
+        chooser.setTitle("Export animated workflow");
+        chooser.getExtensionFilters().add(new FileChooser.ExtensionFilter("HTML presentation","*.html"));
+        chooser.setInitialDirectory(project.getPath().getParent().toFile());
+        chooser.setInitialFileName(WorkflowRunDirectory.name(title.getText())+" - "+image.getValue().ref().id()+".html");
+        var file=chooser.showSaveDialog(stage);
+        if(file==null)return;
+        var dest=file.toPath();
+        if(!file.getName().toLowerCase(Locale.ROOT).endsWith(".html")){
+            dest=dest.resolveSibling(file.getName()+".html");
+            if(Files.exists(dest)){status.setText("Choose the existing .html file explicitly to replace it.");return;}
+        }
+        export(dest);
+    }
+
+    void export(Path destination){
+        var text=new LinkedHashMap<String,String>();
+        for(var edit:edits.entrySet()){
+            var value=edit.getValue().getText().strip();
+            if(value.length()>3000||value.lines().count()>36||value.lines().anyMatch(l->l.length()>150)){
+                status.setText("Use up to 36 short lines per script, with at most 150 characters per line.");return;
+            }
+            if(!value.isBlank())text.put(edit.getKey(),value);
+        }
+        var config=new AnimationExport.Options(title.getText().isBlank()?current.name:title.getText().strip(),
+                credit.getText().strip(),resolution.getValue(),frames.getValue(),results.isSelected(),tables.isSelected(),text);
+        var picked=image.getValue();
+        var snapshot=current;
+        save.setDisable(true);open.setVisible(false);body.setDisable(true);exporting=true;
+        stopped.set(false);cancel.setText("Stop");busy.setProgress(-1);status.setText("Preparing presentation…");
+        Thread.ofPlatform().daemon().name("ci-animation-export").start(()->{
+            try{
+                var exporter=new AnimationExport(snapshot,picked,config,stopped::get,
+                    label->Platform.runLater(()->{if(!stopped.get())status.setText(label);}));
+                var report=exporter.write(destination);
+                Platform.runLater(()->{
+                    exported=destination;open.setVisible(true);
+                    status.setText("Saved "+report.slides()+" scenes · "+destination.getFileName()+
+                            (report.warnings().isEmpty()?"":" · "+report.warnings().size()+" notes in About. "+report.warnings().getFirst()));
+                });
+            }catch(Exception|LinkageError e){Platform.runLater(()->status.setText(stopped.get()?"Export cancelled.":message(e)));}
+            finally{Platform.runLater(()->{
+                exporting=false;body.setDisable(false);cancel.setText("Close");save.setDisable(false);busy.setProgress(0);
+            });}
+        });
+    }
+}

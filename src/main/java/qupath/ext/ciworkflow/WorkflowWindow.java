@@ -585,7 +585,8 @@ public final class WorkflowWindow {
         if(savedName==null || isRunning())return;
         var project=project();
         var filename=savedName;
-        var history=new RunHistory(WorkflowRunDirectory.history(project.getPath(),filename),viewedRun);
+        var folders=WorkflowRunDirectory.history(project.getPath(),filename);
+        var history=new RunHistory(folders,viewedRun);
         history.populate(runs,stage,filename,path->guard(()->{
             if(project!=gui.getProject() || isRunning() || !discard() || project!=gui.getProject())return;
             WorkflowRunDirectory.requireRun(project.getPath(),filename,path);
@@ -601,6 +602,15 @@ public final class WorkflowWindow {
         }),(paths,total)->guard(()->{
             if(project==gui.getProject() && filename.equals(savedName))deleteRuns(paths,total);
         }));
+        if(!folders.isEmpty()){
+            var animation=CiUi.item("Export animated workflow…",WorkflowIcon.view(16));
+            animation.setId("workflow-export-animation");
+            animation.setOnAction(event->Platform.runLater(()->guard(()->{
+                if(stage.isShowing() && !isRunning() && project==gui.getProject())
+                    new AnimationDialog(stage,project,filename,folders,viewedRun);
+            })));
+            runs.getItems().addFirst(animation);
+        }
     }
 
     private void returnToCurrent() throws IOException {
