@@ -14,7 +14,7 @@ import java.util.regex.Pattern;
 /** A display-only summary of the saved source step. Never changes the well selection. */
 record AnimationPlate(String plate,String focus,List<String> rows,List<String> columns,
                       List<Well> wells,int fields,int acquired,int missing) {
-    record Well(String id,int row,int column,String condition,boolean selected,int fields,int media) {}
+    record Well(String id,int row,int column,String condition,boolean selected,int fields,int media,String entryId) {}
     private record Position(String row,int column) {}
     private static final Pattern POSITION=Pattern.compile("([A-Za-z]+)([0-9]+)");
 
@@ -48,7 +48,9 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
             counts.merge(well,1,Integer::sum);
             images.putIfAbsent(well,entry);
         }
-        // Keep the overview independent of which field the user chose to replay.
+        // The start well uses the explicitly selected field. All other wells use the
+        // first field in saved routing order for both their thumbnail and replay.
+        images.put(focus,current);
         var content=new LinkedHashMap<Position,String>();
         var selected=new HashSet<Position>();
         if(step.settings().has("wells")){
@@ -91,7 +93,7 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
                 catch(Exception e){missing++;}
             }
             wells.add(new Well(id,rows.indexOf(pos.row()),col,content.get(pos),selected.contains(pos),
-                    counts.getOrDefault(pos,0),media));
+                    counts.getOrDefault(pos,0),media,entry==null?"":entry.getID()));
         }
         return new AnimationPlate(plate,chosen,rows,columns,wells,counts.values().stream().mapToInt(i->i).sum(),counts.size(),missing);
     }

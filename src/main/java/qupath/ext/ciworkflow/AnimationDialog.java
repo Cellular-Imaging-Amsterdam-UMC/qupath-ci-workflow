@@ -81,7 +81,7 @@ final class AnimationDialog {
             save.setDisable(a==null||exporting);
             boolean hcs=a!=null&&current.graph.step(a.step()).kind()==Workflow.Kind.HCS_PLATE;
             plate.setVisible(hcs);
-            if(a!=null)scope.setText((hcs?"Overview includes other wells. ":"")+
+            if(a!=null)scope.setText((hcs?"The optional plate map includes a playable field from each recorded well. ":"")+
                     (hcs||current.inputs.size()>1?"The chosen input changes the replay only. Analysis results keep their original scope. ":"")+
                     "Check image names and results before sharing. Original scripts are excluded.");
             var entry=a==null?null:current.entry(a.ref());
@@ -94,7 +94,7 @@ final class AnimationDialog {
         plate.setSelected(true);
         plate.setVisible(false);
         plate.managedProperty().bind(plate.visibleProperty());
-        plate.setTooltip(new Tooltip("Includes other recorded wells from the same plate and their saved assignments."));
+        plate.setTooltip(new Tooltip("Include a playable field from each recorded well of this plate, with thumbnails and condition codes."));
         frames.getItems().addAll(10,24,60,120,240,360);frames.setValue(24);
         frames.setTooltip(new Tooltip("Evenly sample long series, including the first and last frame."));
         for(var box:List.of(runs,image,resolution,frames))box.setMaxWidth(Double.MAX_VALUE);

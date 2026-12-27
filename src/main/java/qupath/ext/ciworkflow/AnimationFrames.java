@@ -25,6 +25,7 @@ final class AnimationFrames {
         this.source=source;this.size=size;this.limit=limit;this.check=check;this.status=status;
     }
 
+    long bytes(){return bytes;}
     int put(byte[] image,String mime)throws IOException{
         if(bytes+image.length>110_000_000)throw new Full();
         bytes+=image.length;

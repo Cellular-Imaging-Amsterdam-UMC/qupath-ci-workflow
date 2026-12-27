@@ -116,9 +116,16 @@ dialog{max-height:86dvh}
 #plateDetail small{display:block;color:#abc2c4}
 #plateDetail strong{font-size:19px;color:#ffce90}
 @media(max-width:850px){#plateView{padding:5px;gap:6px}#plateKey{font-size:10px;gap:3px 8px}#plateDetail img{height:51px;width:51px}}
+#returnPlate{color:#ffce90;border-color:#976734;background:#34291c}
+#plateGrid .well.playable{cursor:pointer}
+#plateGrid .well.playable:is(:hover,:focus-visible){outline:2px solid #92ffdf;outline-offset:1px;z-index:3}
+#plateGrid .well:not(.playable){cursor:default}
+#plateDetail .well-play{color:var(--mint);font-size:12px;margin-top:5px;padding:4px 10px;min-height:28px;border-color:#3e7165}
+#plateDetail>div{min-width:0;overflow-wrap:anywhere}
+@media(max-width:620px){header:has(#returnPlate:not([hidden])){height:auto;flex-wrap:wrap;padding:9px 0;gap:8px}header:has(#returnPlate:not([hidden])) h1{max-width:76vw}#returnPlate{margin-right:auto}.tools:has(#returnPlate:not([hidden])){width:100%}}
 </style></head>
 <body><main>
-<header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
+<header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="returnPlate" hidden>↩ Plate</button><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
 <nav aria-label="Workflow steps"><div id="graph"><svg id="wires"></svg></div></nav>
 <section id="show">
 <div id="stage">
@@ -153,15 +160,21 @@ const colors={bypass:'#b5bfc2',input:'#73e5c4',prepare:'#88ccfa',segment:'#ceaff
 const pad=n=>String(n).padStart(2,'0');
 const fmt=t=>pad(Math.floor(t/60))+':'+pad(Math.floor(t%60));
 const nodes=new Map(D.nodes.map((n,i)=>[n.id,{...n,i}]));
-const scenes=D.scenes;
+let scenes=D.scenes;
 let total=0,at=0,index=-1,frame=-1,line=-1,playing=false,overlay=true,compare=false,large=false,last=0,animation=0,stamp=0;
-for(const [i,s] of scenes.entries()){
- s.start=total;
- s.count=s.series?.frames.length||s.result?.frames.length||1;
- s.duration=s.lines?s.lines.length*2.35:s.count>1?Math.max(7,Math.min(28,s.count/5)):s.type==='note'?4:6;
- total+=s.duration;
- $('jump').append(new Option((i+1)+' · '+s.title,String(i)));
+function timeline(){
+ total=0;
+ $('jump').replaceChildren();
+ for(const [i,s] of scenes.entries()){
+  s.start=total;
+  s.count=s.series?.frames.length||s.result?.frames.length||1;
+  s.duration=s.lines?s.lines.length*2.35:s.count>1?Math.max(7,Math.min(28,s.count/5)):s.type==='note'?4:6;
+  total+=s.duration;
+  $('jump').append(new Option((i+1)+' · '+s.title,String(i)));
+ }
+ $('seek').max=total;$('end').textContent=fmt(total);
 }
+timeline();
 $('name').textContent=document.title=D.title;
 $('name').title=D.title;
 $('context').append(tag('p',D.input),tag('p',D.date+' · '+D.sources+' recorded input'+(D.sources===1?'':'s')));
@@ -284,9 +297,10 @@ function draw(s,f){
    }
  };
  img.onerror=()=>{if(token===stamp)$('time').textContent='Frame unavailable'};
- img.src=D.media[seq[f]];
+ img.src=mediaFor(s)[seq[f]];
  const labels=[];
  if(series){
+  if(D.plate)labels.push('Well '+activeWell);
   if(series.times>1)labels.push('T '+(series.t[f]+1)+' / '+series.times);
   if(series.planes>1)labels.push('Z '+(series.z[f]+1)+' / '+series.planes);
   if(series.clock[f])labels.push(series.clock[f]);
@@ -319,6 +333,72 @@ function plateLayout(){
  grid.style.gridTemplateRows='repeat('+y+','+size+'px)';
 }
 new ResizeObserver(plateLayout).observe($('plateView'));
+let activeWell=D.plate?.focus,activeInput=D.input,alternate=null,wellRequest=0,lastPlate=0;
+function mediaFor(scene){
+ return scene.local?alternate.media:D.media;
+}
+function canPlayWell(w){
+ return w.id===D.plate.focus || Object.hasOwn(D.wellReplays,w.id);
+}
+function displayWell(){
+ const b=$('returnPlate');
+ b.hidden=!D.plate;
+ if(!D.plate)return;
+ b.textContent='↩ Plate · '+activeWell;
+ b.title='Choose another well · '+activeInput;
+ $('context').firstElementChild.textContent=activeInput;
+}
+function fieldScenes(variant){
+ if(!variant)return D.scenes;
+ const sequence=[];
+ for(const node of D.nodes){
+   const base=D.scenes.filter(s=>s.step===node.id);
+   // Field pixels, overlays and tracks change together. Keep the original result
+   // objects, scripts and plate views so an image choice cannot subset the analysis.
+   const local=variant.scenes.filter(s=>s.step===node.id).map(s=>({...s,local:true}));
+   let inserted=false;
+   for(const s of base){
+     if(s.series || (s.result&&!s.shared)){
+       if(!inserted){sequence.push(...local);inserted=true}
+     }else sequence.push(s);
+   }
+   if(!inserted)sequence.push(...local);
+   if(!sequence.some(s=>s.step===node.id))
+     sequence.push({step:node.id,type:'note',title:node.name,body:'No matching step image was recorded for this field.'});
+ }
+ return sequence;
+}
+async function replayWell(w){
+ pause();
+ const request=++wellRequest;
+ const origin=index;
+ const template=scenes[index].type==='template';
+ const isPrimary=w.id===D.plate.focus;
+ $('plateKey').textContent='Opening well '+w.id+'…';
+ try{
+   let next=null;
+   if(!isPrimary){
+     const bytes=Uint8Array.from(atob(D.wellReplays[w.id]),c=>c.charCodeAt(0));
+     const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
+     next=await new Response(stream).json();
+   }
+   if(request!==wellRequest||origin!==index||playing)return;
+   const list=fieldScenes(next);
+   const target=list.findIndex(s=>s.series);
+   if(target<0)throw Error('Missing field');
+   lastPlate=template?1:0;
+   alternate=next;activeWell=w.id;activeInput=next?.input||D.input;
+   scenes=list;index=-1;timeline();displayWell();jump(target);play();
+ }catch(error){
+   if(request===wellRequest&&origin===index){
+     showPlate(template);
+     $('plateKey').textContent='Could not open '+w.id+'. Use a current browser with gzip decompression support.';
+   }
+ }
+}
+$('returnPlate').onclick=()=>{jump(lastPlate);if(large)$('focus').click()};
+displayWell();
+
 function showPlate(template){
  const p=D.plate, grid=$('plateGrid'),key=$('plateKey');
  grid.replaceChildren();key.replaceChildren();
@@ -329,18 +409,23 @@ function showPlate(template){
  function add(el,row,col){el.style.gridRow=row+2;el.style.gridColumn=col+2;grid.append(el)}
  p.rows.forEach((v,i)=>add(tag('span',v,'axis'),i,-1));
  p.columns.forEach((v,i)=>add(tag('span',v,'axis'),-1,i));
- const selected=p.wells.find(w=>w.id===p.focus);
+ const selected=p.wells.find(w=>w.id===activeWell);
  function detail(w){
    const el=$('plateDetail');el.replaceChildren();
    if(w.media>=0){const img=tag('img');img.src=D.media[w.media];img.alt='Well '+w.id;el.append(img)}
    const caption=tag('div');
-   caption.append(tag('strong',w.id+' · '+(w.condition==='E'?'Unassigned':w.condition)),tag('small',w.fields+' recorded field'+(w.fields===1?'':'s')+(w.id===p.focus?' · Replay well':w.selected?' · Selected':' · Outside selection')));
+   caption.append(tag('strong',w.id+' · '+(w.condition==='E'?'Unassigned':w.condition)),tag('small',w.fields+' recorded field'+(w.fields===1?'':'s')+(w.id===activeWell?' · Replay well':w.selected?' · Selected':' · Outside selection')));
+   if(canPlayWell(w)){
+     const start=tag('button','▶ Play '+w.id,'well-play');
+     start.onclick=()=>replayWell(w);
+     caption.append(start);
+   }
    el.append(caption)
  }
  for(const w of p.wells){
    const cell=tag('button',null,'well');
    cell.classList.toggle('recorded',w.fields>0);
-   cell.classList.toggle('focus',w.id===p.focus);
+   cell.classList.toggle('focus',w.id===activeWell);
    cell.title=w.id+' · '+w.condition+' · '+w.fields+' fields';cell.setAttribute('aria-label',cell.title);
    if(template){
      cell.classList.toggle('muted',!w.selected&&!w.fields);
@@ -354,7 +439,15 @@ function showPlate(template){
    }else if(w.media>=0){
      const img=tag('img');img.alt='';img.src=D.media[w.media];cell.append(img);
    }else if(w.fields)cell.textContent='·';
-   cell.onclick=()=>{pause();detail(w)};
+   cell.dataset.well=w.id;
+   if(canPlayWell(w)){
+     cell.classList.add('playable');
+     cell.setAttribute('aria-label','Play well '+cell.title);
+     cell.onclick=()=>replayWell(w);
+   }else{
+     cell.setAttribute('aria-disabled','true');cell.tabIndex=-1;
+     cell.onclick=()=>detail(w);
+   }
    cell.onpointerenter=()=>detail(w);cell.onfocus=()=>detail(w);
    add(cell,w.row,w.column);
  }
@@ -382,10 +475,10 @@ function showScene(i){
  const isPlate=kind==='overview'||kind==='template';
  $('plateView').hidden=$('plateDetail').hidden=!isPlate;
  const notes=[];
- if(n.category==='input')notes.push(D.input+' · '+D.date.slice(0,10)+'.');
+ if(n.category==='input')notes.push(activeInput+' · '+D.date.slice(0,10)+'.');
  if(s.model)notes.push('Model · '+s.model+'.');
  if(s.tracks)notes.push('Dots mark centroids. Lines connect up to ten previous positions in the same track.');
- if(s.shared)notes.push('Run-wide result · may include other inputs.');
+ if(s.shared)notes.push(D.plate?'Whole-run result · all analysed wells, independent of the replay well.':'Run-wide result · may include other inputs.');
  if(s.reconstructed)notes.push('Reconstructed from the project at export time.');
  if(s.layer){
   if(s.positive!=null)notes.push(s.targets?number(Math.round(s.positive*s.targets))+' of '+number(s.targets)+' targets are positive in this image.':'Positive share among targets with a recorded flag in this image.');
@@ -398,7 +491,7 @@ function showScene(i){
  if(s.before)notes.push('Compare with the preceding step. Display contrast may differ.');
  if(!$('plot').hidden){
   $('plot').classList.toggle('photo',kind==='image');
-  $('plot').src=D.media[s.result.frames[0]];$('plot').alt=s.title;
+  $('plot').src=mediaFor(s)[s.result.frames[0]];$('plot').alt=s.title;
   notes.push('Saved '+(kind==='image'?'image':'plot')+' · '+n.name);
  }
  if(kind==='movie')notes.push('Recorded movie · '+s.result.total+' frames, '+s.count+' shown.');
@@ -421,7 +514,7 @@ function showScene(i){
    $('story').textContent='Recorded workflow step';
  }
  $('note').textContent=notes.join(' ');
- if(isPlate)showPlate(kind==='template');
+ if(isPlate){lastPlate=kind==='template'?1:0;showPlate(kind==='template')}
  const same=scenes.map((item,k)=>item.step===s.step?k:-1).filter(k=>k>=0);
  if(same.length>1){
    for(const [j,k] of same.entries()){
@@ -454,7 +547,7 @@ function render(){
  $('at').textContent=fmt(at);$('seek').value=at;
 }
 function pause(){playing=false;cancelAnimationFrame(animation);$('play').textContent=at===total?'Replay':'Play'}
-function jump(i){if(i<0||i>=scenes.length)return;at=scenes[i].start;pause();render()}
+function jump(i){if(i<0||i>=scenes.length)return;wellRequest++;at=scenes[i].start;pause();render()}
 function tick(t){
  if(!playing)return;
  // A frame timestamp can precede the click. Use the same clock for both samples.
@@ -464,7 +557,7 @@ function tick(t){
 }
 function play(){
  if(playing){pause();return}
- if(at===total)at=0;playing=true;last=null;$('play').textContent='Pause';animation=requestAnimationFrame(tick)
+ wellRequest++;if(at===total)at=0;playing=true;last=null;$('play').textContent='Pause';animation=requestAnimationFrame(tick)
 }
 function stepFrame(d){
  const s=scenes[index];if(frame<0)return;
@@ -475,13 +568,14 @@ $('view').onclick=()=>{overlay=!overlay;draw(scenes[index],frame);$('view').text
 $('before').onclick=()=>{compare=!compare;draw(scenes[index],frame);$('before').textContent=compare?'Show output':'Show input'};
 $('jump').onchange=e=>jump(Number(e.target.value));
 $('seek').max=total;$('end').textContent=fmt(total);
-$('seek').oninput=e=>{at=Number(e.target.value);pause();render()};
+$('seek').oninput=e=>{wellRequest++;at=Number(e.target.value);pause();render()};
 $('next').onclick=()=>jump(index+1);$('back').onclick=()=>jump(index-1);$('play').onclick=play;
-$('info').onclick=()=>{pause();$('about').showModal()};$('close').onclick=()=>$('about').close();
+$('info').onclick=()=>{wellRequest++;pause();$('about').showModal()};$('close').onclick=()=>$('about').close();
 $('focus').onclick=()=>{large=!large;document.body.classList.toggle('large',large);$('focus').setAttribute('aria-pressed',String(large));$('focus').textContent=large?'Show details':'Large view'};
 $('full').onclick=async()=>{try{if(document.fullscreenElement)await document.exitFullscreen();else await document.documentElement.requestFullscreen()}catch{$('focus').click()}};
 document.addEventListener('keydown',e=>{
  if($('about').open||e.altKey||e.ctrlKey||e.metaKey||e.target.tagName==='SELECT')return;
+ if(e.code==='Space' && e.target.matches('button.well,.well-play,#returnPlate'))return;
  if(e.code==='Space'){e.preventDefault();play()}else if(e.key==='ArrowRight'){e.preventDefault();jump(index+1)}else if(e.key==='ArrowLeft'){e.preventDefault();jump(index-1)}else if(e.key==='Home')jump(0);else if(e.key==='End')jump(scenes.length-1);else if(e.key.toLowerCase()==='f')$('full').click();else if(e.key==='Escape'&&large)$('focus').click()
 });
 document.addEventListener('visibilitychange',()=>{if(document.hidden)pause()});

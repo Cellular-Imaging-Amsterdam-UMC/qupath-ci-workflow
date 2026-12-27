@@ -35,6 +35,19 @@ def verify(player, browser):
         assert page.locator("#plateGrid .focus").count() == 1
         page.keyboard.press("ArrowRight")
         assert page.evaluate("scenes[index].type") == "image"
+        page.click("#returnPlate")
+        original = page.evaluate("D.plate.focus")
+        page.evaluate("window.resultsBefore = scenes.filter(s => s.shared)")
+        for well in [*page.evaluate("Object.keys(D.wellReplays)"), original]:
+            page.locator(f'[data-well="{well}"]').click()
+            for _ in range(100):
+                page.wait_for_timeout(40)
+                if page.evaluate("playing && scenes[index].series !== undefined"):
+                    break
+            assert page.evaluate("playing && activeWell") == well, errors
+            assert page.evaluate("resultsBefore.every(s => scenes.includes(s))")
+            page.click("#returnPlate")
+            assert page.locator("#plateGrid .focus").get_attribute("data-well") == well
     page.evaluate("at=total;render();pause()")
     page.click("#play")
     page.wait_for_timeout(550)

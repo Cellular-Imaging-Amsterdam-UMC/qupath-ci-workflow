@@ -6,6 +6,7 @@ import java.nio.charset.StandardCharsets;
 import java.nio.file.*;
 import java.util.*;
 import java.util.concurrent.CancellationException;
+import java.util.zip.GZIPOutputStream;
 import java.util.function.*;
 import static qupath.ext.ciworkflow.Workflow.*;
 import static qupath.ext.ciworkflow.AnimationRecord.*;
@@ -30,6 +31,7 @@ final class AnimationExport {
     private final Options options;
     private final Consumer<String> status;
     private final AnimationFrames pool;
+    private final BooleanSupplier cancelled;
     private final AnimationResults results;
     private final List<Map<String,Object>> scenes=new ArrayList<>();
     private final List<Node> nodes=new ArrayList<>();
@@ -38,7 +40,7 @@ final class AnimationExport {
     private final List<String> warnings=new ArrayList<>();
 
     AnimationExport(AnimationRun run,AnimationRun.Input input,Options options,BooleanSupplier cancelled,Consumer<String> status){
-        this.run=run;this.input=input;this.options=options;this.status=status;
+        this.run=run;this.input=input;this.options=options;this.status=status;this.cancelled=cancelled;
         if(!run.inputs.contains(input))throw new IllegalArgumentException("Choose a recorded input.");
         pool=new AnimationFrames(run,options.size,options.limit,()->{
             if(cancelled.getAsBoolean()||Thread.currentThread().isInterrupted())throw new CancellationException();
@@ -165,7 +167,7 @@ final class AnimationExport {
         }
     }
 
-    private void build()throws Exception{
+    private void build(boolean fieldOnly)throws Exception{
         var seen=new HashSet<String>();
         for(String id:run.graph.layoutOrder()){
             pool.check.run();
@@ -195,13 +197,13 @@ final class AnimationExport {
             }
             routed.put(id,refs);seen.add(id);
             nodes.add(new Node(id,s.kind().label,s.kind().category(),parents));
-            if(s.kind()==Kind.HCS_PLATE && options.includePlate()){
+            if(!fieldOnly && s.kind()==Kind.HCS_PLATE && options.includePlate()){
                 plate=AnimationPlate.build(run,input,pool);
                 if(plate==null)warnings.add("Plate overview unavailable · check field metadata.");
                 else {
                     if(plate.missing()>0)warnings.add(plate.missing()+" unavailable well thumbnails");
-                    slide(s,"overview","Plate overview","One representative field per recorded well. Select a well to inspect its thumbnail.");
-                    slide(s,"template","Plate template","The saved well assignments for this run. Select a well to inspect its condition and field count.");
+                    slide(s,"overview","Plate overview","Select a recorded well to play its image steps. The analysis still covers the original run.");
+                    slide(s,"template","Plate template","Point to a well to inspect its assignment. Select a recorded well to start playback.");
                 }
             }
             int first=scenes.size();
@@ -241,7 +243,7 @@ final class AnimationExport {
                 }catch(AnimationFrames.Full|CancellationException e){throw e;}
                 catch(Exception e){warnings.add("Track coordinates unavailable. Check the recorded results.");}
             }
-            if(options.results && switch(s.kind()){
+            if(options.results && (!fieldOnly || s.kind()==Kind.TRACKASTRA) && switch(s.kind()){
                 case TRACKASTRA, CONFLUENCE, INTERACTIVE_ANALYSIS, ANALYSIS, HCS_PLATE_QUALITY -> true; default -> false;
             }){
                 String name=refs.isEmpty()?input.ref().name():refs.getFirst().name();
@@ -268,12 +270,64 @@ final class AnimationExport {
         warnings.addAll(results.warnings);
     }
 
+    /** Compress fields separately. The player decodes a single well on demand.
+     * Plots and tables from the run are included just once, in the primary sequence. */
+    private Map<String,String> wellReplays()throws IOException{
+        var byId=new HashMap<String,AnimationRun.Input>();
+        for(var candidate:run.inputs)if(candidate.step().equals(input.step()))
+            byId.put(candidate.ref().id(),candidate);
+        var replays=new LinkedHashMap<String,String>();
+        long available=110_000_000L-pool.bytes();
+        int remaining=plate.acquired()-1;
+        for(var well:plate.wells()){
+            if(well.id().equals(plate.focus())||well.fields()==0)continue;
+            pool.check.run();
+            var pick=byId.get(well.entryId());
+            if(pick==null)continue;
+            status.accept("Preparing well "+well.id()+" · "+(plate.acquired()-remaining+1)+" / "+plate.acquired());
+            int size=options.size(),limit=options.limit();
+            long share=available/Math.max(1,remaining--);
+            while(true){
+                var config=new Options(options.title(),options.credit(),size,limit,options.results(),options.tables(),Map.of(),false);
+                var other=new AnimationExport(run,pick,config,cancelled,ignored->{});
+                try{
+                    other.build(true);
+                    var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")).toList();
+                    var bytes=new ByteArrayOutputStream();
+                    try(var zip=new GZIPOutputStream(bytes);
+                        var out=new OutputStreamWriter(zip,StandardCharsets.UTF_8)){
+                        GSON.toJson(Map.of("input",pick.ref().name(),"scenes",images,"media",other.pool.media),out);
+                    }
+                    if(bytes.size()<=share || (bytes.size()<=available && (size<=480&&limit<=1 || remaining==0))){
+                        replays.put(well.id(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
+                        available-=bytes.size();
+                        if(size!=options.size()||limit!=options.limit())warnings.add(well.id()+" · reduced display sampling to fit the presentation");
+                        for(var note:other.warnings)warnings.add(well.id()+" · "+note);
+                        break;
+                    }
+                }catch(CancellationException cancelled){throw cancelled;}
+                catch(AnimationFrames.Full full){ /* Retry this field with less display data. */ }
+                catch(Exception e){
+                    warnings.add(well.id()+" · field unavailable for replay");
+                    break;
+                }
+                if(limit>1 && (other.pool.media.size()>8 || size<=480))limit=Math.max(1,limit/2);
+                else if(size>480)size=Math.max(480,size*2/3);
+                else throw new IOException("Plate replay is too large. Reduce the size or frame limit, or export without the plate overview.");
+            }
+        }
+        return replays;
+    }
+
     Report write(Path destination)throws Exception{
         if(destination.toAbsolutePath().normalize().startsWith(run.run))
             throw new IOException("Save the presentation outside its run folder so it survives run deletion.");
-        build();
+        build(false);
         var data=new LinkedHashMap<String,Object>();
-        if(plate!=null)data.put("plate",plate);
+        if(plate!=null){
+            data.put("plate",plate);
+            data.put("wellReplays",wellReplays());
+        }
         data.put("title",options.title);data.put("credit",options.credit);
         data.put("date",run.run.getFileName().toString().replace('_',' '));
         data.put("input",input.ref().name());data.put("sources",run.inputs.size());

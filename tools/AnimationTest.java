@@ -92,6 +92,22 @@ public class AnimationTest {
             assert view.wells().stream().filter(AnimationPlate.Well::selected).count()==2;
             assert !view.wells().getLast().selected();
         }
+        // Each well carries its own pixels, without exposing non-recorded A03.
+        for(int i=0;i<2;i++){
+            var chosen=plate.inputs.get(i);
+            new AnimationExport(plate,chosen,cfg,()->false,x->{}).write(result);
+            var contents=Files.readString(result);
+            var deck=JsonParser.parseString(contents.split("const D=",2)[1].split(";\\Rconst ",2)[0]).getAsJsonObject();
+            var replays=deck.getAsJsonObject("wellReplays");
+            String other=i==0?"A02":"A01";
+            assert replays.keySet().equals(Set.of(other));
+            var encoded=Base64.getDecoder().decode(replays.get(other).getAsString());
+            try(var in=new java.util.zip.GZIPInputStream(new java.io.ByteArrayInputStream(encoded))){
+                var alt=JsonParser.parseString(new String(in.readAllBytes(),java.nio.charset.StandardCharsets.UTF_8)).getAsJsonObject();
+                assert alt.get("input").getAsString().equals("Field "+(1-i));
+                assert !alt.getAsJsonArray("media").get(0).equals(deck.getAsJsonArray("media").get(2));
+            }
+        }
         var single=new AnimationExport.Options("Test","",1440,10,true,false,Map.of(),false);
         new AnimationExport(plate,plate.inputs.getFirst(),single,()->false,x->{}).write(result);
         assert !Files.readString(result).contains("Field 1");
