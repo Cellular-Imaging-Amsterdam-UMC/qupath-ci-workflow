@@ -1,5 +1,15 @@
 # CI Workflow for QuPath 0.7
 
+## Reports and time series in CI Workflow 0.1.47
+
+Use the following steps to replace common analysis scripts. See the [workflow guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-reference) for connections, examples and prerequisites.
+
+- **CI Drift Correction** requires the [separate extension](https://github.com/Cellular-Imaging-Amsterdam-UMC/qupath-ci-drift-correction). Use a stationary reference channel before segmentation. Choose XY or XYZ, inspect drift.csv and exclude zero-filled edges from quantitative comparisons. Leave `keepOutputInProject` false unless the user requests retention.
+- **Measure Frames** accepts Images. Set one raw threshold or one per channel. Configure Z handling, a time unit and optional strictly increasing frame times. Select Annotations and the Frame measurements class downstream. Use Interactive Analysis for time plots and autocorrelation.
+- **Compare Segmentations** accepts exactly two Objects connections from distinct steps on the same images. It caches the objects at each output during the run, matches each object at most once and reports overlap, missed objects and split or merge candidates. Treat the first source as a reference only if its labels have been validated. Analysis-only replay cannot reconstruct the snapshots.
+- **Plate Analysis** and **Track Analysis** require CI Analysis 0.5.16 or later. Connect per-object Measurements with well IDs for a plate report. For trajectories, provide Results from one CI Trackastra step and optionally CI Confluence Results. Connect Measurements for shape or signal. Use Save Results for report files.
+- With Interactive Analysis, choose SuperPlot for experiments with known independent replicates. The sample size is the number of biological replicates per condition. Never infer independence from image or field counts.
+
 Use the chevron in the header to collapse the editor. Results can reopen saved outputs during layout edits. A changed workflow must be run again to refresh those results. Dense previews plot all matching objects on the first Z and T plane. Send to OMERO can be bypassed to demonstrate an export branch without contacting a server.
 
 ## Assign detections without scripts

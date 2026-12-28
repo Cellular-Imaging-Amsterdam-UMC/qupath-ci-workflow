@@ -118,6 +118,11 @@ final class AnimationExport {
             case HCS_PLATE -> "One field from a plate selection. The following steps show its path through the workflow.";
             case IMAGE_CHECK -> "Check the selected quality criteria before processing the image.";
             case CALIBRATION -> "Set the physical scale for subsequent measurements.";
+            case DRIFT_CORRECTION -> "Correct "+value(s,"mode","XY")+" drift in all channels from a common reference.";
+            case MEASURE_FRAMES -> "Measure time points and channels on the original intensity scale.";
+            case COMPARE_SEGMENTATIONS -> "Match objects from two segmentation branches by their overlap.";
+            case TRACK_ANALYSIS -> "Summarize motion, persistence and trajectories over time.";
+            case PLATE_ANALYSIS -> "Compare wells to the reference controls and flag potential outliers.";
             case IMAGE_PREPARATION -> "Prepare channels and regions for the next step. Z projection: "+value(s,"projection","None")+".";
             case DENOISE -> "Reduce noise with "+value(s,"model","Noise2Noise FMD").replace('_',' ')+" at "+value(s,"strength","100")+"% strength.";
             case DECONVOLVE -> "Correct optical blur using the microscope settings and the point spread function. Iterations: "+value(s,"iterations","automatic")+".";
@@ -266,7 +271,7 @@ final class AnimationExport {
                 catch(Exception e){warnings.add("Track coordinates unavailable. Check the recorded results.");}
             }
             if(options.results && (!fieldOnly || s.kind()==Kind.TRACKASTRA) && switch(s.kind()){
-                case TRACKASTRA, CONFLUENCE, INTERACTIVE_ANALYSIS, ANALYSIS, HCS_PLATE_QUALITY -> true; default -> false;
+                case TRACKASTRA, CONFLUENCE, INTERACTIVE_ANALYSIS, ANALYSIS, COMPARE_SEGMENTATIONS, TRACK_ANALYSIS, PLATE_ANALYSIS, HCS_PLATE_QUALITY -> true; default -> false;
             }){
                 String name=refs.isEmpty()?input.ref().name():refs.getFirst().name();
                 try{

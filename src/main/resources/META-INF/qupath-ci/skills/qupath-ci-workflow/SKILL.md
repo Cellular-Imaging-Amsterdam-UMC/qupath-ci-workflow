@@ -89,6 +89,11 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - INTERACTIVE_ANALYSIS (IMAGES, OBJECTS, MEASUREMENTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-interactive-analysis
 - ANALYSIS (IMAGES, OBJECTS, MEASUREMENTS, RESULTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-analysis
 - EXPORT (IMAGES, OBJECTS, MEASUREMENTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-export
+- DRIFT_CORRECTION (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-drift-correction
+- MEASURE_FRAMES (IMAGES → MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-measure-frames
+- COMPARE_SEGMENTATIONS (OBJECTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-compare-segmentations
+- PLATE_ANALYSIS (MEASUREMENTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-plate-analysis
+- TRACK_ANALYSIS (RESULTS, MEASUREMENTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-track-analysis
 - SAVE_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-save-results
 - OMERO_RESULTS (RESULTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-omero-results
 
@@ -121,3 +126,15 @@ Run analysis only requires the same source selection, groups and upstream settin
 Extra Measurements now indexes each candidate by its ROI bounds before applying the existing exact centroid or overlap rule. Assignment thresholds, tie-breaking, classifications and measurement names are unchanged.
 
 With CI DL Segmentation 0.4.18, Inspect shows how much histogram measurement time overlapped the next image. The time bar counts shared intervals once. See segmentation-metrics.json for gross measurements, overlapSeconds and pipelinedFields. The workflow runner still processes a whole step before starting the next step.
+
+## Reports and time series in CI Workflow 0.1.47
+
+Use the following steps to replace common analysis scripts. See the [workflow guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-reference) for connections, examples and prerequisites.
+
+- **CI Drift Correction** requires the [separate extension](https://github.com/Cellular-Imaging-Amsterdam-UMC/qupath-ci-drift-correction). Use a stationary reference channel before segmentation. Choose XY or XYZ, inspect drift.csv and exclude zero-filled edges from quantitative comparisons. Leave `keepOutputInProject` false unless the user requests retention.
+- **Measure Frames** accepts Images. Set one raw threshold or one per channel. Configure Z handling, a time unit and optional strictly increasing frame times. Select Annotations and the Frame measurements class downstream. Use Interactive Analysis for time plots and autocorrelation.
+- **Compare Segmentations** accepts exactly two Objects connections from distinct steps on the same images. It caches the objects at each output during the run, matches each object at most once and reports overlap, missed objects and split or merge candidates. Treat the first source as a reference only if its labels have been validated. Analysis-only replay cannot reconstruct the snapshots.
+- **Plate Analysis** and **Track Analysis** require CI Analysis 0.5.16 or later. Connect per-object Measurements with well IDs for a plate report. For trajectories, provide Results from one CI Trackastra step and optionally CI Confluence Results. Connect Measurements for shape or signal. Use Save Results for report files.
+- With Interactive Analysis, choose SuperPlot for experiments with known independent replicates. The sample size is the number of biological replicates per condition. Never infer independence from image or field counts.
+
+Use settings.mode = XY or XYZ for DRIFT_CORRECTION and a one-based referenceChannel. For MEASURE_FRAMES set thresholds, names, times and timeUnit when overriding defaults. zMode ALL uses the complete stack. For COMPARE_SEGMENTATIONS use iou in (0,1], default 0.5. Use reference only for curated labels. For PLATE_ANALYSIS with a binary measurement choose statistic POSITIVE and threshold 0.5. For TRACK_ANALYSIS set minFrames and movie as needed. Validate the graph before execution.

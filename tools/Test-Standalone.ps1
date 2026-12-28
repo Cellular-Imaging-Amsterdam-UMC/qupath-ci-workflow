@@ -6,7 +6,7 @@ $tag = [guid]::NewGuid().ToString('N').Substring(0,8)
 $test = (New-Item -ItemType Directory -Force "$checkout/build/smoke-$tag").FullName
 $user = (New-Item -ItemType Directory -Force "$test/user/extensions").FullName
 $parent = Split-Path $checkout
-foreach ($folder in 'qupath-ci-workflow','qupath-ci-mcp-server','qupath-ci-analysis','qupath-ci-denoise','qupath-ci-dl-segmentation',
+foreach ($folder in 'qupath-ci-workflow','qupath-ci-mcp-server','qupath-ci-analysis','qupath-ci-denoise','qupath-ci-drift-correction','qupath-ci-dl-segmentation',
                     'qupath-ci-deconvolve','qupath-ci-spectral-unmixing','qupath-ci-pixel-classifier','qupath-ci-tools',
                     'qupath-ci-object-classifier','qupath-ci-hcs-ome-zarr','qupath-ci-confluence','qupath-ci-omero','qupath-ci-trackastra') {
     $jar = Get-ChildItem -LiteralPath "$parent/$folder/build/libs" -Filter "$folder-*.jar" -ErrorAction SilentlyContinue |

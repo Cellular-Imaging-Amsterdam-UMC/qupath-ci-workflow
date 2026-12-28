@@ -40,7 +40,7 @@ final class WorkflowTiming {
     }
 
     static boolean followsInputOrder(Workflow.Kind kind) {
-        return kind == Workflow.Kind.DENOISE || kind == Workflow.Kind.DECONVOLVE || kind == Workflow.Kind.UNMIX;
+        return kind == Workflow.Kind.DRIFT_CORRECTION || kind == Workflow.Kind.DENOISE || kind == Workflow.Kind.DECONVOLVE || kind == Workflow.Kind.UNMIX;
     }
 
     static void copyToOutputs(Workflow.Kind kind, List<ProjectImageEntry<BufferedImage>> inputs,

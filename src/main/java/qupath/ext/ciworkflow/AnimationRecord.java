@@ -41,7 +41,7 @@ final class AnimationRecord {
     static boolean hasLayer(Step s){
         return switch(s.kind()){
             case PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
-                 MEASURE_OBJECTS, EXTRA_MEASUREMENTS, GROOVY -> true;
+                 MEASURE_FRAMES, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, GROOVY -> true;
             default -> false;
         };
     }

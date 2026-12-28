@@ -260,6 +260,12 @@ final class WorkflowAudit {
                 }
                 if(!text(cfg,"projection").isBlank()&&!"NONE".equals(text(cfg,"projection")))z=1;
             }
+            case DRIFT_CORRECTION -> {
+                if(times<2)issues.add(new Finding("error",id,"Drift Correction requires at least two time points."));
+                if(z<2 && "XYZ".equals(text(cfg,"mode")))issues.add(new Finding("error",id,"XYZ correction needs at least two Z planes. Move it before projection."));
+                if(cfg.has("referenceChannel") && (cfg.get("referenceChannel").getAsInt()<1 ||
+                        cfg.get("referenceChannel").getAsInt()>channels.size()))issues.add(new Finding("error",id,"Reference channel is unavailable."));
+            }
             case UNMIX, DENOISE -> {
                 if(cfg.get("channels") instanceof JsonArray requested)for(var c:requested)
                     if(c.getAsInt()<0 || c.getAsInt()>=channels.size())issues.add(new Finding("error",id,"Unavailable channel "+(c.getAsInt()+1)));

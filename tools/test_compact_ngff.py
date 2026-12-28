@@ -58,6 +58,30 @@ class CompactTest(unittest.TestCase):
                 pad=np.pad(x,[(0,n%2) for n in x.shape],mode="edge")
                 x=np.rint(pad.reshape(pad.shape[0]//2,2,-1,2).mean(axis=(1,3))).astype(x.dtype)
 
+    def test_movie_keeps_frames_separate_under_memory_pressure(self):
+        import ngff_zarr as ng
+        from unittest.mock import patch
+        with tempfile.TemporaryDirectory() as tmp:
+            src = Path(tmp)/"source.ome.zarr"
+            shape = (10, 5, 17, 26)
+            axes = [{"name":v,"type":"time" if v=="t" else "space"} for v in "tzyx"]
+            attrs = {"multiscales":[dict(version="0.4", axes=axes, datasets=[
+                dict(path="0",coordinateTransformations=[dict(type="scale", scale=[75,.75,.15,.15])])])],
+                "ci_drift":{"table":"sample.csv"}}
+            group(src, attrs)
+            arr = zarr.create_array(str(src/"0"), shape=shape, chunks=(1,1,17,26), dtype=">f4", zarr_format=2)
+            arr[:] = np.arange(np.prod(shape), dtype=np.float32).reshape(shape)
+            for nested in (False, True):
+                dst = Path(tmp)/f"packed-{nested}.ome.zarr"
+                with patch.object(ng.config, "memory_target", 1024):
+                    convert(src,dst,keep_levels=True,nested=nested,verify=True)
+                self.assertEqual(load(dst/".zattrs"), attrs)
+                meta=load(dst/"0/.zarray")
+                self.assertEqual(meta["chunks"], [1,5,17,26])
+                self.assertEqual(meta["dimension_separator"], "/" if nested else ".")
+                self.assertEqual(len([p for p in (dst/"0").rglob("*") if p.is_file() and p.name[0].isdigit()]), 10)
+                np.testing.assert_array_equal(zarr.open_array(str(dst/"0"), mode="r")[:], arr[:])
+
     def test_limit(self):
         self.assertEqual(chunks((20,4,1,2008,2008),"tczyx",4),(1,4,1,2008,2008))
         for shape in ((2,4,31,2008,2008),(32,30,10,60000,100000)):

@@ -24,15 +24,19 @@ const kinds = {
   INPUT: ['Project images', 'images'], HCS_PLATE: ['HCS Plate', 'pixels'],
   CALIBRATION: ['Calibration', 'ruler'], IMAGE_CHECK: ['Image Quality Check', 'check'],
   HCS_PLATE_QUALITY: ['HCS Plate Quality', 'check'], IMAGE_PREPARATION: ['Image Preparation', 'crop'],
+  DRIFT_CORRECTION: ['CI Drift Correction', 'drift'],
   UNMIX: ['CI Spectral Unmixing', 'channels'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'],
   PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
   WATERSHED: ['Watershed Cell Detection', 'cells'],
   OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], FILTER_OBJECTS: ['Filter and Label Objects', 'filter'],
   TRACKASTRA: ['CI Trackastra', 'tracks'],
+  MEASURE_FRAMES: ['Measure Frames', 'frames'],
   MEASURE_OBJECTS: ['Measurements', 'ruler'], EXTRA_MEASUREMENTS: ['Extra Measurements', 'spatial'],
   GROOVY: ['QuPath Script', 'script'],
   CONFLUENCE: ['CI Confluence', 'pixels'], INTERACTIVE_ANALYSIS: ['Interactive Analysis', 'analysis'],
+  COMPARE_SEGMENTATIONS: ['Compare Segmentations', 'compare'],
+  PLATE_ANALYSIS: ['Plate Analysis', 'plateAnalysis'], TRACK_ANALYSIS: ['Track Analysis', 'trackAnalysis'],
   ANALYSIS: ['CI Analysis', 'analysis'],
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send to OMERO', 'export']
 };
@@ -710,7 +714,7 @@ function draw() {
     state.addEventListener('click',()=>{ if(node.issues.length)message(node.issues.map(issue=>issue.message).join(' ')); });
     const labelSettings=node.kind==='INPUT'?'Choose images':'Settings';
     const settings=button(labelSettings,labelSettings+' · '+label,()=>command('configure',node.id),'settings');
-    if (node.kind === 'TRACKASTRA' || node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
+    if (['COMPARE_SEGMENTATIONS','PLATE_ANALYSIS','TRACK_ANALYSIS'].includes(node.kind) || node.kind === 'TRACKASTRA' || node.kind === 'ANALYSIS' || node.kind === 'INTERACTIVE_ANALYSIS' || node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE') {
       const actions = element('div','result-actions');
       actions.append(settings, button('Results','Open results · '+label,
               ()=>command(testView()?'test-result':'results',node.id),'settings results'));

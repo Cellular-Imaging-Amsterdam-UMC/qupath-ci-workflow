@@ -138,7 +138,7 @@ public final class WorkflowWindow {
         run.setId("workflow-run");
         run.setOnAction(event -> guard(() -> start(workflow, savedName == null ? name.getText() : savedName, selectedImages())));
         rerunAnalysis.setId("workflow-rerun-analysis");
-        rerunAnalysis.setTooltip(new Tooltip("Run Interactive Analysis and its connected Save Results steps on the previous measurements."));
+        rerunAnalysis.setTooltip(new Tooltip("Repeat Interactive, Plate or Track Analysis and Save Results using previous inputs."));
         rerunAnalysis.setOnAction(event -> guard(this::rerunAnalysis));
         stop.setOnAction(event -> { if(testing())trial.cancel(); else if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
@@ -545,7 +545,7 @@ public final class WorkflowWindow {
                         if(report!=null)results.put(step.id(),report);
                     }catch(IOException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore quality report",ex);}
                 }
-                if(step.kind()!=Workflow.Kind.ANALYSIS && step.kind()!=Workflow.Kind.TRACKASTRA && step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS)continue;
+                if(!step.kind().analysisArchive() && step.kind()!=Workflow.Kind.TRACKASTRA)continue;
                 try {
                     var archive=snapshot==null ? WorkflowRunDirectory.latestAnalysisArchive(path,filename,step.id())
                             : WorkflowRunDirectory.archive(snapshot,step.id());
@@ -559,7 +559,7 @@ public final class WorkflowWindow {
                 if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
                     var archive=results.get(step.id());
-                    if(archive!=null && (step.kind()==Workflow.Kind.ANALYSIS||step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS||step.kind()==Workflow.Kind.TRACKASTRA))previews.set(step,List.of(),archive,false);
+                    if(archive!=null && (step.kind().analysisArchive()||step.kind()==Workflow.Kind.TRACKASTRA))previews.set(step,List.of(),archive,false);
                     else if(thumbs.containsKey(step.id()))previews.set(step,List.of(),thumbs.get(step.id()),false);
                     else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
                     else if(refs.containsKey(step.id())){
@@ -1041,7 +1041,7 @@ public final class WorkflowWindow {
             chooseImages(step); return;
         }
         var entry = images.isEmpty() ? null : images.getFirst();
-        var previousInputs = active != null && step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+        var previousInputs = active != null && step.kind().analysisSettings()
                 ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
         if(active!=null && !active.sameSelection(images))previousInputs=List.of();
         if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS && previousInputs.isEmpty() && upstreamHcs(id) == null)
@@ -1060,11 +1060,14 @@ public final class WorkflowWindow {
             var hcs = upstreamHcs(step.id());
             if (hcs != null) data = WorkflowRun.hcsExample(hcs);
             else if (entry != null) data = entry.readImageData();
-            else if (!resultTables && step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS)
+            else if (!resultTables && !step.kind().analysisSettings() && step.kind()!=Workflow.Kind.COMPARE_SEGMENTATIONS)
                 throw new IllegalArgumentException("Choose a project image or connect an HCS Plate with selected wells.");
         }
         try (var server = data == null ? null : data.getServer()) {
             var configuredStep = step;
+            if (step.kind()==Workflow.Kind.COMPARE_SEGMENTATIONS)
+                configuredStep=new Workflow.Step(id,step.kind(),step.x(),step.y(),
+                        WorkflowCompareSegmentations.withSources(workflow,id,step.settings().deepCopy()),step.bypass());
             if (step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
                 var input=step.settings().deepCopy();
                 var upstream=workflow.upstreamIds(id);
@@ -1085,7 +1088,7 @@ public final class WorkflowWindow {
                 input.addProperty("_resultInputs", true);
                 configuredStep = new Workflow.Step(id, step.kind(), step.x(), step.y(), input, step.bypass());
             }
-            var settings = step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
+            var settings = step.kind().analysisSettings()
                     ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
                     : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step, data)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
@@ -1386,7 +1389,7 @@ public final class WorkflowWindow {
         if(trial.report(id)!=null) {
             if(workflow.step(id).kind()==Workflow.Kind.CONFLUENCE)WorkflowRun.showConfluenceResults(gui,stage,trial.report(id));
             else WorkflowRun.showQualityResults(gui,stage,trial.report(id));
-        }else if(trial.result(id)!=null)WorkflowRun.showResults(gui,stage,trial.result(id));
+        }else if(trial.result(id)!=null)WorkflowRun.showResults(gui,stage,trial.result(id),workflow.step(id).kind());
     }
 
     private void reviewState(JsonObject data){
@@ -1424,7 +1427,7 @@ public final class WorkflowWindow {
     private void rerunAnalysis() {
         var previous = active;
         if (previous == null || !previous.sameSelection(images) || !previous.canRerunAnalysis(workflow))
-            throw new IllegalStateException("Configure Interactive Analysis after a workflow run with measurements.");
+            throw new IllegalStateException("Configure Interactive, Plate or Track Analysis after running the workflow.");
         var next=new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
                 List.of(), this::updateProgress, previous);
         previous.series.copyImagesTo(next.series);
@@ -1482,7 +1485,7 @@ public final class WorkflowWindow {
         rerunAnalysis.setDisable(trialPanel || testing() || !inputsMatch);
         if(!isRunning())rerunAnalysis.getTooltip().setText(inputsMatch?
                 "Reuse saved measurements. Run and first inputs:\n"+active.analysisScope():
-                "Run the current inputs and upstream settings first, then configure Interactive Analysis.");
+                "Run the current inputs and upstream settings first, then configure an analysis step.");
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
         var ports = new HashMap<String,EnumSet<Workflow.Port>>();
@@ -1696,8 +1699,8 @@ public final class WorkflowWindow {
                 WorkflowRun.showQualityResults(gui,stage,archive);
                 return;
             }
-            if(archive!=null && (kind==Workflow.Kind.INTERACTIVE_ANALYSIS||kind==Workflow.Kind.ANALYSIS||kind==Workflow.Kind.TRACKASTRA))
-                WorkflowRun.showResults(gui,stage,archive);
+            if(archive!=null && (kind.analysisArchive()||kind==Workflow.Kind.TRACKASTRA))
+                WorkflowRun.showResults(gui,stage,archive,kind);
             return;
         }
         if (kind == Workflow.Kind.HCS_PLATE_QUALITY || kind == Workflow.Kind.CONFLUENCE) {
@@ -1707,10 +1710,10 @@ public final class WorkflowWindow {
             else WorkflowRun.showQualityResults(gui, stage, report);
             return;
         }
-        if (kind != Workflow.Kind.ANALYSIS && kind != Workflow.Kind.TRACKASTRA && kind != Workflow.Kind.INTERACTIVE_ANALYSIS) return;
+        if (!kind.analysisArchive() && kind != Workflow.Kind.TRACKASTRA) return;
         var archive = active.resultsArchive(id);
         if (archive == null) throw new IllegalStateException("This step has no analysis results.");
-        WorkflowRun.showResults(gui, stage, archive);
+        WorkflowRun.showResults(gui, stage, archive,kind);
     }
 
     private static double position(JsonElement element) {

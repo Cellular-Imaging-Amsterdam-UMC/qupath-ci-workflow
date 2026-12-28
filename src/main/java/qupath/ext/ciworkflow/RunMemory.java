@@ -105,7 +105,7 @@ final class RunMemory {
         for(var step:graph.steps()){
             if(step.bypass())return false;
             switch(step.kind()){
-                case INPUT, HCS_PLATE_QUALITY, INTERACTIVE_ANALYSIS, SAVE_RESULTS, EXPORT -> {}
+                case INPUT, HCS_PLATE_QUALITY, INTERACTIVE_ANALYSIS, PLATE_ANALYSIS, TRACK_ANALYSIS, SAVE_RESULTS, EXPORT -> {}
                 case ANALYSIS -> {
                     if(step.settings().has("scriptName") && step.settings().get("scriptName").getAsString().toLowerCase(Locale.ROOT).endsWith(".groovy"))return false;
                 }
@@ -394,7 +394,7 @@ final class RunMemory {
                         var last=old.mutations.isEmpty()?pair.getKey():new ArrayList<>(old.mutations.keySet()).getLast();
                         var writers=graph.links().stream().filter(l->l.source().equals(last)).map(Workflow.Link::target)
                                 .filter(id->switch(graph.step(id).kind()){
-                                    case INTERACTIVE_ANALYSIS, EXPORT, ANALYSIS -> false;
+                                    case INTERACTIVE_ANALYSIS, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS, EXPORT, ANALYSIS -> false;
                                     default -> true;
                                 }).distinct().toList();
                         if(!writers.equals(List.of(step.id())))continue;

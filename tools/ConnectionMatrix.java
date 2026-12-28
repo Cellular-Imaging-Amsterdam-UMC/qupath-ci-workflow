@@ -49,7 +49,7 @@ public class ConnectionMatrix {
                     BooleanSupplier.class,BiConsumer.class);
         };
         require(Modifier.isStatic(executor.getModifiers()),kind+" run");
-        if(kind==Kind.ANALYSIS)adapter.getMethod("runWithResults",QuPathGUI.class,Project.class,List.class,Map.class,
+        if(kind==Kind.ANALYSIS || kind==Kind.TRACK_ANALYSIS || kind==Kind.PLATE_ANALYSIS)adapter.getMethod("runWithResults",QuPathGUI.class,Project.class,List.class,Map.class,
                 JsonObject.class,Path.class,BooleanSupplier.class,BiConsumer.class);
         if(kind==Kind.HCS_PLATE)adapter.getMethod("runSource",QuPathGUI.class,Project.class,JsonObject.class,Path.class,
                 String.class,BooleanSupplier.class,BiConsumer.class);
@@ -105,7 +105,9 @@ public class ConnectionMatrix {
         for(var from:Kind.values())for(var to:Kind.values())for(var port:Port.values()){
             boolean valid=declared(specs.get(from),"outputs").contains(port)
                     && declared(specs.get(to),"inputs").contains(port)
-                    && (to!=Kind.OMERO_RESULTS||from==Kind.ANALYSIS);
+                    && (to!=Kind.OMERO_RESULTS||from==Kind.ANALYSIS)
+                    && (to!=Kind.COMPARE_SEGMENTATIONS||Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.WATERSHED).contains(from))
+                    && (to!=Kind.TRACK_ANALYSIS||port==Port.MEASUREMENTS||Set.of(Kind.TRACKASTRA,Kind.CONFLUENCE).contains(from));
             boolean legacy=from==Kind.SEGMENTATION && to==Kind.ANALYSIS && port==Port.IMAGES;
             boolean found=false;
             if(!to.isSource()){
@@ -121,6 +123,19 @@ public class ConnectionMatrix {
                     } else links.add(new Link("images","s"));
                 }
                 list.add(start);
+                var inputId=from.isSource()?"s":"images";
+                if(to==Kind.COMPARE_SEGMENTATIONS){
+                    list.add(sample(Kind.WATERSHED,"second"));
+                    links.add(new Link(inputId,"second"));
+                    links.add(new Link("second","t",Port.OBJECTS));
+                }
+                if(to==Kind.TRACK_ANALYSIS && (from!=Kind.TRACKASTRA||port!=Port.RESULTS)){
+                    list.add(sample(Kind.WATERSHED,"second"));
+                    list.add(sample(Kind.TRACKASTRA,"tracks"));
+                    links.add(new Link(inputId,"second"));
+                    links.add(new Link("second","tracks",Port.OBJECTS));
+                    links.add(new Link("tracks","t",Port.RESULTS));
+                }
                 list.add(sample(to,"t"));
                 links.add(new Link("s","t",port));
                 var graph=new Workflow(1,list,links);

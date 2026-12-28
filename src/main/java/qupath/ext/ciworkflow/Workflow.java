@@ -46,6 +46,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         CONFLUENCE("CI Confluence", "qupath.ext.ciconfluence.WorkflowConfluence"),
         IMAGE_CHECK("Image Quality Check", "qupath.ext.ciworkflow.WorkflowImageCheck"),
         IMAGE_PREPARATION("Image Preparation", "qupath.ext.ciworkflow.WorkflowImagePreparation"),
+        DRIFT_CORRECTION("CI Drift Correction", "qupath.ext.cidrift.WorkflowDriftCorrection"),
         DENOISE("CI Denoise", "qupath.ext.cidenoise.WorkflowDenoise"),
         WATERSHED("Watershed Cell Detection", "qupath.ext.ciworkflow.WorkflowWatershed"),
         SEGMENTATION("CI DL Segmentation", "qupath.ext.cidl.WorkflowSegmentation"),
@@ -55,6 +56,10 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
         TRACKASTRA("CI Trackastra", "qupath.ext.citrack.WorkflowTracking"),
+        MEASURE_FRAMES("Measure Frames", "qupath.ext.ciworkflow.WorkflowMeasureFrames"),
+        COMPARE_SEGMENTATIONS("Compare Segmentations", "qupath.ext.ciworkflow.WorkflowCompareSegmentations"),
+        PLATE_ANALYSIS("Plate Analysis", "qupath.ext.cianalysis.WorkflowPlateAnalysis"),
+        TRACK_ANALYSIS("Track Analysis", "qupath.ext.cianalysis.WorkflowTrackAnalysis"),
         MEASURE_OBJECTS("Measurements", "qupath.ext.ciworkflow.WorkflowMeasureObjects"),
         @com.google.gson.annotations.SerializedName(value = "EXTRA_MEASUREMENTS", alternate = {"SPATIAL_MEASUREMENTS"})
         EXTRA_MEASUREMENTS("Extra Measurements", "qupath.ext.ciworkflow.WorkflowExtraMeasurements"),
@@ -71,7 +76,9 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         List<Port> inputs() {
             return switch (this) {
                 case INPUT, HCS_PLATE -> List.of();
-                case TRACKASTRA -> List.of(Port.OBJECTS);
+                case TRACKASTRA, COMPARE_SEGMENTATIONS -> List.of(Port.OBJECTS);
+                case PLATE_ANALYSIS -> List.of(Port.MEASUREMENTS);
+                case TRACK_ANALYSIS -> List.of(Port.RESULTS, Port.MEASUREMENTS);
                 case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
                 case ANALYSIS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
                 case EXPORT, OBJECT_CLASSIFIER, GROOVY, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS, INTERACTIVE_ANALYSIS ->
@@ -82,7 +89,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         }
         List<Port> outputs() {
             return switch (this) {
-                case ANALYSIS, INTERACTIVE_ANALYSIS -> List.of(Port.RESULTS);
+                case ANALYSIS, INTERACTIVE_ANALYSIS, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS -> List.of(Port.RESULTS);
+                case MEASURE_FRAMES -> List.of(Port.MEASUREMENTS);
                 case TRACKASTRA -> List.of(Port.OBJECTS, Port.MEASUREMENTS, Port.RESULTS);
                 case CONFLUENCE -> List.of(Port.IMAGES, Port.RESULTS);
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
@@ -97,27 +105,34 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         String category() {
             return switch (this) {
                 case INPUT, HCS_PLATE -> "input";
-                case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
+                case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DRIFT_CORRECTION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
                 case WATERSHED, SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
-                case TRACKASTRA, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> "measure";
+                case TRACKASTRA, MEASURE_OBJECTS, MEASURE_FRAMES, EXTRA_MEASUREMENTS -> "measure";
                 case GROOVY -> "script";
-                case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE -> "analysis";
+                case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS -> "analysis";
                 case SAVE_RESULTS, EXPORT, OMERO_RESULTS -> "export";
             };
         }
 
         boolean offersRetention(){return this==HCS_PLATE || producesProjectImages();}
-        boolean producesProjectImages() { return this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
+        boolean producesProjectImages() { return this == DRIFT_CORRECTION || this == DENOISE || this == DECONVOLVE || this == UNMIX || this == IMAGE_PREPARATION; }
         boolean isSource() { return this == INPUT || this == HCS_PLATE; }
-        boolean canBypass() { return !isSource() && this != ANALYSIS && this != INTERACTIVE_ANALYSIS && this != EXPORT && this != SAVE_RESULTS; }
+        boolean analysisArchive() {
+            return this == ANALYSIS || this == INTERACTIVE_ANALYSIS || this == COMPARE_SEGMENTATIONS
+                    || this == PLATE_ANALYSIS || this == TRACK_ANALYSIS;
+        }
+        boolean analysisSettings() {
+            return this == INTERACTIVE_ANALYSIS || this == PLATE_ANALYSIS || this == TRACK_ANALYSIS;
+        }
+        boolean canBypass() { return !isSource() && !analysisArchive() && this != MEASURE_FRAMES && this != EXPORT && this != SAVE_RESULTS; }
         String extensionMenu() {
             return switch (this) {
                 case HCS_PLATE, HCS_PLATE_QUALITY -> "CI HCS";
                 case CALIBRATION -> "CI Tools";
                 case SEGMENTATION -> "CI Deep Learning Segmentation";
-                case ANALYSIS, INTERACTIVE_ANALYSIS, EXPORT, SAVE_RESULTS -> "CI Analysis";
+                case ANALYSIS, INTERACTIVE_ANALYSIS, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS, EXPORT, SAVE_RESULTS -> "CI Analysis";
                 case OMERO_RESULTS -> "CI OMERO";
-                case TRACKASTRA, DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
+                case TRACKASTRA, DRIFT_CORRECTION, DENOISE, DECONVOLVE, UNMIX, PIXELS, OBJECT_CLASSIFIER, CONFLUENCE -> label;
                 default -> null;
             };
         }
@@ -175,7 +190,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             if (bypass || !adapterSettings().isEmpty()) return false;
             return switch (kind) {
                 case INPUT, DENOISE, SAVE_RESULTS, HCS_PLATE_QUALITY, CONFLUENCE,
-                        INTERACTIVE_ANALYSIS, MEASURE_OBJECTS, EXTRA_MEASUREMENTS -> false;
+                        INTERACTIVE_ANALYSIS, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, MEASURE_FRAMES,
+                        TRACK_ANALYSIS, COMPARE_SEGMENTATIONS, DRIFT_CORRECTION -> false;
                 default -> true;
             };
         }
@@ -290,6 +306,21 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 }
                 if (segmented.contains(link.source())) segmented.add(id);
             }
+            if (step.kind() == Kind.COMPARE_SEGMENTATIONS && (input.size()!=2 ||
+                    input.stream().anyMatch(edge -> edge.port()!=Port.OBJECTS || step(edge.source()).bypass()
+                            || !Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.WATERSHED).contains(step(edge.source()).kind()))))
+                nodeIssues.add(new Issue("error", "Compare Segmentations requires Objects from two different active segmentation, pixel classifier or watershed steps."));
+            if (step.kind() == Kind.TRACK_ANALYSIS) {
+                var results = input.stream().filter(edge -> edge.port()==Port.RESULTS).map(edge -> step(edge.source()).kind()).toList();
+                if (java.util.Collections.frequency(results,Kind.TRACKASTRA)!=1 ||
+                        java.util.Collections.frequency(results,Kind.CONFLUENCE)>1 ||
+                        results.stream().anyMatch(k -> k!=Kind.TRACKASTRA && k!=Kind.CONFLUENCE))
+                    nodeIssues.add(new Issue("error", "Connect Results from one CI Trackastra step and optionally one CI Confluence step."));
+                boolean shape = step.settings().get("shape") instanceof JsonPrimitive p && p.getAsBoolean();
+                boolean signal = step.settings().get("signal") instanceof JsonPrimitive p && !p.getAsString().isBlank();
+                if ((shape || signal) && input.stream().noneMatch(edge -> edge.port()==Port.MEASUREMENTS))
+                    nodeIssues.add(new Issue("error", "Connect Measurements to include object shape or a signal in Track Analysis."));
+            }
             if (step.bypass()) {
                 for (var link : input)
                     if (ports.get(link.source()).contains(link.port()) && step.kind().outputs().contains(link.port()))
@@ -301,6 +332,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                         case WATERSHED -> WorkflowWatershed.validate(step.settings());
                         case GROOVY -> WorkflowGroovy.settings(step.settings());
                         case MEASURE_OBJECTS -> WorkflowMeasureObjects.settings(step.settings());
+                        case MEASURE_FRAMES -> WorkflowMeasureFrames.validate(step.settings());
+                        case COMPARE_SEGMENTATIONS -> WorkflowCompareSegmentations.validate(step.settings());
                         case EXTRA_MEASUREMENTS -> WorkflowExtraMeasurements.settings(step.settings());
                         case FILTER_OBJECTS -> WorkflowFilterObjects.validate(step.settings());
                         default -> {}
@@ -312,7 +345,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                     output.remove(Port.MEASUREMENTS);
                 if (step.importsHcsCells() || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
                         || step.kind() == Kind.TRACKASTRA || step.kind() == Kind.OBJECT_CLASSIFIER
-                        || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.EXTRA_MEASUREMENTS
+                        || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.MEASURE_FRAMES || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);
                 if (step.kind().producesProjectImages() && segmented.contains(id)) {
                     nodeIssues.add(new Issue("warning", "This step creates a new image after objects were generated. Run it earlier if you need those objects downstream."));

@@ -118,6 +118,31 @@ def add_previews(target, datasets, dims, codec, nested, verify):
         datasets.append(spec)
 
 
+def write_levels(target, ms, datasets, codec, nested):
+    """Keep the per-frame chunk policy independent of ngff-zarr's memory heuristic."""
+    if all(img.data.chunksize == img.data.shape for img in ms.images):
+        ng.to_ngff_zarr(target, ms, version="0.4", compressor=codec)
+        return
+    # In ngff-zarr 0.38, the large-array writer increases short axes (including
+    # T) to the entire dimension, and changes edge chunks to exact divisors.
+    # This can turn 10 x 41 x 512 x 512 into a single 410 MiB chunk. Retain the
+    # NGFF reader's axes, metadata and arrays, but write these multi-chunk
+    # levels directly through the public Zarr v2 and Dask streaming interfaces.
+    import dask.array as da
+    root = zarr.create_group(store=str(target), zarr_format=2)
+    for img, dataset in zip(ms.images, datasets):
+        child(target, dataset["path"])  # reject paths outside the new store
+        data = img.data
+        output = root.create_array(
+            dataset["path"], shape=data.shape, dtype=data.dtype,
+            chunks=data.chunksize, compressors=codec,
+            chunk_key_encoding={"name": "v2", "separator": "/" if nested else "."},
+            config={"write_empty_chunks": True},
+        )
+        output.attrs["_ARRAY_DIMENSIONS"] = list(img.dims)
+        da.store(data, output, scheduler="synchronous")
+
+
 def image(source, target, attrs, *, verify, nested, keep_levels, hcs):
     layout = attrs["multiscales"]
     if len(layout)!=1 or layout[0].get('version','0.4')!='0.4':
@@ -150,10 +175,10 @@ def image(source, target, attrs, *, verify, nested, keep_levels, hcs):
         if tuple(arr.dims[-2:])!=('y','x'):
             raise ValueError("Expected Y and X as the last axes")
         arr.data=arr.data.rechunk(chunks(arr.data.shape,arr.dims,arr.data.dtype.itemsize))
-    # Write through the public NGFF library and retain vendor metadata independently.
+    # Keep the original per-level transforms and vendor metadata independently.
     codec=Blosc(cname="zstd" if hcs else "lz4",clevel=3,shuffle=Blosc.SHUFFLE)
     with dask.config.set(scheduler="synchronous"), zarr.config.set({'array.write_empty_chunks': True}):
-        ng.to_ngff_zarr(target,ms,version='0.4',compressor=codec)
+        write_levels(target, ms, datasets[:keep], codec, nested)
     (target/'.zmetadata').unlink(missing_ok=True)
     layout[0]["datasets"]=datasets[:keep]
     dump(target/'.zattrs',attrs)

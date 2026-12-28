@@ -105,13 +105,11 @@ final class WorkflowRun {
         if (analysisOnly) {
             var rerun = new HashSet<String>();
             for (var step : ordered) {
-                if (step.kind() != Workflow.Kind.INTERACTIVE_ANALYSIS) continue;
-                var cached = previous.interactiveInputs(workflow, step.id());
-                if (cached.isEmpty()) continue;
-                interactiveInputs.put(step.id(), cached);
-                if (!step.adapterSettings().isEmpty()) rerun.add(step.id());
+                if (!previous.canReuseAnalysis(workflow,step)) continue;
+                interactiveInputs.put(step.id(), previous.interactiveInputs(workflow, step.id()));
+                rerun.add(step.id());
             }
-            if (rerun.isEmpty()) throw new IllegalArgumentException("Configure an Interactive Analysis step with measurements from the last run.");
+            if (rerun.isEmpty()) throw new IllegalArgumentException("Configure an analysis step with inputs from the last run.");
             order = ordered.stream().filter(step -> rerun.contains(step.id()) ||
                     step.kind() == Workflow.Kind.SAVE_RESULTS && workflow.links().stream()
                             .anyMatch(link -> link.target().equals(step.id()) && rerun.contains(link.source()))).toList();
@@ -186,6 +184,7 @@ final class WorkflowRun {
                 if(pass!=null)pass.fields(fields);
             }
             if(pass!=null)pass.begin(allowReuse);
+            var comparisons = new WorkflowCompareSegmentations.Snapshots(workflow);
             var outputs = new HashMap<String, List<ProjectImageEntry<BufferedImage>>>();
             var plateSteps = new java.util.HashSet<String>();
             var specific = new HashMap<String, Map<Workflow.Port,List<ProjectImageEntry<BufferedImage>>>>();
@@ -283,6 +282,7 @@ final class WorkflowRun {
                     if (plateSteps.contains(link.source())) plateSteps.add(current);
                     if (link.port() == Workflow.Port.RESULTS) {
                         var archive = resultsArchive(link.source());
+                        if (archive == null && analysisOnly) archive = earlierArchives.get(link.source());
                         if (archive != null) incomingResults.put(link.source(), archive);
                         continue;
                     }
@@ -318,7 +318,7 @@ final class WorkflowRun {
                     progress(current, "Bypassed", 1, selected.size() + " images passed through", 0);
                     continue;
                 }
-                if(pass!=null && RunMemory.eligible(step)){
+                if(pass!=null && RunMemory.eligible(step) && !comparisons.needs(step.id())){
                     var cached=pass.get(step,List.copyOf(selected.values()));
                     if(cached==null && allowReuse)stats.note("reuse","No matching verified result for this input and its upstream steps");
                     if(cached!=null) {
@@ -334,9 +334,9 @@ final class WorkflowRun {
                         continue;
                     }
                 }
-                if (step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS) {
+                if (step.kind().analysisSettings()) {
                     synchronized (this) { interactiveInputs.put(current, List.copyOf(selected.values())); }
-                    if (step.adapterSettings().isEmpty()) {
+                    if (step.kind()==Workflow.Kind.INTERACTIVE_ANALYSIS && step.adapterSettings().isEmpty()) {
                         progress(current, "Deferred", 1, "Open Settings to choose a plot.", 0);
                         continue;
                     }
@@ -371,8 +371,11 @@ final class WorkflowRun {
                 if(!reused){
                     Files.createDirectory(folder);
                     try{
+                        comparisons.before(id,sources,folder,cancelled::get);
+                        settings = comparisons.configure(id,settings);
                         result = incomingResults.isEmpty() ? invoke(step,sources,folder,settings,notify)
                                 : invokeAnalysisWithResults(step,sources,incomingResults,folder,settings,notify);
+                        comparisons.after(id,result,folder,cancelled::get);
                     }catch(Exception|LinkageError failure){
                         if(temporary)for(var candidate:processingProject().getImageList()){
                             if(earlierImageIds.contains(candidate.getID()))continue;
@@ -401,7 +404,7 @@ final class WorkflowRun {
                     check();
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
-                        || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY)
+                        || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY || step.kind()==Workflow.Kind.MEASURE_FRAMES)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
                 if(temporary && pass!=null)pass.rememberImage(step,sources,result,folder,cancelled::get);
@@ -416,7 +419,7 @@ final class WorkflowRun {
                         org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).debug("Could not save step thumbnail",e);
                     }
                 }
-                if (step.kind() == Workflow.Kind.ANALYSIS || step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS)
+                if (step.kind().analysisArchive())
                     registerResults(id, folder.resolve("analysis.zip"));
                 if (step.kind() == Workflow.Kind.TRACKASTRA) synchronized (this) {
                     analysisResults.put(id, folder.resolve("analysis.zip"));
@@ -440,6 +443,10 @@ final class WorkflowRun {
                     try{Files.deleteIfExists(folder);}catch(java.io.IOException ignored){}
                 var detail = switch (step.kind()) {
                     case ANALYSIS -> "Analysis archive saved";
+                    case PLATE_ANALYSIS -> "Well and field summaries saved";
+                    case TRACK_ANALYSIS -> "Track analysis saved";
+                    case COMPARE_SEGMENTATIONS -> "Segmentation comparison saved";
+                    case MEASURE_FRAMES -> "Frame measurements saved";
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case CONFLUENCE -> "Confluence report saved";
@@ -664,8 +671,21 @@ final class WorkflowRun {
     synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
 
     boolean canRerunAnalysis(Workflow editor) {
-        return "Finished".equals(state) && editor.steps().stream().anyMatch(step -> step.kind() == Workflow.Kind.INTERACTIVE_ANALYSIS
-                && !step.adapterSettings().isEmpty() && !interactiveInputs(editor, step.id()).isEmpty());
+        return "Finished".equals(state) && editor.steps().stream().anyMatch(step -> canReuseAnalysis(editor,step));
+    }
+
+    private synchronized boolean canReuseAnalysis(Workflow editor,Workflow.Step step) {
+        if (!step.kind().analysisSettings() || !interactiveInputs.containsKey(step.id())
+                || !upstream(workflow,step.id()).equals(upstream(editor,step.id()))
+                || workflow.step(step.id()).kind()!=step.kind()) return false;
+        if (step.kind()==Workflow.Kind.TRACK_ANALYSIS) {
+            var results=editor.links().stream().filter(l -> l.target().equals(step.id()) && l.port()==Workflow.Port.RESULTS).toList();
+            return !results.isEmpty() && results.stream().allMatch(l -> {
+                var file=analysisResults.getOrDefault(l.source(),earlierArchives.get(l.source()));
+                return file!=null && Files.isRegularFile(file);
+            });
+        }
+        return !step.adapterSettings().isEmpty() && !interactiveInputs.get(step.id()).isEmpty();
     }
 
     synchronized List<ProjectImageEntry<BufferedImage>> interactiveInputs(Workflow editor, String stepId) {
@@ -697,7 +717,11 @@ final class WorkflowRun {
     }
 
     static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive) throws ReflectiveOperationException {
-        adapter(Workflow.Kind.ANALYSIS).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
+        showResults(gui,owner,archive,Workflow.Kind.ANALYSIS);
+    }
+    static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive, Workflow.Kind kind) throws ReflectiveOperationException {
+        var viewer = kind==Workflow.Kind.PLATE_ANALYSIS || kind==Workflow.Kind.TRACK_ANALYSIS ? kind : Workflow.Kind.ANALYSIS;
+        adapter(viewer).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
                 .invoke(null, gui, owner, archive);
     }
 
