@@ -16,7 +16,15 @@ final class AnimationRecord {
     static final String FILE="animation.zip";
     static final Gson GSON=new Gson();
     record Ref(String origin,String id,String name,String file,String overlay){}
-    record Index(int version,Map<String,List<Ref>> steps,Map<String,String> states){}
+    record Design(String condition,String biological,String technical){
+        static Design forEntry(ProjectImageEntry<?> entry) {
+            var meta=entry.getMetadata();
+            return new Design(ImageGroups.name(entry),meta.getOrDefault("Biological replicate",""),
+                    meta.getOrDefault("Technical replicate",meta.getOrDefault("HCS well","")));
+        }
+    }
+    record Index(int version,Map<String,List<Ref>> steps,Map<String,String> states,Map<String,Design> design){}
+    private final Map<String,Design> design=new LinkedHashMap<>();
     record Mark(int t,int z,double x,double y,String path,String color){}
     record Layer(int count,List<Mark> marks,Map<String,Integer> classes,Map<String,Double> means,Map<String,Integer> samples){}
     private final Map<String,List<Ref>> steps=new LinkedHashMap<>();
@@ -142,7 +150,10 @@ final class AnimationRecord {
             for(var entry:images){
                 String id=entry.getID();
                 String file=files.getOrDefault(id,"");
-                if(step.kind().isSource())origin.put(id,id);
+                if(step.kind().isSource()){
+                    origin.put(id,id);
+                    if(step.kind()==Kind.INPUT)design.put(id,Design.forEntry(entry));
+                }
                 else if(step.kind().producesProjectImages()&&!step.bypass()){
                     file=relative(entry);
                     files.put(id,file);
@@ -162,6 +173,14 @@ final class AnimationRecord {
                 }
                 if(!step.bypass() && hasLayer(step) && remaining>0 && entry.hasImageData()){
                     try{
+                        if(step.kind()==Kind.MEASURE_FRAMES){
+                            var series=AnimationInsights.measurements(entry,step);
+                            var payload=GSON.toJson(series).getBytes(java.nio.charset.StandardCharsets.UTF_8);
+                            if(!series.isEmpty()&&payload.length<2_000_000&&payload.length<=remaining){
+                                put("frames/"+step.id()+"/"+id+".json",payload);
+                                remaining-=payload.length;
+                            }
+                        }
                         var data=GSON.toJson(layer(entry,step)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
                         if(data.length<=remaining && data.length<=4_000_000){
                             String key="layers/"+(++number)+".json";
@@ -190,7 +209,7 @@ final class AnimationRecord {
                 if(!success || out==null)return;
                 Map<String,String> status=new LinkedHashMap<>();
                 states.forEach((key,p)->status.put(key,p.state()));
-                put("index.json",GSON.toJson(new Index(1,steps,status)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                put("index.json",GSON.toJson(new Index(1,steps,status,design)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             Files.move(temp,root.resolve(FILE));
         }catch(Exception e){warn(e);}

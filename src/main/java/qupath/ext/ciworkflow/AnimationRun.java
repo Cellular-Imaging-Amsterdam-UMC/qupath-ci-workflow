@@ -25,6 +25,13 @@ final class AnimationRun {
     final Map<String,String> states=new HashMap<>();
     final Map<String,ProjectImageEntry<BufferedImage>> entries=new HashMap<>();
     final boolean legacy,analysisOnly;
+    final Map<String,Design> design=new HashMap<>();
+    Design design(Input item) {
+        var saved=design.get(item.ref().id());
+        if(saved!=null)return saved;
+        var entry=entry(item.ref());
+        return entry==null?new Design("","",""):Design.forEntry(entry);
+    }
 
     AnimationRun(Project<BufferedImage> project,String filename,Path path)throws IOException{
         WorkflowRunDirectory.requireRun(project.getPath(),filename,path);
@@ -43,13 +50,16 @@ final class AnimationRun {
             if(data==null||data.version()!=1)throw new IOException("Unsupported animation index.");
             refs.putAll(data.steps());
             states.putAll(data.states());
+            if(data.design()!=null)design.putAll(data.design());
         }
         for(var step:graph.steps())if(step.kind().isSource()){
             for(var ref:refs.getOrDefault(step.id(),List.of()))inputs.add(new Input(step.id(),ref));
         }
-        if(inputs.isEmpty()&&analysisOnly){
-            for(var s:graph.steps())if(s.kind()==Kind.INTERACTIVE_ANALYSIS){
-                for(var ref:refs.getOrDefault(s.id(),List.of()))inputs.add(new Input(s.id(),ref));
+        if(analysisOnly){
+            inputs.clear();
+            for(var s:graph.steps())if(s.kind().analysisArchive()&&WorkflowRunDirectory.archive(path,s.id())!=null){
+                inputs.add(new Input(s.id(),new Ref("results","results","Saved results","","")));
+                break;
             }
         }
         if(inputs.isEmpty())throw new IOException("No recorded input images. Run the workflow again to record its sources.");

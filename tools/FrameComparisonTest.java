@@ -67,6 +67,11 @@ public final class FrameComparisonTest {
             var input=new ImageData<BufferedImage>(server);
             var rows=frames(input,config);
             require(rows.size()==2 && server.reads==8,"Expected two time points across two tiles");
+            var series=AnimationInsights.measurements(rows, new Workflow.Step("frame", Workflow.Kind.MEASURE_FRAMES,0,0,config,false));
+            var signal=series.stream().filter(s->s.name().equals("Cy3 peak")).findFirst().orElseThrow().values();
+            require(signal.size()==2 && signal.getLast().label().equals("2"),"Replay lost frame numbers");
+            near(signal.getFirst().value(),12);
+            near(signal.getLast().value(),112);
             var first=rows.getFirst().getMeasurementList();
             near(first.get("Cy3 peak"),12);
             near(first.get("Cy3 mean"),5+4./514);

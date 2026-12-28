@@ -238,6 +238,16 @@ the outputs already saved. A step failure stops the run, shows its error in the 
 
 ## Export animated workflow
 
+### Comparing more than one input
+
+Use **Include other project images by group** to make the source view interactive. It is off by default. Choose a cap per group and an additional image size. The starting image always occupies one slot in its group. The presentation includes the image names, group labels and available replicate IDs. For older runs the project can supply current labels. Use Images to change the selected example. The report remains the original run-wide result.
+
+The animated graph highlights connected ports by data type. Select a branch in the inputs view to return to its source. Use Split view on compatible image steps. A recorded drift CSV supplies the XY trace and the Z offset at each displayed frame.
+
+With **Data charts and table excerpts** enabled, the viewer can replay measurements, group comparisons, histograms, time series, plate responses, segmentation matches and SuperPlot aggregation. Select a metric to inspect it. These views use recorded values and supplement the saved plots. A SuperPlot goes from field observations through technical and biological means to condition means. Its n counts independent replicates. The image picker never recomputes these summaries.
+
+### Save and play
+
 After a normal run, choose **Runs → Export animated workflow…**. Select the timestamp and one image or field. Search by plate, well, field or image name. **Use image description** copies the current project description to Credits. Check it before sharing. Choose the longest side and the maximum number of frames. Review the suggested pseudocode for each script, one instruction per line. Clear it to omit that explanation. This changes only the presentation.
 
 Open the HTML file in a current desktop browser. It contains all media. Play, pause with Space, step with the arrow keys, scrub, select a node or jump directly to a result. Use the small arrows on a series to inspect individual sampled frames. Full screen and Large view help with projection. The original scripts never run in the player.
@@ -254,7 +264,7 @@ Select a well on either map. With multiple exported fields, choose a thumbnail t
 
 **Estimated HTML** updates in the background when you change the input, resolution, frame limit, fields or included results. The estimate uses the actual HTML player, encoded image samples, overlays and shared results. Heterogeneous fields and long series can change the final size. The status shows the actual file size after saving.
 
-**Extra fields (px)** controls the longest side of every included field except the starting one, including other wells with one recording. Choose **Automatic** to adapt to the available space, or choose a limit between 256 and 2048 pixels. The exporter never upscales smaller fields. A fixed size preserves the selected resolution and frame limits. If the media exceed the 110 MB budget before outer Base64 encoding, choose a smaller size, fewer fields or Automatic. The final HTML can be larger than the media budget.
+**Additional images (px)** controls the longest side of every included field except the starting one, including other wells with one recording. Choose **Automatic** to adapt to the available space, or choose a limit between 256 and 2048 pixels. The exporter never upscales smaller fields. A fixed size preserves the selected resolution and frame limits. If the media exceed the 110 MB budget before outer Base64 encoding, choose a smaller size, fewer fields or Automatic. The final HTML can be larger than the media budget.
 
 The browser decodes one compressed field sequence at a time. Use a current browser with gzip DecompressionStream support. Additional fields increase the HTML size and export time. In Automatic mode the exporter can sample fewer frames, reduce display size or show centres instead of outlines for additional fields. Review About this run for warnings. Unrecorded wells do not have a play action. Check the content of all included fields before sharing.
 

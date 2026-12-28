@@ -14,7 +14,11 @@ import static qupath.ext.ciworkflow.AnimationRecord.*;
 /** Builds a standalone presentation from one immutable run definition, never invoking its scripts. */
 final class AnimationExport {
     record Options(String title,String credit,int size,int limit,boolean results,boolean tables,
-                   Map<String,String> scripts,boolean includePlate,int fieldsPerWell,int extraSize) {
+                   Map<String,String> scripts,boolean includePlate,int fieldsPerWell,int extraSize,boolean includeGroups) {
+        Options(String title,String credit,int size,int limit,boolean results,boolean tables,
+                Map<String,String> scripts,boolean includePlate,int fieldsPerWell,int extraSize) {
+            this(title,credit,size,limit,results,tables,scripts,includePlate,fieldsPerWell,extraSize,false);
+        }
         Options(String title,String credit,int size,int limit,boolean results,boolean tables,
                 Map<String,String> scripts,boolean includePlate,int fieldsPerWell){
             this(title,credit,size,limit,results,tables,scripts,includePlate,fieldsPerWell,0);
@@ -35,7 +39,12 @@ final class AnimationExport {
         }
     }
     record Report(int steps,int slides,int media,List<String> warnings){}
-    record Node(String id,String name,String category,List<String> parents){}
+    record Node(String id,String name,String category,List<String> parents,List<Link> incoming){}
+    private AnimationCohort cohort;
+    private Node node(Step step,List<String> parents){
+        return new Node(step.id(),step.kind().label,step.bypass()?"bypass":step.kind().category(),parents,
+            run.graph.links().stream().filter(l->l.target().equals(step.id())).toList());
+    }
     private AnimationPlate plate;
     private boolean markersOnly;
     private long projectedReplays;
@@ -160,6 +169,19 @@ final class AnimationExport {
         var series=pool.load(ref,StepPreview.channel(step),step.kind()==Kind.WATERSHED);
         var slide=slide(step,"image",step.kind().label,description(step));
         slide.put("series",series);
+        if(step.kind()==Kind.MEASURE_OBJECTS||step.kind()==Kind.EXTRA_MEASUREMENTS)
+            slide.put("showMeasures",options.tables());
+        if(step.kind()==Kind.CALIBRATION){
+            var scale=new TreeMap<String,Double>();
+            for(var key:List.of("x","y","z","time")){
+                var v=step.settings().get(key);
+                if(v!=null&&v.isJsonPrimitive()&&v.getAsJsonPrimitive().isNumber())scale.put(key,v.getAsDouble());
+            }
+            slide.put("scale",scale);
+        }
+        if(options.tables())try{
+            AnimationInsights.attach(run,step,ref,slide,series);
+        }catch(IOException|RuntimeException e){warnings.add(step.kind().label+" · measurement details unavailable");}
         if(step.kind().producesProjectImages()&&parents.size()==1){
             var before=shown.get(parents.getFirst());
             if(before!=null && before.width()==series.width()&&before.height()==series.height()
@@ -172,6 +194,7 @@ final class AnimationExport {
             else if(model.matches("^[A-Za-z]:/.*"))slide.put("model",model.substring(model.lastIndexOf('/')+1));
         }
         if(!hasLayer(step))return;
+        if(step.kind()==Kind.MEASURE_FRAMES)return;
         Layer layer=run.overlay(ref);
         if(layer==null && run.entry(ref)!=null && run.entry(ref).hasImageData()){
             layer=AnimationRecord.layer(run.entry(ref),step,markersOnly);
@@ -199,13 +222,17 @@ final class AnimationExport {
         for(String id:run.graph.layoutOrder()){
             pool.check.run();
             var s=run.graph.step(id);
+            if(run.analysisOnly){
+                if(!s.kind().analysisArchive()&&s.kind()!=Kind.SAVE_RESULTS)continue;
+                if(s.kind().analysisArchive()&&WorkflowRunDirectory.archive(run.run,id)==null)continue;
+            }
             if(s.kind().isSource()&&!id.equals(input.step()))continue;
             var parents=run.graph.links().stream().filter(l->l.target().equals(id)&&seen.contains(l.source())).map(Link::source).distinct().toList();
-            if(!id.equals(input.step()) && parents.isEmpty())continue;
+            if(!run.analysisOnly && !id.equals(input.step()) && parents.isEmpty())continue;
             var state=run.states.getOrDefault(id,"");
             if(state.equals("Skipped")||state.equals("Waiting"))continue;
-            var refs=run.matching(s,input);
-            if(!run.legacy && !run.refs.getOrDefault(id,List.of()).isEmpty() && refs.isEmpty())continue;
+            var refs=run.analysisOnly?List.<Ref>of():run.matching(s,input);
+            if(!run.analysisOnly && !s.bypass() && !run.legacy && !run.refs.getOrDefault(id,List.of()).isEmpty() && refs.isEmpty())continue;
             if(!run.legacy && s.kind().producesProjectImages() && refs.isEmpty() && !s.bypass())continue;
             if(run.legacy && run.inputs.size()>1 && run.refs.containsKey(id)&&refs.isEmpty())continue;
             status.accept(s.kind().label);
@@ -214,7 +241,7 @@ final class AnimationExport {
             if(s.bypass()){
                 routed.put(id,prior);
                 seen.add(id);
-                nodes.add(new Node(id,s.kind().label,"bypass",parents));
+                nodes.add(node(s,parents));
                 slide(s,"note",s.kind().label,"Bypassed in this run. No processing was performed by this step.");
                 continue;
             }
@@ -223,7 +250,7 @@ final class AnimationExport {
                 continue;
             }
             routed.put(id,refs);seen.add(id);
-            nodes.add(new Node(id,s.kind().label,s.kind().category(),parents));
+            nodes.add(node(s,parents));
             if(!fieldOnly && s.kind()==Kind.HCS_PLATE && options.includePlate()){
                 plate=AnimationPlate.build(run,input,pool,options.fieldsPerWell());
                 if(plate==null)warnings.add("Plate overview unavailable · check field metadata.");
@@ -233,9 +260,23 @@ final class AnimationExport {
                     slide(s,"template","Plate template","Point to a well to inspect its assignment. Select a recorded well to explore its fields.");
                 }
             }
+            if(!fieldOnly && s.kind()==Kind.INPUT && options.includeGroups() && run.inputs.size()>1){
+                cohort=AnimationCohort.build(run,input,pool,options.fieldsPerWell());
+                slide(s,"groups","Explore the inputs","Choose an image to follow its processing. Results retain the original analysis population.");
+            }
             int first=scenes.size();
             if(state.equals("Deferred")){
                 slide(s,"note",s.kind().label,"Deferred. The run collected inputs for a later analysis.");continue;
+            }
+            if(!run.analysisOnly && nodes.getLast().incoming().stream().map(Link::source).distinct().count()>1){
+                var join=slide(s,"join","Inputs to "+s.kind().label,
+                        "Follow the incoming branches. Select a card to return to its source.");
+                if(s.kind()==Kind.COMPARE_SEGMENTATIONS){
+                    join.put("comparison",true);
+                    join.put("reverse",Boolean.parseBoolean(value(s,"reverse","false")));
+                    join.put("body","Compare "+(Boolean.parseBoolean(value(s,"nuclei","false"))?"nuclei":"objects")+
+                            " at IoU ≥ "+value(s,"iou","0.5")+". Select a branch to inspect its detections.");
+                }
             }
             if(options.scripts.containsKey(id)){
                 var lines=options.scripts.get(id).lines().map(String::strip).filter(l->!l.isEmpty()).toList();
@@ -276,6 +317,31 @@ final class AnimationExport {
                 String name=refs.isEmpty()?input.ref().name():refs.getFirst().name();
                 try{
                     var artifacts=results.read(run,s,name);
+                    boolean shared=s.kind()!=Kind.TRACKASTRA;
+                    if(!results.charts.isEmpty()){
+                        var charts=slide(s,"chart",s.kind().label,description(s));
+                        charts.put("charts",List.copyOf(results.charts));
+                        charts.put("shared",shared);
+                        charts.put("body",switch(s.kind()){
+                            case TRACK_ANALYSIS -> "Follow the observations and motion in each frame. Change the metric to compare the recorded series.";
+                            case PLATE_ANALYSIS -> "Explore recorded responses by well. Use the menu to change the measure without changing the analysed wells.";
+                            case COMPARE_SEGMENTATIONS -> "Count each matched pair once. The two outer counts are objects without a partner.";
+                            default -> switch(results.charts.getFirst().style()){
+                                case "design" -> "Follow each field into its well mean, then its biological replicate. Each independent replicate contributes once to the condition mean.";
+                                case "bars" -> "Compare groups using the recorded values. Each bar represents the unit named on the chart.";
+                                case "histogram" -> "Follow the distribution from lower to higher measurement bins.";
+                                default ->description(s);
+                            };
+                        });
+                        if(!fieldOnly && run.inputs.size()==1 && s.kind()==Kind.INTERACTIVE_ANALYSIS){
+                            var traces=results.charts.stream().filter(c->c.style().equals("line") && c.name().endsWith(" · min")).toList();
+                            for(var scene:scenes)if(!traces.isEmpty() && parents.contains(scene.get("step"))
+                                    && run.graph.step((String)scene.get("step")).kind()==Kind.MEASURE_FRAMES
+                                    && scene.get("series") instanceof AnimationFrames.Series series
+                                    && traces.stream().allMatch(c->c.values().size()==series.times()))
+                                scene.putIfAbsent("signals",traces);
+                        }
+                    }
                     for(var item:artifacts.stream().sorted(Comparator.comparing(a->a.type().equals("table"))).toList()){
                         var c=slide(s,item.type(),item.title(),description(s));
                         c.put("result",item);
@@ -284,13 +350,16 @@ final class AnimationExport {
                 }catch(AnimationFrames.Full e){throw e;}
                 catch(IOException|JsonParseException e){warnings.add(s.kind().label+" · results unreadable");}
             }
-            if(first==scenes.size()){
+            if(first==scenes.size() || scenes.getLast().get("type").equals("join")){
                 String detail=description(s);
                 if(s.kind().producesProjectImages() || hasLayer(s))detail="No matching saved image is available for this step.";
                 else if(!options.results && s.kind().category().equals("analysis"))detail="Analysis results excluded from this presentation.";
-                slide(s,"note",s.kind().label,detail);
+                var card=slide(s,"note",s.kind().label,detail);
+                var actions=AnimationInsights.actions(s);
+                if(!actions.isEmpty())card.put("actions",actions);
             }
         }
+        if(run.analysisOnly && !options.results)throw new IOException("Include results to replay an analysis-only run.");
         if(pool.media.isEmpty() && !run.analysisOnly)
             throw new IOException("No saved images are available for this selection.");
         if(scenes.isEmpty())throw new IOException("No playable output for this selection.");
@@ -305,14 +374,20 @@ final class AnimationExport {
             byId.put(candidate.ref().id(),candidate);
         var replays=new LinkedHashMap<String,String>();
         long available=AnimationFrames.MEDIA_LIMIT-pool.projectedBytes();
-        int total=plate.wells().stream().mapToInt(w->w.choices().size()).sum();
+        record Choice(String key,String entryId,String label){}
+        var choices=new ArrayList<Choice>();
+        if(plate!=null){
+            for(var w:plate.wells())for(var f:w.choices())
+                if(!f.key().equals(plate.focus()))choices.add(new Choice(f.key(),f.entryId(),w.id()+" · "+f.label()));
+        }else for(var m:cohort.members())if(!m.key().equals(cohort.focus()))
+            choices.add(new Choice(m.key(),m.entryId(),m.label()));
+        int total=choices.size()+1;
         int extras=total-1,index=0;
         int samples=pool.estimating?Math.min(extras,5):extras;
         boolean auto=options.extraSize()==0;
         long sampledBytes=0;
         int reduced=0;
-        for(var well:plate.wells())for(var field:well.choices()){
-            if(field.key().equals(plate.focus()))continue;
+        for(var field:choices){
             pool.check.run();
             int remaining=extras-index;
             int current=index++;
@@ -322,13 +397,13 @@ final class AnimationExport {
             }
             var pick=byId.get(field.entryId());
             if(pick==null)continue;
-            String label=well.id()+" · "+field.label();
+            String label=field.label();
             status.accept("Preparing "+label+" · "+(index+1)+" / "+total);
             int size=auto?options.size():options.extraSize(),limit=options.limit();
             long share=Math.max(0,available/remaining);
             remaining--;
             // Bound the first read for very large multi-field exports.
-            if(auto && options.fieldsPerWell()>1 && share<500_000L)
+            if(auto && (cohort!=null || options.fieldsPerWell()>1) && share<500_000L)
                 size=Math.min(size,Math.clamp((int)(700*Math.sqrt(share/500000.0)),300,480));
             while(true){
                 var config=new Options(options.title(),options.credit(),size,limit,options.results(),options.tables(),Map.of(),false);
@@ -337,7 +412,7 @@ final class AnimationExport {
                 other.markersOnly=auto && size<=480 && share<500_000L;
                 try{
                     other.build(true);
-                    var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")).toList();
+                    var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")||s.containsKey("charts")).toList();
                     if(other.markersOnly){
                         for(var scene:images)if(scene.get("layer") instanceof Layer layer)
                             scene.put("layer",new Layer(layer.count(),layer.marks().stream()
@@ -373,11 +448,11 @@ final class AnimationExport {
                     warnings.add(label+" · field unavailable for replay");
                     break;
                 }
-                if(!auto)throw new IOException("Plate exceeds the media limit. Choose Automatic, a smaller extra field size or fewer fields.");
+                if(!auto)throw new IOException("Replay exceeds the media limit. Choose Automatic, smaller images or fewer inputs.");
                 if(limit>1 && (other.pool.media.size()>8 || size<=480))
                     limit=Math.max(1,limit/2);
                 else if(size>256)size=Math.max(256,size*2/3);
-                else throw new IOException("Plate replay is too large. Reduce fields per well, image size or the frame limit.");
+                else throw new IOException("Replay is too large. Reduce the number of images, resolution or frame limit.");
             }
         }
         if(reduced>0)warnings.add("Reduced display sampling in "+reduced+" fields to fit the offline file. Dense outlines may be shown as points.");
@@ -387,8 +462,9 @@ final class AnimationExport {
     private Map<String,Object> presentation()throws Exception{
         build(false);
         var data=new LinkedHashMap<String,Object>();
-        if(plate!=null){
-            data.put("plate",plate);
+        if(plate!=null||cohort!=null){
+            if(plate!=null)data.put("plate",plate);
+            else data.put("cohort",cohort);
             data.put("wellReplays",wellReplays());
         }
         data.put("title",options.title);data.put("credit",options.credit);

@@ -18,6 +18,12 @@ final class AnimationResults {
     private final Set<String> used=new HashSet<>();
     private final int limit;
     private final boolean tables;
+    final List<AnimationInsights.Chart> charts=new ArrayList<>();
+    private void extract(Step step,String name,String title,InputStream in){
+        if(!tables||charts.size()>=24||!AnimationInsights.interesting(step.kind(),name))return;
+        try(in){charts.addAll(AnimationInsights.charts(step,title,in));}
+        catch(IOException|RuntimeException ex){warnings.add("Chart unavailable · "+title);}
+    }
     final List<String> warnings=new ArrayList<>();
 
     AnimationResults(AnimationFrames pool,int limit,boolean tables){
@@ -25,6 +31,7 @@ final class AnimationResults {
     }
 
     List<Item> read(AnimationRun run,Step step,String imageName)throws IOException{
+        charts.clear();
         var dir=run.folder(step);
         if(dir==null)return List.of();
         var items=new ArrayList<Item>();
@@ -32,6 +39,9 @@ final class AnimationResults {
             if(tables)for(String name:List.of("wells","fields","gradients")){
                 var file=dir.resolve(name+".csv");
                 if(AnimationRun.regular(file))try(var in=Files.newInputStream(file)){
+                    if(name.equals("wells"))try(var values=Files.newInputStream(file)){
+                        extract(step,"/wells.csv","Plate quality",values);
+                    }
                     table(in,"Plate quality · "+name,items);
                 }
             }
@@ -58,6 +68,8 @@ final class AnimationResults {
                 }
                 try(var in=zip.getInputStream(entry)){
                     if(kind.equals("table")){
+                        if(tables&&entry.getSize()<=4_000_000&&AnimationInsights.interesting(step.kind(),entry.getName()))
+                            try(var values=zip.getInputStream(entry)){extract(step,entry.getName(),title,values);}
                         if(tables)table(in,title,items);
                         continue;
                     }

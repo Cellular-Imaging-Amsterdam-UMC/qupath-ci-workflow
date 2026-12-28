@@ -60,7 +60,7 @@ record AnimationPlate(String plate,String focus,List<String> rows,List<String> c
         return "Field "+(suffix.isBlank()?Integer.toString(ordinal):suffix);
     }
 
-    private static int thumbnail(ProjectImageEntry<BufferedImage> entry,AnimationFrames pool)throws IOException{
+    static int thumbnail(ProjectImageEntry<BufferedImage> entry,AnimationFrames pool)throws IOException{
         pool.check.run();
         try(var server=entry.getServerBuilder().build()){
             int w=server.getWidth(),h=server.getHeight();
