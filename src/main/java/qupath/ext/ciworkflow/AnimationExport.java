@@ -46,7 +46,6 @@ final class AnimationExport {
             run.graph.links().stream().filter(l->l.target().equals(step.id())).toList());
     }
     private AnimationPlate plate;
-    private boolean markersOnly;
     private long projectedReplays;
     private int sampledFields;
     record Estimate(long htmlBytes,long mediaBytes,int sampledFields){
@@ -197,7 +196,7 @@ final class AnimationExport {
         if(step.kind()==Kind.MEASURE_FRAMES)return;
         Layer layer=run.overlay(ref);
         if(layer==null && !run.compact && run.entry(ref)!=null && run.entry(ref).hasImageData()){
-            layer=AnimationRecord.layer(run.entry(ref),step,markersOnly);
+            layer=AnimationRecord.layer(run.entry(ref),step);
             slide.put("reconstructed",true);
             if(!run.legacy)warnings.add(step.kind().label+" · using current project objects");
         }
@@ -366,6 +365,52 @@ final class AnimationExport {
         warnings.addAll(results.warnings);
     }
 
+    /**
+     * Plain fields keep the original gzip/JSON representation. With overlays
+     * the uncompressed stream is CIF2, a 32-bit big-endian JSON byte count,
+     * the UTF-8 manifest and one CIL2 block per layer in scene order.
+     * Each block is named and sized in the manifest, not in the page markup.
+     */
+    static byte[] fieldPacket(String name,List<Map<String,Object>> scenes,List<String> media)throws IOException{
+        var codec=new AnimationLayers.Replay();
+        var blocks=new ArrayList<byte[]>();
+        var manifest=new ArrayList<Map<String,Object>>(scenes.size());
+        for(var scene:scenes){
+            if(scene.get("layer") instanceof Layer layer){
+                int id=blocks.size()+1;
+                byte[] block=codec.encode(id,layer);
+                var copy=new LinkedHashMap<>(scene);
+                copy.remove("layer");
+                copy.put("block",List.of(id,block.length));
+                manifest.add(copy);
+                blocks.add(block);
+            }else manifest.add(scene);
+        }
+        var packet=new ByteArrayOutputStream();
+        try(var out=new DataOutputStream(new GZIPOutputStream(packet))){
+            byte[] json=GSON.toJson(Map.of("input",name,"scenes",manifest,"media",media)).getBytes(StandardCharsets.UTF_8);
+            if(!blocks.isEmpty()){
+                out.writeInt(0x43494632); // CIF2
+                out.writeInt(json.length);
+            }
+            out.write(json);
+            for(var block:blocks)out.write(block);
+        }
+        return packet.toByteArray();
+    }
+
+    private static boolean canSampleFrames(List<Map<String,Object>> scenes,int limit){
+        if(limit<=1)return false;
+        int target=limit/2;
+        for(var scene:scenes){
+            if(scene.get("series") instanceof AnimationFrames.Series series
+                    && Math.max(series.times(),series.planes())>target)return true;
+            if(scene.get("result") instanceof AnimationResults.Item item
+                    && item.type().equals("movie")&&item.total()>target)return true;
+        }
+        return false;
+    }
+
     /** Compress fields separately. The player decodes a single field on demand.
      * Plots and tables from the run are included just once, in the primary sequence. */
     private Map<String,String> wellReplays()throws IOException{
@@ -385,6 +430,11 @@ final class AnimationExport {
         int extras=total-1,index=0;
         int samples=pool.estimating?Math.min(extras,5):extras;
         boolean auto=options.extraSize()==0;
+        // A common starting resolution avoids favouring the last wells on a large plate.
+        long initialShare=available/Math.max(1,extras);
+        int target=auto?options.size():options.extraSize();
+        if(auto && initialShare<500_000L)
+            target=Math.min(target,Math.clamp((int)(700*Math.sqrt(Math.max(0,initialShare)/500000.0)),300,480));
         long sampledBytes=0;
         int reduced=0;
         for(var field:choices){
@@ -399,63 +449,56 @@ final class AnimationExport {
             if(pick==null)continue;
             String label=field.label();
             status.accept("Preparing "+label+" · "+(index+1)+" / "+total);
-            int size=auto?options.size():options.extraSize(),limit=options.limit();
+            int size=target,limit=options.limit();
             long share=Math.max(0,available/remaining);
             remaining--;
-            // Bound the first read for very large multi-field exports.
-            if(auto && (cohort!=null || options.fieldsPerWell()>1) && share<500_000L)
-                size=Math.min(size,Math.clamp((int)(700*Math.sqrt(share/500000.0)),300,480));
             while(true){
                 var config=new Options(options.title(),options.credit(),size,limit,options.results(),options.tables(),Map.of(),false);
                 var other=new AnimationExport(run,pick,config,cancelled,ignored->{});
                 other.pool.estimating=pool.estimating;
-                other.markersOnly=auto && size<=480 && share<500_000L;
                 try{
                     other.build(true);
-                    var images=other.scenes.stream().filter(s->s.containsKey("series")||s.containsKey("result")||s.containsKey("charts")).toList();
-                    if(other.markersOnly){
-                        for(var scene:images)if(scene.get("layer") instanceof Layer layer)
-                            scene.put("layer",new Layer(layer.count(),layer.marks().stream()
-                                    .map(m->new Mark(m.t(),m.z(),m.x(),m.y(),"",m.color())).toList(),
-                                    layer.classes(),layer.means(),layer.samples()));
-                    }
-                    var bytes=new ByteArrayOutputStream();
-                    try(var zip=new GZIPOutputStream(bytes);
-                        var out=new OutputStreamWriter(zip,StandardCharsets.UTF_8)){
-                        GSON.toJson(Map.of("input",pick.ref().name(),"scenes",images,"media",other.pool.media),out);
-                    }
-                    // Gzip removes most of the Base64 expansion inside this field.
-                    long length=bytes.size()+other.pool.projectedBytes()-other.pool.bytes();
-                    boolean fixedOrMinimum=!auto || (size<=256 && limit<=1) || remaining==0;
-                    if(length<=share || (fixedOrMinimum && (pool.estimating || length<=available))){
-                        if(pool.estimating){
-                            sampledBytes+=length;
-                            projectedReplays=Math.round(sampledBytes*(double)extras/sampledFields);
-                            int next=sampledFields<samples?AnimationFrames.sample(sampledFields,extras,samples):extras;
-                            available=AnimationFrames.MEDIA_LIMIT-pool.projectedBytes()
-                                    -Math.round(sampledBytes*(double)next/sampledFields);
-                        }else{
-                            replays.put(field.key(),Base64.getEncoder().encodeToString(bytes.toByteArray()));
-                            available-=length;
-                        }
-                        if(auto && (size!=options.size()||limit!=options.limit()||other.markersOnly))reduced++;
-                        for(var note:other.warnings)warnings.add(label+" · "+note);
-                        break;
-                    }
                 }catch(CancellationException cancelled){throw cancelled;}
-                catch(AnimationFrames.Full full){ /* Retry this field with less display data. */ }
-                catch(Exception e){
+                catch(AnimationFrames.Full full){
+                    if(!auto)throw full;
+                    if(size>256)size=Math.max(256,size*2/3);
+                    else if(limit>1)limit=Math.max(1,limit/2);
+                    else throw full;
+                    continue;
+                }catch(Exception e){
                     warnings.add(label+" · field unavailable for replay");
                     break;
                 }
+                var images=other.scenes.stream()
+                        .filter(s->s.containsKey("series")||s.containsKey("result")||s.containsKey("charts")).toList();
+                byte[] bytes=fieldPacket(pick.ref().name(),images,other.pool.media);
+                boolean sample=canSampleFrames(images,limit);
+                // Gzip removes most of the Base64 expansion inside this field.
+                long length=bytes.length+other.pool.projectedBytes()-other.pool.bytes();
+                boolean fixedOrMinimum=!auto || (size<=256 && !sample) || remaining==0;
+                if(length<=share || (fixedOrMinimum && (pool.estimating || length<=available))){
+                    if(pool.estimating){
+                        sampledBytes+=length;
+                        projectedReplays=Math.round(sampledBytes*(double)extras/sampledFields);
+                        int next=sampledFields<samples?AnimationFrames.sample(sampledFields,extras,samples):extras;
+                        available=AnimationFrames.MEDIA_LIMIT-pool.projectedBytes()
+                                -Math.round(sampledBytes*(double)next/sampledFields);
+                    }else{
+                        replays.put(field.key(),Base64.getEncoder().encodeToString(bytes));
+                        available-=length;
+                    }
+                    if(auto && (size!=options.size()||limit!=options.limit()))reduced++;
+                    for(var note:other.warnings)warnings.add(label+" · "+note);
+                    break;
+                }
                 if(!auto)throw new IOException("Replay exceeds the media limit. Choose Automatic, smaller images or fewer inputs.");
-                if(limit>1 && (other.pool.media.size()>8 || size<=480))
+                if(sample && (other.pool.media.size()>8 || size<=480))
                     limit=Math.max(1,limit/2);
                 else if(size>256)size=Math.max(256,size*2/3);
                 else throw new IOException("Replay is too large. Reduce the number of images, resolution or frame limit.");
             }
         }
-        if(reduced>0)warnings.add("Reduced display sampling in "+reduced+" fields to fit the offline file. Dense outlines may be shown as points.");
+        if(reduced>0)warnings.add("Reduced display sampling in "+reduced+" fields to fit the offline file. Recorded contours were preserved.");
         return replays;
     }
 

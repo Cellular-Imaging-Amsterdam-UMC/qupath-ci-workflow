@@ -47,12 +47,7 @@ final class AnimationLayers {
                     scratch.seek(base.offset());
                     scratch.readFully(data);
                     var original=unpack(data,null);
-                    var paths=new HashMap<String,Integer>();
-                    for(int i=0;i<original.marks().size();i++){
-                        var path=original.marks().get(i).path();
-                        if(!path.isEmpty())paths.putIfAbsent(path,i);
-                    }
-                    return pack(layer,base.number(),paths);
+                    return pack(layer,base.number(),pathIndex(original));
                 }catch(IOException ex){disable(ex);}
             }
             byte[] data=pack(layer,0,Map.of());
@@ -81,6 +76,31 @@ final class AnimationLayers {
             bases.clear();
             try{if(scratch!=null)scratch.close();}
             finally{if(temp!=null)Files.deleteIfExists(temp);}
+        }
+    }
+
+    private static Map<String,Integer> pathIndex(Layer layer){
+        var paths=new HashMap<String,Integer>();
+        for(int i=0;i<layer.marks().size();i++){
+            var path=layer.marks().get(i).path();
+            if(!path.isEmpty())paths.putIfAbsent(path,i);
+        }
+        return paths;
+    }
+
+    /** Rebase references within one replay, which may contain a subset of the
+     * archived steps or layers from an earlier JSON recording. No references
+     * can point outside this packet. Never alter the original marks. */
+    static final class Replay {
+        private Map<String,Integer> paths=Map.of();
+        private int base;
+        byte[] encode(int id,Layer layer)throws IOException{
+            var payload=pack(layer,base,paths);
+            if(base==0){
+                paths=pathIndex(layer);
+                if(!paths.isEmpty())base=id;
+            }
+            return payload;
         }
     }
 

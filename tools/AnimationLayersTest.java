@@ -1,6 +1,8 @@
 package qupath.ext.ciworkflow;
 
+import com.google.gson.JsonParser;
 import java.io.*;
+import java.nio.charset.StandardCharsets;
 import java.util.*;
 import java.nio.file.*;
 import java.util.zip.*;
@@ -38,6 +40,43 @@ public class AnimationLayersTest {
         marks.add(new Mark(155,-1,500000000.2,0,"M-89 42L88 8L0 -500Z","#b04f19"));
         return marks;
     }
+    /** Decode the wire format independently of the HTML reader and require exact marks. */
+    private static void replay(Path dir, List<Layer> layers)throws Exception{
+        var scenes=new ArrayList<Map<String,Object>>();
+        scenes.add(Map.of("step","input"));
+        for(var layer:layers)scenes.add(Map.of("step","measure","layer",layer));
+        String name="Série Δ · 03";
+        var packet=AnimationExport.fieldPacket(name,scenes,List.of("image"));
+        var file=dir.resolve("packet.zip");
+        int[] lengths=new int[layers.size()];
+        try(var raw=new GZIPInputStream(new ByteArrayInputStream(packet));
+                var in=new DataInputStream(raw);
+                var zip=new ZipOutputStream(Files.newOutputStream(file))){
+            require(in.readInt()==0x43494632,"CIF2 signature");
+            String json=new String(in.readNBytes(in.readInt()),StandardCharsets.UTF_8);
+            var manifest=JsonParser.parseString(json).getAsJsonObject();
+            require(manifest.get("input").getAsString().equals(name),"UTF-8 input label");
+            var list=manifest.getAsJsonArray("scenes");
+            require(!list.get(0).getAsJsonObject().has("block"),"Image-only scene should stay unchanged");
+            for(int i=0;i<layers.size();i++){
+                var scene=list.get(i+1).getAsJsonObject();
+                require(!scene.has("layer") && scenes.get(i+1).get("layer")==layers.get(i),"Source mutation or duplicate JSON layer");
+                var block=scene.getAsJsonArray("block");
+                int key=block.get(0).getAsInt();
+                require(key==i+1,"Packet-local block IDs");
+                lengths[i]=block.get(1).getAsInt();
+                write(zip,key,in.readNBytes(lengths[i]));
+            }
+            require(in.read()==-1,"Unexpected trailing bytes");
+        }
+        try(var zip=new ZipFile(file.toFile())){
+            for(int i=0;i<layers.size();i++)
+                require(layers.get(i).equals(AnimationLayers.read(zip,AnimationLayers.key(i+1))),"Replay changed layer "+i);
+        }
+        require(lengths[2]<lengths[1]/2,"Missed reused contours in a reordered layer");
+        Files.delete(file);
+    }
+
     public static void main(String[] args)throws Exception{
         var dir=Files.createTempDirectory("ci-layer-test");
         var file=dir.resolve("layers.zip");
@@ -73,6 +112,8 @@ public class AnimationLayersTest {
             }catch(IOException expected){}
         }
         Files.delete(file);
+        // Empty first layer, changed order, colours and time point, then a point-only layer.
+        replay(dir,List.of(layers.get(3),layers.get(0),layers.get(1),layers.get(4)));
         Files.delete(dir);
         System.out.println("ANIMATION_LAYERS_OK");
     }

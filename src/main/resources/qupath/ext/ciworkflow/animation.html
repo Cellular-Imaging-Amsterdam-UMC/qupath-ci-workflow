@@ -184,6 +184,14 @@ dialog{max-height:86dvh}
 #controls:has(#splitRange:not([hidden])){bottom:42px}
 #explore .chart{min-width:min(100%,360px)}}
 
+@media(min-width:620px){
+ #fieldPicker.many{width:min(820px,94vw);max-height:93dvh}
+ #fieldPicker.many .fieldHeading{padding:10px 18px 6px}
+ #fieldPicker.many .fieldHeading h2,.fieldHeading p{margin:2px 0}
+ #fieldPicker.many #fieldGrid{grid-template-columns:repeat(5,minmax(0,1fr));gap:7px;padding:12px}
+ #fieldPicker.many .fieldChoice img{height:clamp(52px,calc((93dvh - 340px)/5),145px);aspect-ratio:auto}
+ #fieldPicker.many .fieldChoice span{padding:3px 4px;font-size:13px;line-height:1.4}
+}
 </style></head>
 <body><main>
 <header><div class="id"><svg class="logo" viewBox="0 0 32 32" fill="none" stroke="currentColor" stroke-width="2.2"><path d="M9 16H16V6H25M16 16V26H25"/><g fill="currentColor"><rect x="2" y="12" width="8" height="8" rx="1"/><rect x="22" y="2" width="8" height="8" rx="1"/><rect x="22" y="22" width="8" height="8" rx="1"/></g></svg><div><div class="kicker">CI Workflow · Replay</div><h1 id="name"></h1></div></div><div class="tools"><button id="returnImages" hidden>↩ Images</button><button id="returnPlate" hidden>↩ Plate</button><button id="changeField" hidden></button><button id="info">About<span class="hideSmall"> this run</span></button><button id="full" aria-label="Full screen" title="Full screen (F)"><svg viewBox="0 0 24 24"><path d="M9 3H3v6M15 3h6v6M9 21H3v-6m12 6h6v-6"/></svg></button></div></header>
@@ -289,6 +297,85 @@ function contactSheet(){
    updateArt=p=>{const i=Math.floor(p*headings.length);if(i!==prior&&i<headings.length){move(i);prior=i}};
  }
 }
+// Decode only the selected replay. Block numbers are local to this field.
+function readFieldPacket(buffer) {
+ const view=new DataView(buffer), decoder=new TextDecoder('utf-8',{fatal:true});
+ let pos=0, end=view.byteLength;
+ function check(ok){if(!ok)throw new Error('Invalid field data');}
+ function byte(){check(pos<end);return view.getUint8(pos++)}
+ function integer(){check(pos+4<=end);const n=view.getUint32(pos);pos+=4;return n}
+ function text(n){check(n<=end-pos);const s=decoder.decode(new Uint8Array(buffer,pos,n));pos+=n;return s}
+ function variable(){
+   let n=0,factor=1;
+   for(let j=0;j<6;j++){
+     const v=byte();
+     n+=(v&127)*factor;
+     if(v<128)return n;
+     factor*=128
+   }
+   throw new Error('Invalid coordinate')
+ }
+ function delta(){const v=variable();return v%2?-(v+1)/2:v/2}
+ function outline(x,y,step,budget){
+   x=Math.trunc(x/step);y=Math.trunc(y/step);
+   let path='';
+   for(;;){
+     check(path.length<=budget);
+     const op=byte();
+     if(!op)return path;
+     if(op===1){path+='Z';continue}
+     check(op<=228);
+     if(op<4){x+=delta();y+=delta()}
+     else{x+=Math.floor((op-4)/15)-7;y+=(op-4)%15-7}
+     path+=(op===2?'M':'L')+(x*step)+' '+(y*step);
+   }
+ }
+ // No object layer: the ordinary UTF-8 JSON packet suffices.
+ if(end && view.getUint8(0)===123)return JSON.parse(text(end));
+ check(integer()===0x43494632); // CIF2
+ const field=JSON.parse(text(integer()));
+ check(Array.isArray(field.scenes));
+ const previous=new Map();
+ for(const scene of field.scenes){
+   if(!scene.block)continue;
+   const [key,length]=scene.block;
+   check(key===previous.size+1 && Number.isInteger(length) && length>0 && length<=16777216);
+   end=pos+length;check(end<=view.byteLength && integer()===0x43494c32); // CIL2
+   const layer=JSON.parse(text(integer())),n=integer();
+   check(n<=40000 && n<=layer.count);
+   const columns=[];
+   for(let j=0;j<4;j++){
+     const column=new Float64Array(n);let current=0;
+     for(let i=0;i<n;i++) column[i]=current+=delta();
+     columns.push(column)
+   }
+   const nc=integer();check(nc<=n);
+   const palette=Array.from({length:nc},()=>text(256*byte()+byte()));
+   const paint=Array.from({length:n},()=>palette[variable()]);
+   const ref=integer(), base=ref?previous.get(ref):[];
+   check(!!base);
+   const [ts,zs,xs,ys]=columns;
+   let budget=1600000;
+   const marks=[];
+   for(let i=0;i<n;i++){
+     const mode=byte();check(mode<=3 && !!paint[i]);
+     let path='';
+     if(mode===1){
+       const at=i+delta();
+       check(at>=0 && at<base.length);
+       path=base[at].path;
+     }else if(mode>1)path=outline(xs[i],ys[i],mode===2?10:1,budget);
+     budget-=path.length;check(budget>=0);
+     marks.push({t:ts[i],z:zs[i],x:xs[i]/10,y:ys[i]/10,path,color:paint[i]});
+   }
+   check(pos===end);
+   previous.set(key,marks);
+   layer.marks=marks;scene.layer=layer;delete scene.block;
+ }
+ check(pos===view.byteLength && previous.size>0);
+ return field;
+}
+
 async function loadReplay(key,isPlate){
  pause();
  const request=++wellRequest,origin=index;
@@ -301,7 +388,7 @@ async function loadReplay(key,isPlate){
    if(key!==selected.focus){
      const bytes=Uint8Array.from(atob(D.wellReplays[key]),c=>c.charCodeAt(0));
      const stream=new Blob([bytes]).stream().pipeThrough(new DecompressionStream('gzip'));
-     next=await new Response(stream).json();
+     next=readFieldPacket(await new Response(stream).arrayBuffer());
    }
    if(request!==wellRequest||origin!==index||playing)return;
    const list=fieldScenes(next);
@@ -647,9 +734,11 @@ function draw(s,f){
  const img=new Image();
  img.onload=()=>{
    if(token!==stamp)return;
-   const w=img.naturalWidth,h=img.naturalHeight;
+   // Draw saved paths at display resolution, even over small preview JPEGs.
+   const ratio=s.series?Math.max(1,1080/Math.max(img.naturalWidth,img.naturalHeight)):1;
+   const w=Math.round(img.naturalWidth*ratio),h=Math.round(img.naturalHeight*ratio);
    const canvas=$('canvas');
-   canvas.width=w;canvas.height=h;ctx.drawImage(img,0,0);
+   canvas.width=w;canvas.height=h;ctx.drawImage(img,0,0,w,h);
    if(s.layer&&overlay)paintLayer(ctx,s,f,w,h);
    if(s.layer&&s.count===1&&overlay&&playing&&!matchMedia('(prefers-reduced-motion: reduce)').matches){
      const under=$('underlay');
@@ -758,6 +847,7 @@ function chooseField(w){
  if(!fields.length)return;
  pause();wellRequest++;
  const dialog=$('fieldPicker'),grid=$('fieldGrid');
+ dialog.classList.toggle('many',fields.length>=20);
  $('pickerTitle').textContent='Well '+w.id+' · '+(w.condition==='E'?'Unassigned':w.condition);
  $('pickerCount').textContent=fields.length+' of '+w.fields+' recorded fields included. Choose one to play. Plate results stay the same.';
  grid.replaceChildren();

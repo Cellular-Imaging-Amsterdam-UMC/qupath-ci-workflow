@@ -119,7 +119,7 @@ final class AnimationDialog {
             public String toString(Integer n){return n==null||n==0?"Automatic":n.toString();}
             public Integer fromString(String value){return extraResolution.getValue();}
         });
-        extraResolution.setTooltip(new Tooltip("Maximum longest side for each additional image or field. Automatic starts at the main size and may reduce resolution or frames to fit."));
+        extraResolution.setTooltip(new Tooltip("Maximum longest side for each additional image or field. Automatic may reduce resolution or displayed frames. Recorded contours are preserved."));
         groups.setId("animation-groups");
         groups.setVisible(false);
         groups.managedProperty().bind(groups.visibleProperty());
@@ -236,8 +236,8 @@ final class AnimationDialog {
             return;
         }
         fieldCount.setText(total+" field"+(total==1?"":"s")+" across "+wellCounts.size()+(wellCounts.size()==1?" well. ":" wells. ")+
-                (total==1?"":extraResolution.getValue()==0?"Automatic may reduce extra field size and frames to fit.":
-                "Only the starting field uses the main resolution."));
+                (total==1?"":extraResolution.getValue()==0?"Automatic scales images and keeps recorded contours.":
+                "Extra fields keep their recorded contours."));
     }
 
     private void filter(){
