@@ -236,6 +236,12 @@ The Save Results node writes into its step folder under `results/`.
 Stopping a run preserves
 the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
 
+### Results in a workflow
+
+Open **Results** on the step whose output you want to inspect. Interactive Analysis, CI Trackastra and Compare Segmentations identify the source in both the title bar and heading. Only a scripted CI Analysis run opens **Script Results**. Plate Analysis and Track Analysis keep their own report viewers.
+
+For object counts over time, connect the detector, filter or tracker **Measurements** output to Interactive Analysis and select **Time series → Object count**. For pixel intensities or thresholded areas and volumes over time, use **Measure Frames** directly on **Images**. It works even without detected objects or tracks.
+
 ## Export animated workflow
 
 ### Comparing more than one input

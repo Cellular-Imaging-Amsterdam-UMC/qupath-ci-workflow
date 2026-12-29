@@ -477,9 +477,12 @@ function update(card,node) {
     const available = testView() ? !model.trial.busy && model.trial.results?.includes(node.id)
         : model.run?.results?.includes(node.id) === true || model.previousAnalysis?.includes(node.id);
     results.disabled = node.missing || !available;
-    const report = node.kind === 'HCS_PLATE_QUALITY' || node.kind === 'CONFLUENCE';
-    results.title = available && model.edited ? 'Open the last saved results · changes have not been run' : available ? (report ? 'Open the report' : 'Open the script results')
-      : (report ? 'Run the step to create a report' : 'Run the analysis step to see its script results');
+    const name = node.label || node.kind;
+    results.title = !available ? 'Run '+name+' to see its results'
+      : testView() ? 'Open test results for '+name
+      : model.edited ? 'Open the last saved results for '+name+' · changes have not been run'
+      : 'Open results for '+name;
+    results.setAttribute('aria-label',results.title);
   }
 }
 const check=document.querySelector('#check');

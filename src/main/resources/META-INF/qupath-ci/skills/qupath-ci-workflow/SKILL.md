@@ -146,3 +146,9 @@ Use **Include other project images by group** to make the source view interactiv
 The animated graph highlights connected ports by data type. Select a branch in the inputs view to return to its source. Use Split view on compatible image steps. A recorded drift CSV supplies the XY trace and the Z offset at each displayed frame.
 
 With **Data charts and table excerpts** enabled, the viewer can replay measurements, group comparisons, histograms, time series, plate responses, segmentation matches and SuperPlot aggregation. Select a metric to inspect it. These views use recorded values and supplement the saved plots. A SuperPlot goes from field observations through technical and biological means to condition means. Its n counts independent replicates. The image picker never recomputes these summaries.
+
+### Results in a workflow
+
+Open **Results** on the step whose output you want to inspect. Interactive Analysis, CI Trackastra and Compare Segmentations identify the source in both the title bar and heading. Only a scripted CI Analysis run opens **Script Results**. Plate Analysis and Track Analysis keep their own report viewers.
+
+For object counts over time, connect the detector, filter or tracker **Measurements** output to Interactive Analysis and select **Time series → Object count**. For pixel intensities or thresholded areas and volumes over time, use **Measure Frames** directly on **Images**. It works even without detected objects or tracks.

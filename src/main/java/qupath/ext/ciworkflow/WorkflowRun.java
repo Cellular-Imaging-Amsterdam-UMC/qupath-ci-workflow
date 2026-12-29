@@ -580,7 +580,7 @@ final class WorkflowRun {
         }
         var folder = Files.createDirectory(output.resolve(id));
         summaryFolders.add(folder);
-        progress(id, "Running", 0, "Saving script results", -1);
+        progress(id, "Running", 0, "Saving results", -1);
         adapter(step.kind()).getMethod("save", Map.class, JsonObject.class, Path.class, String.class,
                 BooleanSupplier.class, BiConsumer.class).invoke(null, sources, step.settings(), folder, workflowName,
                 (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
@@ -720,8 +720,22 @@ final class WorkflowRun {
         showResults(gui,owner,archive,Workflow.Kind.ANALYSIS);
     }
     static void showResults(QuPathGUI gui, javafx.stage.Window owner, Path archive, Workflow.Kind kind) throws ReflectiveOperationException {
-        var viewer = kind==Workflow.Kind.PLATE_ANALYSIS || kind==Workflow.Kind.TRACK_ANALYSIS ? kind : Workflow.Kind.ANALYSIS;
-        adapter(viewer).getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
+        var viewer = switch (kind) {
+            case PLATE_ANALYSIS, TRACK_ANALYSIS -> adapter(kind);
+            case ANALYSIS, INTERACTIVE_ANALYSIS, TRACKASTRA, COMPARE_SEGMENTATIONS -> adapter(Workflow.Kind.ANALYSIS);
+            default -> throw new IllegalArgumentException("No analysis archive viewer for " + kind.label);
+        };
+        if (kind == Workflow.Kind.INTERACTIVE_ANALYSIS || kind == Workflow.Kind.TRACKASTRA
+                || kind == Workflow.Kind.COMPARE_SEGMENTATIONS) {
+            try {
+                viewer.getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class, String.class)
+                        .invoke(null, gui, owner, archive, kind.label);
+                return;
+            } catch (NoSuchMethodException previousVersion) {
+                // Older CI Analysis builds expose only the three-argument viewer.
+            }
+        }
+        viewer.getMethod("showResults", QuPathGUI.class, javafx.stage.Window.class, Path.class)
                 .invoke(null, gui, owner, archive);
     }
 
