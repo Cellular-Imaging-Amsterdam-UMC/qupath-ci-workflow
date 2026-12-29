@@ -32,7 +32,7 @@ final class AnimationRecord {
     private final Map<String,String> files=new HashMap<>();
     private Path root,temp;
     private ZipOutputStream zip;
-    private long remaining=128L<<20;
+    private AnimationLayers.Writer layers;
     private int number;
     private static void warn(Exception e){
         org.slf4j.LoggerFactory.getLogger(AnimationRecord.class).warn("Animation snapshot unavailable",e);
@@ -42,7 +42,8 @@ final class AnimationRecord {
             root=folder.toAbsolutePath().normalize();
             temp=Files.createTempFile(root,".animation-",".tmp");
             zip=new ZipOutputStream(new BufferedOutputStream(Files.newOutputStream(temp)));
-            zip.setLevel(Deflater.BEST_SPEED);
+            zip.setLevel(Deflater.DEFAULT_COMPRESSION);
+            layers=new AnimationLayers.Writer(root);
         } catch(Exception e){warn(e);}
     }
 
@@ -165,30 +166,29 @@ final class AnimationRecord {
                     if(parent>=0&&parent<parents.size())origin.put(id,origin.getOrDefault(parents.get(parent).getID(),parents.get(parent).getID()));
                 }
                 String layer="";
-                if(!step.bypass() && (step.kind()==Kind.TRACKASTRA || step.importsHcsCells() || hasLayer(step)&&remaining<=0) && entry.hasImageData()){
+                if(!step.bypass() && (step.kind()==Kind.TRACKASTRA || step.importsHcsCells()) && entry.hasImageData()){
                     for(var o:entry.readHierarchy().getFlattenedObjectList(null))
                         if((step.kind()!=Kind.SEGMENTATION||step.id().equals(o.getMetadata().get("CI Workflow step")))
                                 && (step.kind()!=Kind.TRACKASTRA || o.isDetection() && o.getMeasurementList().containsKey("Tracking: Track ID")))
                             RunStats.count(o);
                 }
-                if(!step.bypass() && hasLayer(step) && remaining>0 && entry.hasImageData()){
+                if(!step.bypass() && hasLayer(step)){
                     try{
-                        if(step.kind()==Kind.MEASURE_FRAMES){
+                        var snapshot=entry.hasImageData()?layer(entry,step):
+                                new Layer(0,List.of(),Map.of(),Map.of(),Map.of());
+                        int n=++number;
+                        var key=AnimationLayers.key(n);
+                        put(key,layers.encode(id,n,snapshot));
+                        layer=key;
+                    }catch(Exception e){warn(e);}
+                    if(step.kind()==Kind.MEASURE_FRAMES && entry.hasImageData()){
+                        try{
                             var series=AnimationInsights.measurements(entry,step);
                             var payload=GSON.toJson(series).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                            if(!series.isEmpty()&&payload.length<2_000_000&&payload.length<=remaining){
+                            if(!series.isEmpty()&&payload.length<2_000_000)
                                 put("frames/"+step.id()+"/"+id+".json",payload);
-                                remaining-=payload.length;
-                            }
-                        }
-                        var data=GSON.toJson(layer(entry,step)).getBytes(java.nio.charset.StandardCharsets.UTF_8);
-                        if(data.length<=remaining && data.length<=4_000_000){
-                            String key="layers/"+(++number)+".json";
-                            put(key,data);
-                            remaining-=data.length;
-                            layer=key;
-                        }
-                    }catch(Exception e){warn(e);}
+                        }catch(Exception e){warn(e);}
+                    }
                 }
                 refs.add(new Ref(origin.getOrDefault(id,id),id,entry.getImageName(),file,layer));
                 i++;
@@ -209,11 +209,12 @@ final class AnimationRecord {
                 if(!success || out==null)return;
                 Map<String,String> status=new LinkedHashMap<>();
                 states.forEach((key,p)->status.put(key,p.state()));
-                put("index.json",GSON.toJson(new Index(1,steps,status,design)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+                put("index.json",GSON.toJson(new Index(2,steps,status,design)).getBytes(java.nio.charset.StandardCharsets.UTF_8));
             }
             Files.move(temp,root.resolve(FILE));
         }catch(Exception e){warn(e);}
         finally{
+            try{if(layers!=null)layers.close();}catch(IOException e){warn(e);}
             try{Files.deleteIfExists(temp);}catch(IOException e){warn(e);}
         }
     }

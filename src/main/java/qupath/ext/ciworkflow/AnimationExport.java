@@ -196,7 +196,7 @@ final class AnimationExport {
         if(!hasLayer(step))return;
         if(step.kind()==Kind.MEASURE_FRAMES)return;
         Layer layer=run.overlay(ref);
-        if(layer==null && run.entry(ref)!=null && run.entry(ref).hasImageData()){
+        if(layer==null && !run.compact && run.entry(ref)!=null && run.entry(ref).hasImageData()){
             layer=AnimationRecord.layer(run.entry(ref),step,markersOnly);
             slide.put("reconstructed",true);
             if(!run.legacy)warnings.add(step.kind().label+" · using current project objects");

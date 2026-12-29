@@ -262,8 +262,7 @@ final class AnimationDialog {
                     if(request!=revision)return;
                     current=snapshot;filter();
                     int count=current.inputs.size();
-                    source.setText(snapshot.analysisOnly?"Analysis-only run · archived results without original processing.":count+" recorded input"+(count==1?"":"s")+(snapshot.legacy?
-                        " · Older run. Available object overlays are reconstructed from current project data.":" · Saved workflow and recorded step references."));
+                    source.setText(snapshot.analysisOnly?"Analysis-only run · archived results without original processing.":count+" recorded input"+(count==1?"":"s")+" · "+snapshot.overlaySummary());
                     if(!suggestions.isEmpty()){
                         var note=new Label("Review these suggested outlines. Edit one instruction per line or clear the text to omit it. Changes apply to this export only.");
                         note.setWrapText(true);scripts.getChildren().add(note);

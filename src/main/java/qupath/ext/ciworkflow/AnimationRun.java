@@ -24,7 +24,16 @@ final class AnimationRun {
     final Map<String,List<Ref>> refs=new LinkedHashMap<>();
     final Map<String,String> states=new HashMap<>();
     final Map<String,ProjectImageEntry<BufferedImage>> entries=new HashMap<>();
-    final boolean legacy,analysisOnly;
+    final boolean legacy,analysisOnly,compact;
+    private int expectedLayers,savedLayers;
+
+    String overlaySummary(){
+        if(legacy)return "Older run. Available object overlays are reconstructed from current project data.";
+        if(expectedLayers==0)return "Saved workflow and recorded step references.";
+        return savedLayers+" / "+expectedLayers+" recorded overlays"+
+                (savedLayers==expectedLayers?".":compact?". Missing snapshots will be omitted.":
+                ". Missing overlays may use current project objects.");
+    }
     final Map<String,Design> design=new HashMap<>();
     Design design(Input item) {
         var saved=design.get(item.ref().id());
@@ -44,10 +53,17 @@ final class AnimationRun {
         if(origin!=null)for(var e:origin.getImageList())entries.put(e.getID(),e);
         var index=path.resolve(FILE);
         legacy=!regular(index);
-        if(legacy)loadLegacy();
+        if(legacy){compact=false;loadLegacy();}
         else try(var zip=new ZipFile(index.toFile())){
             var data=GSON.fromJson(text(zip,"index.json",32_000_000),Index.class);
-            if(data==null||data.version()!=1)throw new IOException("Unsupported animation index.");
+            if(data==null||(data.version()!=1&&data.version()!=2))throw new IOException("Unsupported animation index.");
+            compact=data.version()==2;
+            for(var step:graph.steps())if(hasLayer(step)&&!step.bypass()){
+                for(var ref:data.steps().getOrDefault(step.id(),List.of())){
+                    expectedLayers++;
+                    if(!ref.overlay().isBlank()&&zip.getEntry(ref.overlay())!=null)savedLayers++;
+                }
+            }
             refs.putAll(data.steps());
             states.putAll(data.states());
             if(data.design()!=null)design.putAll(data.design());
@@ -126,6 +142,7 @@ final class AnimationRun {
     Layer overlay(Ref r)throws IOException{
         if(r.overlay().isBlank() || !regular(run.resolve(FILE)))return null;
         try(var zip=new ZipFile(run.resolve(FILE).toFile())){
+            if(compact)return AnimationLayers.read(zip,r.overlay());
             return GSON.fromJson(text(zip,r.overlay(),4_000_000),Layer.class);
         }
     }

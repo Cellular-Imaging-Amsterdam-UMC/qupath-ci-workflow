@@ -61,6 +61,8 @@ public class AnimationTest {
         record.finish(Map.of(),true);
         var source=new AnimationRun(project,"Example",run);
         assert source.inputs.size()==2;
+        assert source.compact && source.overlaySummary().equals("2 / 2 recorded overlays.");
+        for(var ref:source.refs.get("operation")) assert source.overlay(ref).marks().isEmpty();
         assert source.design(source.inputs.getLast()).condition().equals("Treatment");
         var grouped=new AnimationExport.Options("Cohort","Study",640,10,true,false,Map.of(),false,1,320,true);
         var both=dir.resolve("cohort.html");
@@ -88,7 +90,24 @@ public class AnimationTest {
             throw new AssertionError("Cancellation ignored");
         }catch(CancellationException expected){assert Files.readString(result).equals(html);}
         Files.writeString(run.resolve("preview-entries.json"),JSON.toJson(Map.of("source",List.of(List.of(entries.get(1).getID(),"Field 1")))));
-        Files.delete(run.resolve("animation.zip"));
+        // Old JSON snapshots stay readable even after the project changes.
+        var oldFile=run.resolve(AnimationRecord.FILE);
+        var oldLayer=new AnimationRecord.Layer(1,List.of(new AnimationRecord.Mark(0,0,2.1,3.8,"M11 45L33 24Z","#00ff00")),
+                Map.of("Cell",1),Map.of(),Map.of());
+        var oldRef=new AnimationRecord.Ref("1","1","Field 0","","layers/1.json");
+        var oldIndex=new AnimationRecord.Index(1,Map.of("source",source.refs.get("source"),
+                "operation",List.of(oldRef)),Map.of(),null);
+        try(var zip=new java.util.zip.ZipOutputStream(Files.newOutputStream(oldFile))){
+            zip.putNextEntry(new java.util.zip.ZipEntry("index.json"));
+            zip.write(AnimationRecord.GSON.toJson(oldIndex).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+            zip.putNextEntry(new java.util.zip.ZipEntry(oldRef.overlay()));
+            zip.write(AnimationRecord.GSON.toJson(oldLayer).getBytes(java.nio.charset.StandardCharsets.UTF_8));
+            zip.closeEntry();
+        }
+        var previous=new AnimationRun(project,"Example",run);
+        assert !previous.compact && previous.overlay(oldRef).equals(oldLayer);
+        Files.delete(oldFile);
         var legacy=new AnimationRun(project,"Example",run);
         assert legacy.legacy && legacy.inputs.size()==1 && legacy.inputs.getFirst().ref().name().equals("Field 1");
         // The chosen field changes the focus, never the plate-wide selection.
