@@ -58,6 +58,7 @@ final class RunStats {
         stats.columns.addAll(object.getMeasurementList().getNames());
     }
     void record(Step step,Collection<ProjectImageEntry<BufferedImage>> outputs){
+        if(HeadlessWorkflow.bilayers() && !HeadlessWorkflow.animate())AnimationRecord.countsOnly(step,outputs);
         var ids=new HashSet<String>();
         for(var e:outputs)ids.add(e.getID());
         seen.put(step.id(),ids);

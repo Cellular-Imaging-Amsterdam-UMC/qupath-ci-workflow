@@ -278,6 +278,31 @@ The browser decodes one compressed field sequence at a time. Use a current brows
 
 Use `tools/test_animation_player.py` with Playwright and exported HTML files to check starting at zero, switching fields, shared result identity and replay. The regression test in `tools/AnimationTest.java` uses an isolated two-image project. Compile with the QuPath libraries and CI Workflow JAR and run with assertions enabled to check selection, cancellation, safe serialization and earlier run support.
 
+## Export for Bilayers / BIOMERO
+
+CI Workflow 0.1.52 can package the current graph for the [Bilayers launcher](https://github.com/Cellular-Imaging-Amsterdam-UMC/bilayers_QuPath_CI_Workflow).
+
+1. Choose **Project images** for multiple individual OME-Zarr inputs, or **HCS Plate** for one plate. Only one source is allowed. Resolve connection errors and remove or bypass **Send to OMERO**. BIOMERO handles result import.
+2. Connect **Export** for final OME-Zarr pixels, labels or measurement tables. Use an analysis step for plots or tables. Connect **Save Results** to choose its outputs. Send each processing branch to a separate Export step when it produces a different image of the same field.
+3. Click **Bilayers…** next to **Save As**. Choose **Use every acquired well on the new plate** to discard a saved well selection and template. Otherwise use a plate with the matching layout. **Use models installed on the worker** replaces local paths inside `QUPATH_BASE/models` with relative references. Select it only if the cluster has the same files at the same relative paths. Larger models can add gigabytes to a bundle.
+4. Save to a **new** `.ciworkflow.zip` file. Pass it to the launcher with the inputs. Choose the optional offline animation in Bilayers. For plates it requests all processed fields. Display resolution and frame sampling adapt to the existing media budget while retaining stored contours. A replay exceeding the limit reports an error.
+
+The export uses a copy of the current editor graph, including pending graph changes. It leaves local settings, saved runs, images and classifiers unchanged. The bundle excludes image pixels, project image choices, manual per-image SuperPlot overrides, local runtime paths and plate locations. Provide new grouping and replicate metadata on the actual inputs when needed. The worker always disables field and image retention. Working data exists in the launcher's temporary project until result collection and cleanup.
+
+### Make a bundle from the command line
+
+Use a trusted workflow definition and native classifier directory. The optional project directory defaults to the parent of `ci-workflows` or the definition's directory. Resolve relative model paths beside the definition.
+
+```sh
+java -cp '/opt/QuPath/app/*:/opt/ci-extensions/*' \
+  qupath.ext.ciworkflow.WorkflowBundle \
+  'project/ci-workflows/My analysis.json' analysis.ciworkflow.zip project
+```
+
+Append `--all-wells` or `--worker-models` for the two optional policies. The ZIP contains `workflow.json`, bundled model assets under `assets/<step>/`, project classifiers under `classifiers/` and `manifest.json`. Manifest format `qupath-ci-workflow` version 1 records the input mode, presence of user code, byte counts and SHA-256 checksums. Bare model identifiers still need the corresponding extension preset on the worker. Ensure any weights or classifiers you distribute permit redistribution.
+
+Review the workflow, scripts, external model files and classifiers before sharing. User code is included verbatim and may contain private data or secrets. Checksums only verify file integrity. Use the launcher for archive validation, staging and input binding. Run only trusted models and scripts in isolated jobs. Do not allow arbitrary uploads to execute scripts on a shared worker.
+
 ## Headless workflow
 
 The same engine can run on a local OME-Zarr input directory without starting
@@ -297,9 +322,30 @@ directory and returns a nonzero exit code for a failed workflow. Set
 QUPATH_FULL_PYTHON for the worker interpreter. Model files referenced by
 relative path are resolved beside the graph where present. Native JSON
 classifiers can be supplied under classifiers/pixel_classifiers or
-classifiers/object_classifiers beside the graph. A future Bilayers/BIOMERO
-wrapper can unpack the graph and its assets, provision the runtime and invoke
-this entry point.
+classifiers/object_classifiers beside the graph. When the image server supplies
+generic channel names, matching NGFF omero.channels metadata restores channel
+labels and colors. Native RGB channels are left unchanged.
+
+For launcher integration, set `QUPATH_CI_BILAYERS=1` and provide an empty scratch
+directory. The launcher binds the single HCS plate to `settings.platePath` and
+expands all-well selections using acquired well IDs before starting Java.
+Pass individual images as positional arguments instead for **Project images**.
+Use `QUPATH_CI_STATUS` for the absolute status JSON filename, including on failure.
+A successful status has `state=Finished`, an `output` folder, ordered `sources`
+and an `exports` mapping from Export step IDs to ordered rows. Each row has an
+entry ID, image name, original source ID, well and relative field path. The
+launcher uses these to reconstruct the selected plate layout.
+
+Set `QUPATH_CI_ANIMATION` to an absolute HTML path outside the run directory to
+request a replay. Omit it to skip overlay and replay generation in worker mode.
+User-authored CI Analysis and QuPath Script steps require explicit trust via
+`QUPATH_CI_ALLOW_SCRIPTS=1`. Standard desktop workflows do not require these
+worker flags. A plain Java headless run writes a complete scratch project.
+The launcher promotes final outputs and removes the scratch project.
+
+Run `python tools/test_bilayers.py "<app-and-extension-classpath>"` with
+JDK 25 on PATH and the Standalone Python environment to test portable export,
+denied scripts, named channels, labels, HCS field mapping and offline replay.
 
 ## HCS plates
 

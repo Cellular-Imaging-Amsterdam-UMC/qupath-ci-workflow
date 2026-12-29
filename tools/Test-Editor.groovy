@@ -161,6 +161,16 @@ try {
     def js={String expr->onFx{web.engine.executeScript(expr)}}
     def click={String selector->js("setTimeout(()=>document.querySelector('${selector}').click(),40);true");Thread.sleep(750)}
     assert waitFor(15){web.opacity==1 && !web.disabled && web.engine.executeScript("document.querySelectorAll('.fold').length")==1}
+    onFx { win.scene.root.lookup('#workflow-export-bilayers').fire() }
+    def bundleWindow=waitFor(10){window('Export for Bilayers / BIOMERO')}
+    onFx {
+        assert bundleWindow.owner==win && !bundleWindow.icons.empty
+        assert bundleWindow.scene.root.lookupAll('.label').any{it.text==bundleWindow.title && it.graphic}
+        assert bundleWindow.scene.lookup('#bilayers-save').graphic
+        assert !bundleWindow.scene.lookup('#bilayers-all-wells')
+        bundleWindow.hide()
+    }
+    println 'BILAYERS_EXPORT_DIALOG_OK'
     println "FOLDED "+js("document.querySelector('.fold').innerText")
     assert js("document.querySelectorAll('.route.point').length")==1
     click('.fold .node-tools button')

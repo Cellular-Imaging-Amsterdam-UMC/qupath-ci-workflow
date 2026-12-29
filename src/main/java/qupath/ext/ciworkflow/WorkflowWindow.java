@@ -126,6 +126,12 @@ public final class WorkflowWindow {
         load.setId("workflow-open");
         var save = button("Save", () -> save(false));
         var saveAs = button("Save As…", () -> save(true));
+        var portable = button("Bilayers…", () -> {
+            if (isRunning()) throw new IllegalStateException("Finish or stop the run before exporting.");
+            new BilayersDialog(stage,project().getPath(),workflow,name.getText());
+        });
+        portable.setId("workflow-export-bilayers");
+        portable.setGraphic(CiUi.iconFor("Export"));
         save.setId("workflow-save");
         saveAs.setId("workflow-save-as");
         arrange.setId("workflow-auto-arrange");
@@ -184,7 +190,7 @@ public final class WorkflowWindow {
         deleteRun.setId("workflow-delete-run");
         for(var b:List.of(deleteRun,currentFlow))b.managedProperty().bind(b.visibleProperty());
         deleteRun.setStyle("-fx-text-fill: #db776d;");
-        var controls = new FlowPane(6,4,newButton,load,recent,save,saveAs,
+        var controls = new FlowPane(6,4,newButton,load,recent,save,saveAs,portable,
                 new Separator(javafx.geometry.Orientation.VERTICAL),arrange,back,forward,
                 new Separator(javafx.geometry.Orientation.VERTICAL),runs,currentFlow,deleteRun);
         controls.setPrefWrapLength(450);
@@ -212,12 +218,14 @@ public final class WorkflowWindow {
         var scene = new Scene(layers, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         CiUi.decorate(recent);
-        for (var b : List.of(newButton, load, recent, save, saveAs, arrange, back, forward, runs, currentFlow, deleteRun, results, stop, rerunAnalysis, help, mcp)) {
+        for (var b : List.of(newButton, load, recent, save, saveAs, portable, arrange, back, forward, runs, currentFlow, deleteRun, results, stop, rerunAnalysis, help, mcp)) {
             b.setTooltip(new Tooltip(b.getText()));
             b.setAccessibleText(b.getText());
             b.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(1120))
                     .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
         }
+        portable.setTooltip(new Tooltip("Export for Bilayers / BIOMERO…"));
+        portable.setAccessibleText("Export for Bilayers / BIOMERO");
         header.spacingProperty().bind(javafx.beans.binding.Bindings.when(scene.heightProperty().lessThan(540)).then(2).otherwise(9));
         footer.spacingProperty().bind(header.spacingProperty());
         status.maxHeightProperty().bind(scene.heightProperty().multiply(0.13));

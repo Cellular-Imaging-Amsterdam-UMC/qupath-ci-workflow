@@ -3,6 +3,7 @@ package qupath.ext.ciworkflow;
 
 import com.google.gson.*;
 import qupath.lib.images.ImageData;
+import qupath.lib.images.servers.ImageChannel;
 import qupath.lib.images.servers.ImageServerMetadata;
 
 import java.io.IOException;
@@ -20,13 +21,15 @@ final class NgffInput {
         try {
             var root = JsonParser.parseString(Files.readString(Files.isRegularFile(attributes) ? attributes : version3)).getAsJsonObject();
             if (root.has("attributes")) root = root.getAsJsonObject("attributes");
+            JsonElement omero = root.get("omero");
             if (root.has("ome")) root = root.getAsJsonObject("ome");
+            boolean channels = restoreChannels(root.has("omero") ? root.get("omero") : omero, data);
             var multiscales = root.getAsJsonArray("multiscales");
-            if (multiscales == null || multiscales.isEmpty()) return false;
+            if (multiscales == null || multiscales.isEmpty()) return channels;
             var multiscale = multiscales.get(0).getAsJsonObject();
             var axes = multiscale.getAsJsonArray("axes");
             var datasets = multiscale.getAsJsonArray("datasets");
-            if (axes == null || datasets == null || datasets.isEmpty()) return false;
+            if (axes == null || datasets == null || datasets.isEmpty()) return channels;
             var dataset = datasets.get(0).getAsJsonObject();
             var server = data.getServer();
             var calibration = server.getPixelCalibration();
@@ -54,10 +57,38 @@ final class NgffInput {
                 changed = true;
             }
             if (changed) data.updateServerMetadata(builder.build());
-            return WorkflowTiming.restore(directory, data) || changed;
+            return WorkflowTiming.restore(directory, data) || changed || channels;
         } catch (RuntimeException error) {
             throw new IOException("Could not read OME-Zarr axis calibration in " + directory, error);
         }
+    }
+
+    /** Bio-Formats can open the pixels while dropping NGFF display channels. Keep native RGB and real OME names. */
+    private static boolean restoreChannels(JsonElement omero, ImageData<?> data) {
+        var server = data.getServer();
+        if (server.isRGB() || !(omero instanceof JsonObject settings)
+                || !(settings.get("channels") instanceof JsonArray descriptors)
+                || descriptors.size() != server.nChannels()) return false;
+        var channels = new java.util.ArrayList<>(server.getMetadata().getChannels());
+        boolean changed = false;
+        for (int i = 0; i < descriptors.size(); i++) {
+            if (!(descriptors.get(i) instanceof JsonObject info)) continue;
+            var channel = channels.get(i);
+            String name = channel.getName();
+            if ((name.isBlank() || name.matches("(?i)channel ?[0-9]+")) &&
+                    info.get("label") instanceof JsonPrimitive p && p.isString() && !p.getAsString().isBlank())
+                name = p.getAsString().strip();
+            var color = channel.getColor();
+            if (info.get("color") instanceof JsonPrimitive p && p.isString() && p.getAsString().matches("#?[0-9a-fA-F]{6}"))
+                color = Integer.parseInt(p.getAsString().replace("#",""),16);
+            var fixed = ImageChannel.getInstance(name,color);
+            if (!fixed.equals(channel)) {
+                channels.set(i,fixed);
+                changed = true;
+            }
+        }
+        if (changed) data.updateServerMetadata(new ImageServerMetadata.Builder(server.getMetadata()).channels(channels).build());
+        return changed;
     }
 
     private record Axis(double value, String unit) {}

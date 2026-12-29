@@ -56,6 +56,10 @@ final class AnimationRecord {
     }
 
     static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step) throws IOException {
+        return layer(entry,step,false);
+    }
+
+    private static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step,boolean countsOnly) throws IOException {
         var hierarchy=entry.readHierarchy();
         var classes=new TreeMap<String,Integer>();
         var stats=new LinkedHashMap<String,DoubleSummaryStatistics>();
@@ -76,6 +80,7 @@ final class AnimationRecord {
                 if(type.equals("DETECTIONS")&&!obj.isDetection() || type.equals("ANNOTATIONS")&&!obj.isAnnotation())continue;
             }
             RunStats.count(obj);
+            if(countsOnly)continue;
             var type=obj.getPathClass();
             String label=type==null?(obj.isDetection()?"Detection":"Annotation"):type.toString();
             classes.merge(label,1,Integer::sum);
@@ -137,6 +142,32 @@ final class AnimationRecord {
         return "";
     }
 
+    private static void countLinkedObjects(Step step,ProjectImageEntry<BufferedImage> entry)throws IOException{
+        if((step.kind()==Kind.TRACKASTRA || step.importsHcsCells()) && entry.hasImageData()){
+            for(var obj:entry.readHierarchy().getFlattenedObjectList(null))
+                if(step.kind()!=Kind.TRACKASTRA || obj.isDetection() && obj.getMeasurementList().containsKey("Tracking: Track ID"))
+                    RunStats.count(obj);
+        }
+    }
+
+    /** BIOMERO without replay still needs the same object and column counts in the run summary. */
+    static void countsOnly(Step step,Collection<ProjectImageEntry<BufferedImage>> outputs){
+        if(step.bypass())return;
+        for(var entry:outputs)try{
+            countLinkedObjects(step,entry);
+            if(hasLayer(step) && entry.hasImageData())layer(entry,step,true);
+        }catch(Exception e){warn(e);}
+    }
+
+    static int parentIndex(Step step,String file,int i,int inputs,int outputs){
+        int parent=inputs==1?0:inputs==outputs?i:-1;
+        if(step.kind()==Kind.IMAGE_PREPARATION && !file.isBlank()){
+            var name=Path.of(file).getFileName().toString();
+            if(name.matches("[0-9]+-[0-9]+-prepared\\.ome\\.zarr"))parent=Integer.parseInt(name.split("-")[0])-1;
+        }
+        return parent;
+    }
+
     void capture(Step step,Collection<ProjectImageEntry<BufferedImage>> inputs,List<ProjectImageEntry<BufferedImage>> outputs){
         if(zip==null)return;
         try{
@@ -154,20 +185,11 @@ final class AnimationRecord {
                 else if(step.kind().producesProjectImages()&&!step.bypass()){
                     file=relative(entry);
                     files.put(id,file);
-                    int parent=parents.size()==1?0:parents.size()==images.size()?i:-1;
-                    if(step.kind()==Kind.IMAGE_PREPARATION && !file.isBlank()){
-                        var name=Path.of(file).getFileName().toString();
-                        if(name.matches("[0-9]+-[0-9]+-prepared\\.ome\\.zarr"))parent=Integer.parseInt(name.split("-")[0])-1;
-                    }
+                    int parent=parentIndex(step,file,i,parents.size(),images.size());
                     if(parent>=0&&parent<parents.size())origin.put(id,origin.getOrDefault(parents.get(parent).getID(),parents.get(parent).getID()));
                 }
                 String layer="";
-                if(!step.bypass() && (step.kind()==Kind.TRACKASTRA || step.importsHcsCells()) && entry.hasImageData()){
-                    for(var o:entry.readHierarchy().getFlattenedObjectList(null))
-                        if((step.kind()!=Kind.SEGMENTATION||step.id().equals(o.getMetadata().get("CI Workflow step")))
-                                && (step.kind()!=Kind.TRACKASTRA || o.isDetection() && o.getMeasurementList().containsKey("Tracking: Track ID")))
-                            RunStats.count(o);
-                }
+                if(!step.bypass())countLinkedObjects(step,entry);
                 if(!step.bypass() && hasLayer(step)){
                     try{
                         var snapshot=entry.hasImageData()?layer(entry,step):

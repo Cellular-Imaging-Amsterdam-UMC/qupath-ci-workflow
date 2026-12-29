@@ -15,21 +15,44 @@ import java.util.Locale;
 
 /** Runs an existing graph against local OME-Zarr inputs without creating a JavaFX window. */
 public final class HeadlessWorkflow {
-    public static void main(String[] args) throws Exception {
-        if (args.length < 2) {
-            System.err.println("Usage: HeadlessWorkflow <workflow.json> <new-project-directory> [image.ome.zarr ...]");
-            System.exit(2);
+    static boolean bilayers() { return "1".equals(System.getenv("QUPATH_CI_BILAYERS")); }
+    static boolean animate() { return !System.getenv().getOrDefault("QUPATH_CI_ANIMATION", "").isBlank(); }
+
+    public static void main(String[] args) {
+        int exitCode = 1;
+        var status = new JsonObject();
+        try {
+            if (args.length < 2) {
+                exitCode = 2;
+                throw new IllegalArgumentException("Usage: HeadlessWorkflow <workflow.json> <new-project-directory> [image.ome.zarr ...]");
+            }
+            var inputs = new ArrayList<Path>();
+            for (int i = 2; i < args.length; i++) inputs.add(Path.of(args[i]));
+            status = run(Path.of(args[0]), Path.of(args[1]), inputs);
+            if ("Finished".equals(status.get("state").getAsString())) exitCode = 0;
+        } catch (Throwable failure) {
+            failure.printStackTrace(System.err);
+            status.addProperty("state","Failed");
+            status.addProperty("message", failure.getMessage() == null ? failure.toString() : failure.getMessage());
         }
-        var inputs = new ArrayList<Path>();
-        for (int i = 2; i < args.length; i++) inputs.add(Path.of(args[i]));
-        var status = run(Path.of(args[0]), Path.of(args[1]), inputs);
-        System.out.println(Workflow.JSON.toJson(status));
-        if (!status.get("state").getAsString().equals("Finished")) System.exit(1);
+        try {
+            String json = Workflow.JSON.toJson(status);
+            System.out.println(json);
+            var file = System.getenv("QUPATH_CI_STATUS");
+            if (file != null && !file.isBlank()) Files.writeString(Path.of(file),json);
+        } catch (Exception failure) {
+            failure.printStackTrace(System.err);
+            exitCode = 1;
+        }
+        // Some QuPath adapters start non-daemon services. The CLI owns this JVM.
+        System.exit(exitCode);
     }
 
     public static JsonObject run(Path definition, Path projectDirectory, List<Path> paths) throws Exception {
         var file = definition.toRealPath();
-        var graph = prepare(Workflow.read(file), file.getParent());
+        var recipe = Workflow.read(file);
+        if (bilayers()) recipe = WorkflowBundle.bind(recipe,file.getParent());
+        var graph = prepare(recipe, file.getParent());
         graph.order();
         var inputPaths = new ArrayList<Path>();
         for (var input : paths) {
@@ -68,9 +91,23 @@ public final class HeadlessWorkflow {
         project.syncChanges();
 
         var runner = new WorkflowRun(null, project, graph, file.getFileName().toString(), entries, () -> {});
-        var status = runner.executeHeadless();
+        JsonObject status;
+        try {
+            status = runner.executeHeadless();
+        } finally {
+            runner.series.close();
+        }
         if (status.has("output")) {
             var folder = Path.of(status.get("output").getAsString());
+            if (animate() && "Finished".equals(status.get("state").getAsString())) {
+                var destination = Path.of(System.getenv("QUPATH_CI_ANIMATION"));
+                var run = new AnimationRun(project,file.getFileName().toString(),folder);
+                var options = new AnimationExport.Options("CI Workflow", "", 1440, 24, true, true,
+                        AnimationExport.scripts(graph), true, Math.max(1,run.inputs.size()), 0, true);
+                if (run.inputs.isEmpty()) throw new IOException("No recorded images for HTML replay.");
+                var replay = new AnimationExport(run,run.inputs.getFirst(),options,()->false,System.out::println);
+                status.add("animation",Workflow.JSON.toJsonTree(replay.write(destination)));
+            }
             Files.writeString(folder.resolve("run-summary.json"), Workflow.JSON.toJson(status));
         }
         return status;

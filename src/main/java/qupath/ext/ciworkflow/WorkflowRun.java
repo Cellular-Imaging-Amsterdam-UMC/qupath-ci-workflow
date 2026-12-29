@@ -76,6 +76,7 @@ final class WorkflowRun {
                 .collect(java.util.stream.Collectors.joining("\n"));
     }
     final PreviewSeries series;
+    private BilayersProvenance provenance;
     void enableEditor(RunMemory memory,boolean reuse,Workflow editor) {
         allowReuse=reuse;
         pass=memory.new Pass(workflow,project,editor,workflowName);
@@ -177,7 +178,7 @@ final class WorkflowRun {
                 Files.writeString(output.resolve("workflow.json"), Workflow.JSON.toJson(workflow));
                 if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Measurements from run "+originRun+"\n"+String.join("\n",originalSelection));
             }
-            if(trialPreview==null)animation.start(output);
+            if(trialPreview==null && (provenance==null || HeadlessWorkflow.animate()))animation.start(output);
             if(workflow.separateFields()){
                 fields=WorkflowRunDirectory.fieldProject(project.getPath(),workflowName,true);
                 if(fields==null)throw new java.io.IOException("Cannot open the workflow field project.");
@@ -217,6 +218,7 @@ final class WorkflowRun {
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);
                     if(pass!=null && (!cleanup.enabled()||resume))pass.source(current);
+                    if(provenance!=null)provenance.input(input);
                     animation.capture(step,input,input);
                     stats.record(step,input);
                     preview(step,input,null);
@@ -246,6 +248,7 @@ final class WorkflowRun {
                         pass.source(id);
                     }
                     outputs.put(id, fields);
+                    if(provenance!=null)provenance.input(fields);
                     animation.capture(step,fields,fields);
                     stats.record(step,fields);
                     if(step.importsHcsCells())stats.number("objectImages",specific.get(id).get(Workflow.Port.OBJECTS).size());
@@ -408,6 +411,7 @@ final class WorkflowRun {
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
                 if(temporary && pass!=null)pass.rememberImage(step,sources,result,folder,cancelled::get);
+                if(provenance!=null)provenance.route(step,sources,result);
                 animation.capture(step,selected.values(),result);
                 stats.record(step,result);
                 var view=workflow.editor().boxes().get(id);
@@ -657,8 +661,11 @@ final class WorkflowRun {
 
     JsonObject executeHeadless() {
         if (gui != null) throw new IllegalStateException("Use the desktop runner for an interactive workflow.");
+        if(HeadlessWorkflow.bilayers())provenance=new BilayersProvenance();
         execute();
-        return snapshot();
+        var result=snapshot();
+        if(provenance!=null)provenance.append(result);
+        return result;
     }
 
     private void registerResults(String step, Path archive) throws ReflectiveOperationException {
