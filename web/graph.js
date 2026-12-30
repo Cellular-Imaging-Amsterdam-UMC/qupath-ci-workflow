@@ -1,6 +1,6 @@
 import { NodeEditor, ClassicPreset } from 'rete';
-import {rectangle, inRectangle, translation, shiftPoints} from './selection.mjs';
-import {arrangeGraph, sizeFor, routeConnections, routeVia, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
+import {rectangle, inRectangle, translation, shiftPoints, pastePosition} from './selection.mjs';
+import {arrangeGraph, sizeFor, routeConnections, routeVia, gridBends, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
 import {visibleLinks, visiblePorts, visualType, dataLines, accepts} from './data-ports.mjs';
 import stepIcons from './step-icons.json';
 
@@ -18,6 +18,7 @@ function coord(v,min=0) {
 }
 snapGrid.addEventListener('change',()=>{
   board.classList.toggle('snap-grid-on',snapGrid.checked);
+  paint();
   if (!snapGrid.checked || !model || running() || model.historical) return;
   const aligned=nodes.map(n=>[n.id,coord(n.x,12),coord(n.y)]);
   command('snap',aligned);
@@ -75,7 +76,7 @@ function send(route, body) {
   return fetch(route, { method:'POST', headers:{ 'Content-Type':'text/plain' }, body });
 }
 function command(...args) {
-  send('command', JSON.stringify(args)).catch(() => message('QuPath connection unavailable.'));
+  return send('command', JSON.stringify(args)).catch(() => message('QuPath connection unavailable.'));
 }
 let hideMessage;
 function message(text) {
@@ -217,6 +218,7 @@ viewport.addEventListener('pointerdown',event=>{
     viewport.classList.add('panning');
     return;
   }
+  viewport.focus({preventScroll:true});
   const box=element('div','selection-rect');
   box.hidden=true;
   const keep=event.ctrlKey||event.metaKey?new Set(picked):new Set();
@@ -339,7 +341,7 @@ function visibleRoutes(heights,pins) {
     e.origin={x:from.x+from.w,y:from.y+link.outY};
     e.targetPoint={x:to.x,y:to.y+link.inY};
     if(shaping?.edge===e || wire?.edge===e)continue;
-    const key=geometry+':'+link.outY+':'+link.inY;
+    const key=geometry+':'+link.outY+':'+link.inY+':'+snapGrid.checked;
     if(e.lastGeometry===key)continue;
     e.lastGeometry=key;
     e.blocked=false;
@@ -358,6 +360,10 @@ function visibleRoutes(heights,pins) {
       edge.blocked=!routes[link.key];
       edge.points=routes[link.key]||[];
       edge.anchors=edge.points;
+      if(snapGrid.checked && edge.points.length){
+        edge.anchors=gridBends(edge.points,edge.origin,edge.targetPoint,cards,link.from,link.to);
+        if(edge.anchors.length)edge.points=routeVia(edge.origin,edge.targetPoint,edge.anchors,cards,link.from,link.to);
+      }
       prepare(edge,link);
     }
   }
@@ -482,7 +488,7 @@ function arrange({detail:options}) {
     });
     const connections=edges.map(e=>connectionGeometry(e,pins));
     if (options.routesOnly) {
-      const {routes,unresolved}=routeConnections(cards,connections);
+      const {routes,unresolved}=routeConnections(cards,connections,32,snapGrid.checked);
       clearWire();
       if(unresolved.length){
         message('No clear route for '+unresolved.map(k=>k.split('/').slice(0,2).join(' → ')).join(', ')+'. Separate the steps and retry. Layout unchanged.');
@@ -1061,7 +1067,8 @@ function draw() {
       if(card.dataset.moved||node.bypass)return;
       if(e.target.closest('button,input,select,label,.port,.resize'))return;
       if(e.ctrlKey||e.metaKey){togglePick(node);return;}
-      selectSteps([]);
+      viewport.focus({preventScroll:true});
+      selectSteps([node.id]);
       command('select',node.id);
       if(panel==='steps' && !node.fold)panelTo('inspector');
     });
@@ -1157,6 +1164,7 @@ async function render(raw) {
   next.displayLinks=visibleLinks(next.workflow.links,next.workflow.editor?.routes);
   if (!model || next.session!==model.session || next.editorVersion!==model.editorVersion) {
     picked.clear();
+    if(!model || next.session!==model.session){copiedBox=null;copyRequest=null;}
     // Loading an existing graph must not rewrite coordinates or add an undo entry.
     snapGrid.checked=true;
     board.classList.add('snap-grid-on');
@@ -1208,6 +1216,12 @@ async function render(raw) {
   delete board.dataset.reconnect;
   message('');
   const firstPaint=!model || model.session!==next.session;
+  const pasted=!firstPaint && next.pasteVersion!==model.pasteVersion;
+  closeStepMenu();
+  if(pasted){
+    picked.clear();
+    for(const id of next.pastedSteps)picked.add(id);
+  }
   if(shaping)cancelShape();
   if(firstPaint){panelTo('steps');checks.hidden=true;check.setAttribute('aria-expanded','false');picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
@@ -1215,6 +1229,10 @@ async function render(raw) {
   edges=[...rete.getConnections(), ...invalidLinks];
   foldNodes();
   draw();
+  if(pasted){
+    const first=board.querySelector('.node.picked');
+    first?.scrollIntoView({block:'nearest',inline:'nearest'});
+  }
   refreshPanels();
   if(firstPaint && window.innerWidth<1030) scheduleFit();
   send('rendered',next.session+':'+nodes.length).catch(()=>{});
@@ -1292,6 +1310,7 @@ function markPicked(){
 }
 function togglePick(n){
   if(n.bypass||running()||model.historical)return;
+  viewport.focus({preventScroll:true});
   if(picked.has(n.id))picked.delete(n.id);else picked.add(n.id);
   markPicked();
 }
@@ -1500,7 +1519,8 @@ function shapeMove(e){
   if(!s.moved && Math.hypot(e.clientX-s.x,e.clientY-s.y)<3)return;
   if(s.edge){
     const p=intrinsic(e);
-    const point={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
+    const restrict=v=>snapGrid.checked?snap(v,0,9000):Math.min(9000,Math.max(0,v));
+    const point={x:restrict(p.x),y:restrict(p.y)};
     const requested=s.initial.slice();
     requested.splice(s.index,s.insert?0:1,point);
     const edge=s.edge;
@@ -1570,7 +1590,7 @@ viewport.addEventListener('pointercancel',cancelShape);
 window.addEventListener('blur',cancelShape);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cancelShape();});
 document.addEventListener('keydown',e=>{
-  if(typing(e))return;
+  if(typing(e) || e.defaultPrevented)return;
   if(e.key==='Escape'){
     if(marquee||drag||pan)cancelGestures();
     else selectSteps([]);
@@ -1578,6 +1598,120 @@ document.addEventListener('keydown',e=>{
   if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'&&!drag&&!marquee){e.preventDefault();grouping.click();}
 });
 
+
+// Only geometry and IDs cross the web view boundary. The Java editor owns the
+// actual selection snapshot so scripts, model paths and options stay private.
+let copiedBox=null,copyRequest=null;
+function selectionBox(){
+  const heights=cardHeights();
+  const members=nodes.filter(n=>picked.has((n.parentBlock||n).id));
+  if(!members.length)return null;
+  const x=Math.min(...members.map(n=>n.x)),y=Math.min(...members.map(n=>n.y));
+  return {x,y,ids:members.map(n=>n.id),spanX:Math.max(...members.map(n=>n.x-x)),
+    spanY:Math.max(...members.map(n=>n.y-y)),w:Math.max(...members.map(n=>n.x-x+cardWidth(n))),
+    h:Math.max(...members.map(n=>n.y-y+(heights.get(n.id)||160)))};
+}
+function canEditSteps(){
+  return model && !running() && !model.historical && !drag && !wire && !shaping && !marquee;
+}
+async function editSelection(action,point){
+  if(!canEditSteps())return;
+  const box=action==='paste'?copiedBox:selectionBox();
+  if(!box)return;
+  if(action==='copy'){
+    copiedBox=box;
+    copyRequest=command('copy-selection',box.ids);
+    message('Copied '+box.ids.length+(box.ids.length===1?' step':' steps')+' · Ctrl+V to paste');
+  }else if(action==='delete'){
+    command('delete-selection',box.ids);
+  }else{
+    if(action==='paste' && copyRequest)await copyRequest;
+    if(!canEditSteps())return;
+    const pos=pastePosition(box,visibleCards(cardHeights()),snapGrid.checked,point);
+    command(action+'-selection',action==='paste'?[]:box.ids,pos.x,pos.y,snapGrid.checked);
+  }
+}
+
+const stepMenu=element('div','step-menu');
+stepMenu.hidden=true;
+stepMenu.setAttribute('role','menu');
+document.body.append(stepMenu);
+function closeStepMenu(){stepMenu.hidden=true;}
+function showStepMenu(event){
+  const card=event.target.closest('.node');
+  const node=card && nodes.find(n=>n.id===card.dataset.node);
+  if(!node && ![board,surface].includes(event.target))return;
+  event.preventDefault();
+  if(!canEditSteps())return;
+  if(node && !picked.has(node.id))selectSteps([node.id]);
+  hideDataTip();
+  stepMenu.replaceChildren();
+  const option=(label,key,run,ok=true)=>{
+    const item=button('',label,()=>{closeStepMenu();run();},'menu-item');
+    item.setAttribute('role','menuitem');
+    item.append(element('span','',label),element('kbd','',key));
+    item.disabled=!ok;
+    stepMenu.append(item);
+  };
+  if(node){
+    if(!node.fold){
+      option(node.kind==='INPUT'?'Choose images…':'Settings…','',()=>command('configure',node.id),
+        !card.querySelector('.settings')?.disabled);
+      const eye=card.querySelector('.eye');
+      if(eye)option(eye.title,'',()=>eye.click(),!eye.disabled);
+      const bypass=card.querySelector('.bypass');
+      if(bypass)option(bypass.title,'',()=>bypass.click(),!bypass.disabled);
+    }
+    if(node.group){
+      option(node.fold?'Expand group':'Collapse group','',()=>command('group','toggle',node.id));
+      option('Ungroup','',()=>command('group','ungroup',node.id));
+    }else if(picked.size>1)option('Group selected steps','Ctrl+G',()=>grouping.click(),!grouping.disabled);
+    stepMenu.append(element('hr'));
+    option('Copy','Ctrl+C',()=>editSelection('copy'));
+  }
+  const point=node?null:intrinsic(event);
+  option('Paste','Ctrl+V',()=>editSelection('paste',point),!!copiedBox);
+  if(node){
+    option('Duplicate','Ctrl+D',()=>editSelection('duplicate'),node.kind!=='INPUT'||picked.size>1);
+    stepMenu.append(element('hr'));
+    option(picked.size>1?'Delete selected steps…':'Delete step…','Delete',()=>editSelection('delete'),node.canRemove!==false || picked.size>1);
+  }
+  if(node && picked.size>1)stepMenu.prepend(element('div','menu-count',picked.size+' steps selected'));
+  stepMenu.hidden=false;
+  stepMenu.style.left=Math.max(4,Math.min(event.clientX,window.innerWidth-stepMenu.offsetWidth-5))+'px';
+  stepMenu.style.top=Math.max(4,Math.min(event.clientY,window.innerHeight-stepMenu.offsetHeight-5))+'px';
+  stepMenu.querySelector('button:enabled')?.focus({preventScroll:true});
+}
+// JavaFX disables the built-in WebKit context menu. Pointer down also works
+// on runtimes that suppress the contextmenu event altogether.
+viewport.addEventListener('pointerdown',e=>{if(e.button===2)showStepMenu(e);},true);
+viewport.addEventListener('contextmenu',e=>{e.preventDefault();if(stepMenu.hidden)showStepMenu(e);});
+stepMenu.addEventListener('contextmenu',e=>e.preventDefault());
+document.addEventListener('pointerdown',e=>{if(!stepMenu.contains(e.target))closeStepMenu();},true);
+viewport.addEventListener('scroll',closeStepMenu);
+window.addEventListener('resize',closeStepMenu);
+window.addEventListener('blur',closeStepMenu);
+document.addEventListener('keydown',e=>{
+  if(!stepMenu.hidden){
+    if(e.key==='Escape'){e.preventDefault();closeStepMenu();return;}
+    if(e.key==='Tab'){closeStepMenu();return;}
+    if(['ArrowDown','ArrowUp'].includes(e.key)){
+      e.preventDefault();
+      const items=[...stepMenu.querySelectorAll('button:enabled')];
+      const next=items.indexOf(document.activeElement)+(e.key==='ArrowDown'?1:-1);
+      items[(next+items.length)%items.length]?.focus();
+      return;
+    }
+  }
+  if(!canEditSteps() || typing(e) || e.altKey || e.shiftKey || e.target.closest?.('aside') ||
+     window.getSelection()?.toString())return;
+  const action=e.ctrlKey||e.metaKey?({c:'copy',v:'paste',d:'duplicate'})[e.key.toLowerCase()]:
+    e.key==='Delete'?'delete':null;
+  if(!action || (action==='paste'?!copiedBox:!picked.size))return;
+  e.preventDefault();
+  closeStepMenu();
+  if(!e.repeat)editSelection(action);
+},true);
 
 // The sidebar shares the editor state. Only the Test panel can request a temporary run.
 let panel='steps', formKey='', previousVersion, lastReview='', lastInspector='', lastTrial='';

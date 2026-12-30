@@ -366,3 +366,13 @@ body[data-panel=trial] .preview small{background:#176d64;color:white}
 #board.overview .data-marks{visibility:hidden}
 
 #board .end-grip.blocked{background:var(--warn);outline:2px solid var(--err)}
+
+.step-menu{position:fixed;z-index:550;min-width:215px;max-height:calc(100vh - 10px);overflow:auto;
+  padding:5px;border:1px solid var(--line);border-radius:8px;background:var(--panel);box-shadow:0 6px 21px rgba(0,0,0,.32)}
+.step-menu .menu-item{display:flex;width:100%;align-items:center;justify-content:space-between;gap:26px;
+  min-height:30px;border:0;border-radius:4px;padding:5px 10px;background:transparent;text-align:left;font-size:12px}
+.step-menu .menu-item:enabled:is(:hover,:focus-visible){background:var(--green);color:white;outline:none}
+.step-menu kbd{font:11px "Segoe UI",sans-serif;opacity:.8}
+.step-menu hr{border:0;border-top:1px solid var(--line);margin:4px}
+.step-menu .menu-count{padding:5px 10px 7px;font-size:11px;font-weight:600;color:var(--muted)}
+#viewport:focus{outline:none}

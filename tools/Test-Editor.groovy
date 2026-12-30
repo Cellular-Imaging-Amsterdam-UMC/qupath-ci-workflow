@@ -205,7 +205,7 @@ try {
     def rerouted="document.querySelector('.end-grip[data-source=src][data-target=unfinished]').edge"
     // The old bend remains in the graph. The visible line detours around prep and measure.
     assert js(rerouted+".savedPoints.length")==1
-    assert js(rerouted+".savedPoints[0].x")==267
+    assert js(rerouted+".savedPoints[0].x")==260
     assert js(rerouted+".points.length")>=2
     assert !js(rerouted+".blocked")
     onFx {win.scene.root.lookup('#workflow-undo').fire()}
@@ -260,25 +260,34 @@ try {
     def prepBefore=atPrep()
     def stationary=js("document.querySelector('[data-node=measure]').style.transform")
     def manualX={js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.savedPoints[0].x")}
-    assert manualX()==267
+    assert manualX()==260
     simulate('[data-node=src] .head',23,46)
-    assert manualX()==290
+    assert manualX()==283
     assert js("document.querySelector('[data-node=src]').style.transform")=='translate(43px, 126px)'
     assert atPrep()==[prepBefore[0]+23,prepBefore[1]+46]
     assert js("document.querySelector('[data-node=measure]').style.transform")==stationary
     assert js("document.querySelectorAll('.node.picked').length")==2
     onFx{win.scene.lookup('#workflow-undo').fire()}
     Thread.sleep(700)
-    assert groupView()==oldPositions && manualX()==267
+    assert groupView()==oldPositions && manualX()==260
     selectRect(5,20,5,20)
     assert js("document.querySelectorAll('.node.picked').length")==0
     println 'SELECTION_TRANSLATION_UNDO_OK'
     simulate('.route.point',18,2)
-    assert manualX()!=267 && js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.points.some(p=>p.x>277)")
+    assert manualX()!=260 && js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.points.some(p=>p.x>265)")
     onFx{win.scene.lookup('#workflow-undo').fire()}
     Thread.sleep(650)
-    assert manualX()==267
+    assert manualX()==260
     println 'ROUTE_DRAG_UNDO_OK'
+    click('#snap-grid')
+    simulate('.route.point',18,12)
+    assert js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.savedPoints.every(p=>p.x%20===0&&p.y%20===0)")
+    onFx{win.scene.lookup('#workflow-undo').fire()}
+    Thread.sleep(500)
+    onFx{win.scene.lookup('#workflow-undo').fire()}
+    Thread.sleep(530)
+    click('#snap-grid')
+    println 'ROUTE_GRID_OK'
     simulate('[data-node=prep] .resize.se',38,35)
     assert js("document.querySelector('[data-node=prep]').offsetWidth")>340
     simulate('.new-point',6,35)
@@ -354,6 +363,37 @@ try {
     assert js("document.querySelectorAll('.node.picked').length")==1
     ctrlPick('measure')
     assert js("document.querySelector('.graph-footer .group-selection').offsetWidth>0")
+    def keyStep={String key,boolean ctrl->
+        js("setTimeout(()=>document.dispatchEvent(new KeyboardEvent('keydown',{key:'"+key+"',ctrlKey:"+ctrl+",bubbles:true,cancelable:true})),25);true")
+        Thread.sleep(650)
+    }
+    def cardCount={js("document.querySelectorAll('.node').length")}
+    def linkCount={js("document.querySelectorAll('.end-grip.output').length")}
+    def startCards=cardCount(), startLinks=linkCount()
+    js("document.querySelector('[data-node=prep]').dispatchEvent(new MouseEvent('contextmenu',{bubbles:true,clientX:440,clientY:120}));true")
+    assert js("!document.querySelector('.step-menu').hidden && document.querySelector('.step-menu').innerText.includes('Duplicate')")
+    keyStep('Escape',false)
+    assert js("document.querySelector('.step-menu').hidden && document.querySelectorAll('.node.picked').length===2")
+    keyStep('c',true)
+    keyStep('v',true)
+    assert cardCount()==startCards+2 && linkCount()==startLinks+1
+    assert js("document.querySelectorAll('.node.picked').length")==2
+    keyStep('d',true)
+    assert cardCount()==startCards+4 && linkCount()==startLinks+2
+    keyStep('Delete',false)
+    def multiPrompt=waitFor(10){window('Remove workflow steps')}
+    assert multiPrompt
+    onFx{multiPrompt.scene.root.lookupButton(javafx.scene.control.ButtonType.OK).fire()}
+    Thread.sleep(650)
+    assert cardCount()==startCards+2 && linkCount()==startLinks+1
+    onFx{win.scene.lookup('#workflow-undo').fire()}
+    Thread.sleep(550)
+    assert cardCount()==startCards+4 && linkCount()==startLinks+2
+    2.times{onFx{win.scene.lookup('#workflow-undo').fire()};Thread.sleep(550)}
+    assert cardCount()==startCards && linkCount()==startLinks
+    println 'COPY_PASTE_DUPLICATE_DELETE_UNDO_OK'
+    ctrlPick('prep')
+    ctrlPick('measure')
     click('.group-selection')
     checkDialog('Group steps')
     click('[data-node=prep] .bypass')

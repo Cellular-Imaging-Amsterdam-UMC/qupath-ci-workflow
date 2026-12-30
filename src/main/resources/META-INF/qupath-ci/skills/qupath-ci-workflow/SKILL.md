@@ -63,6 +63,10 @@ In 0.1.59 Ctrl-click cards or drag a selection rectangle from empty canvas. Ctrl
 
 Drag a solid point to move a saved bend. A hollow point inserts a new bend. The editor can add temporary corners around visible steps. A red point indicates an invalid drop. Preserve manual routing unless the user asks for automatic routing. Route connections only deliberately replaces visible bends.
 
+In 0.1.60 right-click a step for its context menu. Ctrl+C and Ctrl+V use a private clipboard within the workflow editor. Ctrl+D duplicates the selection without changing the clipboard. The new steps are selected. Delete removes all selected steps and their incident links after one confirmation. Undo restores one complete edit. The last source must remain. Project images is a singleton. A pasted branch can reuse that source when its settings match. Settings, bypass state, complete groups, preview boxes, internal typed links and bends are copied. Object assignment IDs inside the selection are remapped. Review literal step IDs in scripts and reconnect external data before running.
+
+Snap to grid applies to manual route points, Auto Arrange and Route connections only. Endpoints remain attached to the sockets and temporary corners can leave the grid to avoid a card. Opening an existing graph preserves the saved locations.
+
 ## Script-free object assignment
 
 Connect both SEGMENTATION steps to the same image source. Both OBJECTS outputs feed EXTRA_MEASUREMENTS. Use `replacePrevious` on each segmentation step to replace its own tagged detections when requested. Preserve unrelated project edits. Project images delete flags are broader and are not necessary for this pattern. Use new projects for untagged legacy results or review them first.

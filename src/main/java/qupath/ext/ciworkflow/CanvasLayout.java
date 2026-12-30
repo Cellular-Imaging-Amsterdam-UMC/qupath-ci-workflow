@@ -103,15 +103,7 @@ record CanvasLayout(Map<String,Box> boxes, Map<String,List<Point>> routes, List<
         }
         for(var s:original){
             var id=ids.get(s.id());
-            var settings=s.settings().deepCopy();
-            if(s.kind()==Workflow.Kind.EXTRA_MEASUREMENTS && settings.get("assignment") instanceof com.google.gson.JsonObject filters){
-                for(String key:List.of("childStep","parentStep")){
-                    if(filters.has(key)){
-                        String value=filters.get(key).getAsString();
-                        filters.addProperty(key,ids.getOrDefault(value,value));
-                    }
-                }
-            }
+            var settings=StepSelection.remap(s,ids);
             double px = Math.min(8000,x+s.x()-left), py = Math.min(8000,y+s.y()-top);
             if (snap) {
                 px = Math.round(px/20.0)*20;

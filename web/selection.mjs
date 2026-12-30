@@ -34,3 +34,25 @@ export function shiftPoints(points,delta) {
   return points.map(p=>({x:Math.max(0,Math.min(9000,p.x+delta.x)),
     y:Math.max(0,Math.min(9000,p.y+delta.y))}));
 }
+
+// Prefer the nearest open region to the right or below the selected cards.
+// Try other free lanes before falling back to an offset on a very full board.
+export function pastePosition(box,cards,grid,point) {
+  const normalize=(v,limit)=>Math.max(0,Math.min(grid?Math.floor(limit/gridStep)*gridStep:limit,
+    grid?Math.round(v/gridStep)*gridStep:v));
+  const maxX=8000-box.spanX,maxY=8000-box.spanY;
+  const place=(x,y)=>({x:normalize(x,maxX),y:normalize(y,maxY)});
+  const origin=point||box;
+  if(point)return place(point.x,point.y);
+  const xs=[box.x,40,...cards.map(c=>c.x+c.w+60)];
+  const ys=[box.y,40,...cards.map(c=>c.y+c.h+60)];
+  let best,score=Infinity;
+  for(const x of xs)for(const y of ys){
+    const p=place(x,y);
+    const distance=Math.hypot(p.x-origin.x,p.y-origin.y);
+    if(distance>=score || cards.some(c=>p.x+box.w+16>c.x && p.x<c.x+c.w+16 &&
+      p.y+box.h+16>c.y && p.y<c.y+c.h+16))continue;
+    best=p;score=distance;
+  }
+  return best||place(box.x+40,box.y+40);
+}

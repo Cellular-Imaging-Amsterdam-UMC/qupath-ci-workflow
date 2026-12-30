@@ -141,9 +141,47 @@ public class ConnectionMatrix {
         System.out.println("DATA_CONNECTIONS_OK");
     }
 
+    static void copySteps() {
+        var src=sample(Kind.INPUT,"source");
+        var a=sample(Kind.SEGMENTATION,"nuclei");
+        var b=sample(Kind.SEGMENTATION,"spots");
+        var cfg=JsonParser.parseString("""
+            {"assignment":{"enabled":true,"parentStep":"nuclei","childStep":"spots","prefix":"Keep"}}
+            """).getAsJsonObject();
+        var c=new Step("features",Kind.EXTRA_MEASUREMENTS,272,17,cfg);
+        var wire=new Link("nuclei","features",Port.OBJECTS);
+        var points=List.of(new CanvasLayout.Point(237,35));
+        var layout=new CanvasLayout(Map.of("features",new CanvasLayout.Box(true,321,42)),
+                Map.of(CanvasLayout.key(wire),points),
+                List.of(new CanvasLayout.Group("Pair",List.of("nuclei","spots"),true)));
+        var graph=new Workflow(1,List.of(src,a,b,c),List.of(new Link("source","nuclei"),
+            new Link("source","spots"),wire,new Link("nuclei","features",Port.MEASUREMENTS),
+            new Link("spots","features",Port.OBJECTS)),layout);
+        var clip=StepSelection.copy(graph,Set.of("nuclei","spots","features"));
+        var result=clip.paste(graph,340,380,true);
+        var ids=result.ids();
+        var pasted=result.graph();
+        require(ids.size()==3 && pasted.steps().size()==7 && pasted.links().size()==8,"only internal links");
+        var mapped=pasted.step(ids.get(2)).settings().getAsJsonObject("assignment");
+        require(mapped.get("parentStep").getAsString().equals(ids.get(0)) &&
+                mapped.get("childStep").getAsString().equals(ids.get(1)),"assignment references");
+        require(pasted.editor().groups().getLast().members().equals(ids.subList(0,2)),"copied group");
+        require(pasted.editor().boxes().get(ids.get(2)).equals(layout.boxes().get("features")),"preview");
+        require(pasted.editor().routes().get(ids.getFirst()+"/"+ids.get(2)+"/OBJECTS").getFirst()
+                .equals(new CanvasLayout.Point(580,420)),"translated bend");
+        require(StepSelection.remove(pasted,Set.copyOf(ids)).equals(graph),"remove only copied steps and links");
+        require(JSON.fromJson(JSON.toJson(pasted),Workflow.class).equals(pasted),"copies survive round trip");
+        require(!clip.paste(pasted,900,20,false).ids().equals(ids),"paste fresh IDs");
+        require(StepSelection.copy(graph,Set.of("source","nuclei")).paste(graph,640,40,true).ids().size()==1,"reuse input");
+        expectInvalid(()->StepSelection.remove(graph,Set.of("source","features")));
+        expectInvalid(()->StepSelection.copy(graph,Set.of("source")).paste(graph,30,30,false));
+        System.out.println("SELECTION_COPY_DELETE_OK");
+    }
+
     public static void main(String[] args)throws Exception {
         retentionDefaults();
         dataConnections();
+        copySteps();
         var specs=new EnumMap<Kind,JsonObject>(Kind.class);
         for(var e:JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonArray()){
             var spec=e.getAsJsonObject();

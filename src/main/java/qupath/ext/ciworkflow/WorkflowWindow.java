@@ -73,6 +73,9 @@ public final class WorkflowWindow {
     private boolean trialPanel;
     private boolean trialStale;
     private long editorVersion;
+    private StepSelection clipboard;
+    private long pasteVersion;
+    private List<String> pastedSteps=List.of();
     private final Button back=CiUi.button("Undo"), forward=CiUi.button("Redo");
     private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
         while (change.next()) {
@@ -926,24 +929,39 @@ public final class WorkflowWindow {
         commitEdit(new Workflow(1,workflow.steps(),list,layout),to);
     }
 
-    private void removeStep(String id) {
-        var step = workflow.step(id);
-        if (isRunning() || step.kind().isSource()
-                && workflow.steps().stream().filter(other -> other.kind().isSource()).count() < 2) return;
-        var links = workflow.links().stream().filter(link -> link.source().equals(id) || link.target().equals(id)).toList();
+    private static Set<String> selectedIds(JsonArray array) {
+        var ids = new LinkedHashSet<String>();
+        for (var id : array) ids.add(id.getAsString());
+        return ids;
+    }
+
+    private void removeSteps(Set<String> ids) {
+        if (isRunning() || viewedRun!=null) return;
+        var before=workflow;
+        var next=StepSelection.remove(before,ids);
+        int count=before.links().size()-next.links().size();
+        String title=ids.size()==1 ? "Remove workflow step" : "Remove workflow steps";
+        String label=ids.size()==1 ? before.step(ids.iterator().next()).kind().label : ids.size()+" selected steps";
         var dialog = new Alert(Alert.AlertType.CONFIRMATION,
-                "Remove " + step.kind().label + " and its " + links.size() + " connection(s)?",
+                "Remove "+label+" and "+count+(count==1?" connection":" connections")+"?",
                 ButtonType.OK, ButtonType.CANCEL);
-        dialog.setTitle("Remove workflow step");
-        CiUi.stepHeader(dialog,"Remove workflow step");
+        dialog.setTitle(title);
+        CiUi.stepHeader(dialog,title);
         dialog.initOwner(stage);
         CiUi.decorate(dialog.getDialogPane());
-        if (dialog.showAndWait().orElse(ButtonType.CANCEL) == ButtonType.OK) {
-            for(var child:List.copyOf(settingsWindows.keySet()))
-                if(id.equals(settingsWindows.get(child)))child.hide();
-            changed(new Workflow(1, workflow.steps().stream().filter(value -> !value.id().equals(id)).toList(),
-                    workflow.links().stream().filter(link -> !links.contains(link)).toList()), null);
-        }
+        if (dialog.showAndWait().orElse(ButtonType.CANCEL) != ButtonType.OK) return;
+        if (workflow!=before || isRunning()) throw new IllegalStateException("Workflow changed. Select the steps again.");
+        for (var child:List.copyOf(settingsWindows.keySet()))
+            if(settingsWindows.get(child)!=null && ids.contains(settingsWindows.get(child)))child.hide();
+        commitEdit(next,null);
+    }
+
+    private void pasteSelection(StepSelection source,JsonArray args) {
+        if (source==null) throw new IllegalArgumentException("Copy some workflow steps first.");
+        var paste=source.paste(workflow,position(args.get(2)),position(args.get(3)),args.get(4).getAsBoolean());
+        pastedSteps=paste.ids();
+        pasteVersion++;
+        commitEdit(paste.graph(),pastedSteps.getFirst());
     }
 
     private void updateStep(String id, java.util.function.UnaryOperator<Workflow.Step> update) {
@@ -1519,6 +1537,8 @@ public final class WorkflowWindow {
         var data = new JsonObject();
         data.addProperty("historical", viewedRun!=null);
         data.addProperty("editorVersion",editorVersion);
+        data.addProperty("pasteVersion",pasteVersion);
+        data.add("pastedSteps",Workflow.JSON.toJsonTree(pastedSteps));
         reviewState(data);
         data.add("availableKinds", Workflow.JSON.toJsonTree(available));
         var categories = new JsonObject();
@@ -1675,7 +1695,16 @@ public final class WorkflowWindow {
                         Workflow.Port.valueOf(args.get(3).getAsString()));
                 changed(new Workflow(1, workflow.steps(), workflow.links().stream().filter(it -> !it.equals(link)).toList()), selection);
             }
-            case "remove" -> removeStep(args.get(1).getAsString());
+            case "remove" -> removeSteps(Set.of(args.get(1).getAsString()));
+            case "delete-selection" -> removeSteps(selectedIds(args.get(1).getAsJsonArray()));
+            case "copy-selection", "duplicate-selection", "paste-selection" -> {
+                if (isRunning() || viewedRun!=null) return;
+                switch (args.get(0).getAsString()) {
+                    case "copy-selection" -> clipboard=StepSelection.copy(workflow,selectedIds(args.get(1).getAsJsonArray()));
+                    case "duplicate-selection" -> pasteSelection(StepSelection.copy(workflow,selectedIds(args.get(1).getAsJsonArray())),args);
+                    default -> pasteSelection(clipboard,args);
+                }
+            }
             case "bypass" -> updateStep(args.get(1).getAsString(), node ->
                     new Workflow.Step(node.id(), node.kind(), node.x(), node.y(), node.settings(), !node.bypass()));
             case "keep-output" -> updateStep(args.get(1).getAsString(), node -> {
@@ -1692,8 +1721,7 @@ public final class WorkflowWindow {
                     args.get(3).getAsJsonObject(), args.get(4).getAsBoolean());
             case "move-group" -> {
                 if (isRunning() || viewedRun != null) return;
-                var ids = new LinkedHashSet<String>();
-                for (var id : args.get(1).getAsJsonArray()) ids.add(id.getAsString());
+                var ids = selectedIds(args.get(1).getAsJsonArray());
                 commitEdit(CanvasLayout.moveTogether(workflow,ids,args.get(2).getAsDouble(),
                         args.get(3).getAsDouble()),selection);
             }
@@ -1739,10 +1767,15 @@ public final class WorkflowWindow {
             return new Workflow.Step(step.id(), step.kind(), position(point.get(1)), position(point.get(2)),
                     step.settings(), step.bypass());
         }).toList();
-        // Preserve manual routes on grid alignment. Auto Arrange replaces the entire map
+        // Align existing points on grid activation. Auto Arrange replaces the entire map
         // even if the cards have not moved. A single undo restores both.
         var layout = workflow.editor();
-        if (routes != null) {
+        if (routes == null) {
+            var aligned=new LinkedHashMap<String,List<CanvasLayout.Point>>();
+            layout.routes().forEach((key,points)->aligned.put(key,points.stream().map(p->
+                    new CanvasLayout.Point(Math.round(p.x()/20)*20,Math.round(p.y()/20)*20)).toList()));
+            layout=new CanvasLayout(layout.boxes(),aligned,layout.groups());
+        } else {
             var nextRoutes = routesFrom(routes, Map.of());
             var boxes = new LinkedHashMap<>(layout.boxes());
             for (var step : updated) {

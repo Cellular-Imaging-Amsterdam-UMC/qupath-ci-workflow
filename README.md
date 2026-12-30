@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Editing selections in CI Workflow 0.1.60
+
+Right-click a card to open its menu. Ctrl+C and Ctrl+V copy and paste a selection inside the editor. Ctrl+D duplicates it without changing the clipboard. Delete asks once for the selection. Undo reverses each change in one operation. Copied steps keep settings, preview sizes, complete groups, internal links and bends. Each copy gets a fresh ID. Check literal IDs in custom scripts. Existing Project images sources with the same settings are shared.
+
+Snap to grid now applies to route points when dragging, inserting, using Auto Arrange or choosing Route connections only. Toggle it off for free placement. The socket endpoints and temporary detours stay attached to the visible card edges.
+
 ## Selection and manual routes in CI Workflow 0.1.59
 
 Ctrl-click cards or drag a rectangle from empty canvas. Ctrl-drag adds to the selection. Drag a selected heading to move the selection and its internal routing points in one undoable edit. Select two or more ungrouped processing steps and press Ctrl+G to group them. Click the background or press Escape to clear the selection. Hold Space while dragging or use the middle mouse button to pan.
