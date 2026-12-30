@@ -1538,6 +1538,8 @@ public final class WorkflowWindow {
             node.addProperty("y", step.y());
             node.addProperty("configured", !step.needsSettings() && (step.kind()!=Workflow.Kind.INTERACTIVE_ANALYSIS || !step.adapterSettings().isEmpty()));
             node.add("activeOutputs", Workflow.JSON.toJsonTree(ports.get(step.id())));
+            if(DataConnections.needsMeasurement(step) && step.settings().get("measurement") instanceof JsonPrimitive field)
+                node.addProperty("requiredMeasurement",field.getAsString());
             if (step.kind().offersRetention()) node.addProperty("keepOutputInProject", step.keepOutputInProject());
             node.addProperty("canBypass", step.kind().canBypass());
             node.addProperty("canRemove", !step.kind().isSource()
@@ -1567,7 +1569,10 @@ public final class WorkflowWindow {
         data.add("arrangeOrder", Workflow.JSON.toJsonTree(workflow.layoutOrder()));
         if (selection != null) data.addProperty("selection", selection);
         data.addProperty("imageCount", images.size());
-        if (active != null) data.add("run", active.snapshot());
+        if (active != null) {
+            data.add("run", active.snapshot());
+            data.addProperty("earlierRun", !active.matchesGraph(workflow) || !active.sameSelection(images));
+        }
         else {
             if(historicalMetrics!=null)data.add("historicalMetrics",historicalMetrics);
             data.add("previousAnalysis",Workflow.JSON.toJsonTree(previousAnalysis.keySet()));
@@ -1636,18 +1641,36 @@ public final class WorkflowWindow {
             }
             case "route" -> {
                 var points=Arrays.asList(Workflow.JSON.fromJson(args.get(2),CanvasLayout.Point[].class));
-                commitEdit(workflow.view(workflow.editor().route(args.get(1).getAsString(),points)),selection);
+                var key=args.get(1).getAsString();
+                var view=workflow.editor();
+                for(var link:workflow.links())
+                    if(CanvasLayout.key(link).equals(key) || DataConnections.data(link) && DataConnections.key(link).equals(key))
+                        view=view.route(CanvasLayout.key(link),points);
+                commitEdit(workflow.view(view),selection);
             }
             case "select" -> refreshSteps(workflow.step(args.get(1).getAsString()).id());
             case "configure" -> configure(args.get(1).getAsString());
             case "results" -> openResults(args.get(1).getAsString());
             case "add" -> add(Workflow.Kind.valueOf(args.get(1).getAsString()), position(args.get(2)), position(args.get(3)));
             case "wire","rewire" -> {
+                if ("DATA".equals(args.get(3).getAsString())) {
+                    if(isRunning())return;
+                    var target=args.get(2).getAsString();
+                    commitEdit(DataConnections.connect(workflow,args.get(1).getAsString(),target,
+                            args.size()==6?args.get(4).getAsString():null,
+                            args.size()==6?args.get(5).getAsString():null),target);
+                    return;
+                }
                 var port=Workflow.Port.valueOf(args.get(3).getAsString());
                 var old=args.size()==6?new Workflow.Link(args.get(4).getAsString(),args.get(5).getAsString(),port):null;
                 connect(args.get(1).getAsString(),args.get(2).getAsString(),port,old);
             }
             case "unwire" -> {
+                if ("DATA".equals(args.get(3).getAsString())) {
+                    if(!isRunning())commitEdit(DataConnections.disconnect(workflow,args.get(1).getAsString(),
+                            args.get(2).getAsString()),selection);
+                    return;
+                }
                 var link = new Workflow.Link(args.get(1).getAsString(), args.get(2).getAsString(),
                         Workflow.Port.valueOf(args.get(3).getAsString()));
                 changed(new Workflow(1, workflow.steps(), workflow.links().stream().filter(it -> !it.equals(link)).toList()), selection);
@@ -1684,8 +1707,10 @@ public final class WorkflowWindow {
         var routes = new LinkedHashMap<>(previous);
         for (var link : workflow.links()) {
             var key = CanvasLayout.key(link);
-            if (!supplied.has(key)) continue;
-            var points = Workflow.JSON.fromJson(supplied.get(key), CanvasLayout.Point[].class);
+            var route = DataConnections.data(link) && supplied.has(DataConnections.key(link))
+                    ? DataConnections.key(link) : key;
+            if (!supplied.has(route)) continue;
+            var points = Workflow.JSON.fromJson(supplied.get(route), CanvasLayout.Point[].class);
             if (points.length == 0) routes.remove(key);
             else routes.put(key,List.of(points));
         }

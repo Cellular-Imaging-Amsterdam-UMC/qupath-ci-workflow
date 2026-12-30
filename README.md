@@ -1,5 +1,16 @@
 # CI Workflow for QuPath 0.7
 
+## Data connections in CI Workflow 0.1.57
+
+Connect Data once between processing cards. The editor picks a compatible typed route.
+Green marks the image, purple the objects and blue the measurement columns. Hover
+over the wire, dots or socket, or select a step in Inspect. Gold Results connections
+carry report files separately. Run counts describe the image entries at that step
+and can include earlier objects. Do not add counts from branches sharing one image.
+Older files and MCP keep their IMAGES, OBJECTS, MEASUREMENTS and RESULTS links.
+Multiple data links between the same two steps display as one. Disconnecting it
+removes those links together. Undo restores the previous connections and routes.
+
 ## Editor layout in CI Workflow 0.1.56
 
 Snap to grid starts off. Enable it beside the connection status to align card origins

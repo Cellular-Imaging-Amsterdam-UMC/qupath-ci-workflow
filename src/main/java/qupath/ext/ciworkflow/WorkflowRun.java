@@ -54,6 +54,13 @@ final class WorkflowRun {
     private static List<String> selection(List<ProjectImageEntry<BufferedImage>> entries){
         return entries.stream().map(e->e.getID()+"|"+e.getImageName()+"|"+ImageGroups.name(e)).toList();
     }
+    boolean matchesGraph(Workflow graph) {
+        return workflow.links().equals(graph.links()) && workflow.steps().size()==graph.steps().size()
+                && workflow.steps().stream().allMatch(step -> graph.steps().stream().anyMatch(now ->
+                    now.id().equals(step.id()) && now.kind()==step.kind() && now.settings().equals(step.settings())
+                        && now.bypass()==step.bypass()));
+    }
+
     boolean sameSelection(List<ProjectImageEntry<BufferedImage>> current){
         return !workflow.has(Workflow.Kind.INPUT) || originalSelection.equals(selection(current));
     }

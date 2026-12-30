@@ -86,10 +86,6 @@ button:disabled{opacity:.55;cursor:default}
 .port.input{left:-9px}.port.output{right:-9px}
 [data-type=IMAGES]{--socket:#4ab99d}[data-type=OBJECTS]{--socket:#aa97e6}[data-type=MEASUREMENTS]{--socket:#75b9f1}[data-type=RESULTS]{--socket:#e3b76c}
 .socket{display:grid;place-items:center;border-radius:100%;width:17px;height:17px;padding:0;color:var(--socket);background:var(--panel);border-color:var(--socket);line-height:1;font-size:9px;touch-action:none}
-#board[data-wiring=IMAGES] .input[data-type=IMAGES] .socket,
-#board[data-wiring=OBJECTS] .input[data-type=OBJECTS] .socket,
-#board[data-wiring=MEASUREMENTS] .input[data-type=MEASUREMENTS] .socket,
-#board[data-wiring=RESULTS] .input[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 .node-footer{display:flex;align-items:center;gap:5px;justify-content:space-between;padding:4px 8px 8px;font-size:11px}
 .output-retention{display:flex;align-items:center;gap:5px;margin:0 8px 7px;font-size:11px;color:var(--muted)}
 .output-retention input{margin:0;accent-color:#47ae94}
@@ -208,11 +204,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
   background:var(--panel);padding:0;width:8px;height:8px;min-width:0;min-height:0;border-radius:2px;cursor:grab;touch-action:none}
 .end-grip::before{content:"";position:absolute;inset:-4px}
 #board .end-grip:hover,#board .end-grip:active{background:var(--pin);cursor:grabbing}
-#board[data-reconnect=output] .input .socket{box-shadow:none}
-#board[data-reconnect=output][data-wiring=IMAGES] .output[data-type=IMAGES] .socket{box-shadow:0 0 0 3px var(--socket)}
-#board[data-reconnect=output][data-wiring=MEASUREMENTS] .output[data-type=MEASUREMENTS] .socket{box-shadow:0 0 0 3px var(--socket)}
-#board[data-reconnect=output][data-wiring=OBJECTS] .output[data-type=OBJECTS] .socket{box-shadow:0 0 0 3px var(--socket)}
-#board[data-reconnect=output][data-wiring=RESULTS] .output[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 
 #board .node-tools .eye{min-height:26px;padding:2px 4px;gap:5px;font-size:11px}
 .preview:has(.metrics:not([hidden])){display:block}
@@ -332,3 +323,34 @@ body[data-panel=trial] .preview small{background:#176d64;color:white}
 .qc-detail{padding:7px 0;border-bottom:1px solid var(--line);font-size:12px}
 .qc-detail summary{cursor:pointer;overflow-wrap:anywhere}
 .export-choice{margin:4px 0;font-size:12px;border-left:3px solid #35b398;padding-left:8px;overflow-wrap:anywhere}
+
+/* One data socket, with the original type colours repeated on the wire and in Inspect. */
+[data-type=DATA]{--socket:#63c9ba}
+.light [data-type=DATA]{--socket:#197765}
+.light [data-type=IMAGES]{--socket:#167c63}
+.light [data-type=OBJECTS]{--socket:#8261b9}
+.light [data-type=MEASUREMENTS]{--socket:#2876ae}
+.light [data-type=RESULTS]{--socket:#a46c16}
+.port{gap:5px}
+.port .port-name{font-weight:600;cursor:help}
+.port .data-marks:empty{display:none}
+.data-marks{display:inline-flex;align-items:center;gap:3px;pointer-events:none}
+.data-marks i{display:block;width:6px;height:6px;border-radius:50%;background:var(--socket)}
+.wire-badge{position:absolute;z-index:1;display:flex;align-items:center;transform:translate(-50%,-50%);padding:3px 4px;
+  background:var(--panel);border:1px solid var(--line);border-radius:8px;cursor:help}
+.wire-badge:hover,.wire-badge:focus-visible{outline:1px solid var(--muted)}
+.data-tooltip{position:fixed;z-index:500;pointer-events:none;max-width:min(310px,calc(100vw - 24px));
+  border:1px solid var(--line);border-radius:9px;padding:12px 14px;min-width:190px;background:var(--panel);color:var(--text);
+  box-shadow:0 6px 21px rgba(0,0,0,.28);font-size:12px;line-height:1.55;overflow-wrap:anywhere}
+.data-tooltip strong{font-size:13px}
+.data-context,.data-detail,.data-status{font-size:11px;color:var(--muted)}
+.data-status{font-weight:600;margin:6px 0 2px}
+.data-tooltip .data-status{border-top:1px solid var(--line);padding-top:5px}
+.data-detail{margin-top:4px}
+.data-line{display:flex;align-items:center;gap:6px;color:var(--text);font-variant-numeric:tabular-nums}
+.data-line:before{content:'';flex:none;width:7px;height:7px;background:var(--socket);border-radius:50%}
+.link-row .data-line{justify-content:flex-end;font-size:11px;margin:2px 0}
+.link-row .data-line:before{order:1}
+.link-row .data-description + button{margin-top:8px}
+#board .socket.compatible{box-shadow:0 0 0 3px var(--socket)}
+#board.overview .data-marks{visibility:hidden}

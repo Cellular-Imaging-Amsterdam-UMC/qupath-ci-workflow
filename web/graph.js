@@ -1,5 +1,6 @@
 import { NodeEditor, ClassicPreset } from 'rete';
 import {arrangeGraph, sizeFor, routeConnections, snap} from './arrange.mjs';
+import {visibleLinks, visiblePorts, visualType, dataLines, accepts} from './data-ports.mjs';
 import stepIcons from './step-icons.json';
 
 const board = document.querySelector('#board');
@@ -53,6 +54,7 @@ const kinds = {
   EXPORT: ['Export', 'export'], SAVE_RESULTS: ['Save Results', 'report'], OMERO_RESULTS: ['Send to OMERO', 'export']
 };
 const ports = {
+  DATA: ['Data', '#63c9ba'],
   IMAGES: ['Images', '#4ab99d'], OBJECTS: ['Annotations & detections', '#aa97e6'], MEASUREMENTS: ['Measurements', '#75b9f1'], RESULTS: ['Results', '#e3b76c']
 };
 const sockets = Object.fromEntries(Object.entries(ports).map(([key, [label]]) => [key, new ClassicPreset.Socket(label)]));
@@ -205,27 +207,38 @@ function pin(pins, node, type, side) {
     x:node.x + (side === 'output' ? width : 0), y:node.y + 54
   };
 }
-function curve(context, from, to, color, dashed, turnY = null) {
+function curve(context, from, to, color, dashed, turnY = null, trace=null) {
   context.strokeStyle = color;
   context.lineWidth = Math.max(2, 1.6 / zoom);
   context.setLineDash(dashed ? [5,4] : []);
   context.beginPath();
   context.moveTo(from.x,from.y);
+  if(trace && !trace.length)trace.push(from);
   if (turnY === null && (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5)) {
     context.lineTo(to.x,to.y);
   } else if (turnY === null) {
     const dx = to.x - from.x;
     const pull = dx > 0 ? Math.min(dx, Math.max(38, dx * .5)) : 38;
     context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
+    if(trace){
+      const samples=Math.min(64,Math.max(8,Math.ceil(Math.hypot(dx,to.y-from.y)/28)));
+      for(let i=1;i<samples;i++){
+        const t=i/samples,u=1-t;
+        trace.push({x:from.x+3*u*u*t*pull+3*u*t*t*(dx-pull)+t*t*t*dx,
+                    y:from.y+(to.y-from.y)*t*t*(3-2*t)});
+      }
+    }
   } else {
     const right = from.x + 19;
     const left = to.x - 19;
+    if(trace)trace.push({x:right,y:from.y},{x:right,y:turnY},{x:left,y:turnY},{x:left,y:to.y});
     context.lineTo(right, from.y);
     context.lineTo(right, turnY);
     context.lineTo(left, turnY);
     context.lineTo(left, to.y);
     context.lineTo(to.x, to.y);
   }
+  if(trace)trace.push(to);
   context.stroke();
   context.setLineDash([]);
 }
@@ -276,7 +289,7 @@ function drawEdges() {
         const x=p.x+(i?-17:17);
         place(h,{x,y:p.y+dy});
         if(dy){
-          context.strokeStyle=ports[edge.sourceOutput][1];
+          context.strokeStyle=edge.color;
           context.lineWidth=1.5;
           context.beginPath();context.moveTo(p.x,p.y);context.lineTo(x,p.y+dy);context.stroke();
         }
@@ -285,10 +298,11 @@ function drawEdges() {
     const path=[wire?.edge===edge && wire.side==='output'?wire.point:origin,...edge.points,
       wire?.edge===edge && wire.side==='input'?wire.point:target];
     const mids=[];
+    edge.trace=[];
     for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i];
       const turn=edge.points.length?null:turnY;
-      curve(context,a,b,edge.invalid?'#ea9691':ports[edge.sourceOutput][1],from.bypass||edge.invalid||wire?.edge===edge,wire?.edge===edge?null:turn);
+      curve(context,a,b,edge.color,from.bypass||edge.invalid||wire?.edge===edge,wire?.edge===edge?null:turn,edge.trace);
       const mid={x:(a.x+b.x)/2,y:turn??(a.y+b.y)/2};
       mids.push(mid);
       if(shaping?.edge!==edge){
@@ -296,6 +310,7 @@ function drawEdges() {
         if(edge.handles?.[i-1])place(edge.handles[i-1],b);
       }
     }
+    placeBadge(edge,heights);
     const remove = document.getElementById('edge-' + edge.id);
     if (remove) {
       const x=mids[0].x+15, y=mids[0].y;
@@ -517,7 +532,7 @@ function updateStatus() {
   check.textContent = errors ? errors+' to fix' : setup ? setup+' to set up' : items.length ? items.length+' to review' : 'Connections valid';
   check.dataset.quality = errors ? 'error' : items.length ? 'warning' : '';
   checklist.replaceChildren();
-  checklist.append(element('p','check-summary',nodes.length+' steps · '+model.workflow.links.length+' connections'));
+  checklist.append(element('p','check-summary',nodes.length+' steps · '+model.displayLinks.length+' connections'));
   for(const item of items){
     const row=element('button','check-row');
     row.dataset.level=item.level;
@@ -535,13 +550,201 @@ function updateStatus() {
     checklist.append(element('p','check-note','Interactive Analysis will wait for you to choose plots after the run.'));
 }
 // The socket stays available for fan-out. Each existing connection has its own two grips.
+// Keep links, port indicators and the inspector on the same measurement snapshot.
+function stepStats(n) {
+  if(testView())return model.trial.metrics?.[n.id];
+  return model.run?.metrics?.[n.id] || model.historicalMetrics?.[n.id];
+}
+function outputInfo(n,kind,channels=[]){
+  const stats=stepStats(n);
+  const source=testView()?'Test copy':model.earlierRun?'Previous run':
+    model.historical?'Saved run':model.historicalMetrics?'Last saved run':'Run output';
+  const lines=dataLines(n.activeOutputs,stats,kind,channels);
+  const notes=[];
+  if(n.bypass)notes.push('Bypassed · matching inputs only');
+  if(n.missing)notes.push('Extension unavailable');
+  if(kind==='DATA' && n.outputKinds.includes('MEASUREMENTS') && !n.activeOutputs.includes('MEASUREMENTS'))
+    notes.push('Measurement output inactive');
+  if(kind==='DATA' && stats?.objectImages!=null && stats.objectImages!==stats.images)
+    notes.push(quantity(stats.objectImages)+' fields with object coverage');
+  if(channels.length)notes.push('Route · '+channels.map(c=>inspectLabels[c]).join(' + '));
+  return {title:kind==='DATA'?'Available data':'Results',lines,notes,
+    context:n.label+' · '+n.id, status:stats?source:'Before run · output types'};
+}
+function linkInfo(edge) {
+  const n=nodes.find(n=>n.id===edge.source),target=nodes.find(n=>n.id===edge.target);
+  const info=outputInfo(n,edge.kind,edge.channels);
+  info.context=n.id+' → '+target.id;
+  if(edge.kind==='DATA' && target.requiredMeasurement){
+    info.notes.push('Filter needs '+target.requiredMeasurement);
+    const missing=stepStats(target)?.missingMeasurementValues;
+    if(missing)info.notes.push(quantity(missing)+' skipped · value missing or non-finite');
+  }
+  if(edge.invalid)info.notes.push('Unavailable route · check step settings');
+  return info;
+}
+function portInfo(n,side,kind) {
+  if (side==='output')return outputInfo(n,kind);
+  const incoming=model.displayLinks.filter(l=>l.target===n.id && l.kind===kind);
+  if(incoming.length===1)return linkInfo(incoming[0]);
+  const types=n.inputKinds.filter(t=>visualType(t)===kind);
+  const notes=[];
+  if(n.requiredMeasurement && kind==='DATA')notes.push('Filter needs '+n.requiredMeasurement);
+  if(incoming.length>1){
+    const sources=incoming.map(l=>nodes.find(s=>s.id===l.source));
+    const actual=[...new Set(incoming.flatMap(l=>linkInfo(l).lines.map(row=>row[0])))];
+    notes.push('Inspect each source for counts. Shared images are processed once.');
+    return {title:'Connected inputs',context:n.label+' · '+n.id,lines:actual.map(t=>[t,ports[t][0]]),
+      notes,status:sources.map(s=>s.id).join(', ')};
+  }
+  return {title:kind==='DATA'?'Data input':'Results input',context:n.label+' · '+n.id,
+    lines:types.map(t=>[t,ports[t][0]]),notes,status:types.length>1?'Accepts any compatible route':'Required type'};
+}
+function indicators(types) {
+  const marks=element('span','data-marks');
+  marks.setAttribute('aria-hidden','true');
+  for(const type of types){
+    const dot=element('i');dot.dataset.type=type;
+    marks.append(dot);
+  }
+  return marks;
+}
+function infoText(info){
+  return [info.title,info.context,info.status,...info.lines.map(row=>row[1]),...info.notes].join(' · ');
+}
+function infoRows(info) {
+  const box=element('div','data-description');
+  for(const [type,value] of info.lines){
+    const row=element('div','data-line',value);
+    row.dataset.type=type;
+    box.append(row);
+  }
+  for(const text of info.notes)box.append(element('div','data-detail',text));
+  return box;
+}
+
+const bubble=element('div','data-tooltip');
+bubble.setAttribute('role','tooltip');
+bubble.id='connection-tooltip';
+bubble.hidden=true;
+document.body.append(bubble);
+let tipOwner=null;
+function hideDataTip(){
+  tipOwner=null;
+  bubble.hidden=true;
+}
+function showDataTip(owner,x,y) {
+  if(wire||drag||shaping||pan||!owner?.describe)return hideDataTip();
+  if(tipOwner!==owner){
+    const info=owner.describe();
+    bubble.replaceChildren(element('strong','',info.title),element('div','data-context',info.context),
+      element('div','data-status',info.status),infoRows(info));
+    bubble.hidden=false;
+    tipOwner=owner;
+  }
+  const w=bubble.offsetWidth,h=bubble.offsetHeight;
+  bubble.style.left=Math.max(6, x+w+20>window.innerWidth ? x-w-14 : x+14)+'px';
+  bubble.style.top=Math.max(6,Math.min(window.innerHeight-h-6,y+14))+'px';
+}
+function describeElement(el,describe) {
+  el.describe=describe;
+  el.addEventListener('pointerenter',e=>showDataTip(el,e.clientX,e.clientY));
+  el.addEventListener('pointerleave',hideDataTip);
+  el.addEventListener('focusin',()=>{
+    const r=el.getBoundingClientRect();
+    showDataTip(el,r.left+r.width/2,r.top+r.height/2);
+  });
+  el.addEventListener('focusout',hideDataTip);
+}
+viewport.addEventListener('pointerdown',hideDataTip,true);
+viewport.addEventListener('scroll',hideDataTip);
+window.addEventListener('blur',hideDataTip);
+document.addEventListener('keydown',e=>{if(e.key==='Escape')hideDataTip();});
+function updateDataMarks(){
+  for(const el of board.querySelectorAll('.port')){
+    const hit=el.querySelector('.socket'),n=nodes.find(n=>n.id===hit.dataset.step);
+    const info=portInfo(n,hit.dataset.side,hit.dataset.port);
+    const types=hit.dataset.port==='RESULTS'?[]:[...new Set(info.lines.map(r=>r[0]))];
+    if(el.dataset.types!==types.join(' ')){
+      el.dataset.types=types.join(' ');
+      el.querySelector('.data-marks').replaceWith(indicators(types));
+    }
+    hit.setAttribute('aria-label',infoText(info));
+  }
+  for(const edge of edges){
+    const info=linkInfo(edge);
+    const types=[...new Set(info.lines.map(r=>r[0]))];
+    if(edge.badge.dataset.types!==types.join(' ')){
+      edge.badge.dataset.types=types.join(' ');
+      edge.badge.replaceChildren(indicators(types));
+    }
+    edge.badge.setAttribute('aria-label',infoText(info));
+  }
+  if(tipOwner) {
+    const owner=tipOwner;tipOwner=null;
+    if(owner.isConnected){
+      const info=owner.describe();
+      bubble.replaceChildren(element('strong','',info.title),element('div','data-context',info.context),
+        element('div','data-status',info.status),infoRows(info));
+      tipOwner=owner;
+    }else hideDataTip();
+  }
+}
+
+// Short wires keep the indicators on the sockets. Add a second set along longer wires,
+// clear of the editing grips. Hit testing uses board coordinates at any zoom.
+function placeBadge(edge,heights) {
+  const badge=edge.badge;
+  badge.hidden=true;
+  if(edge.kind==='RESULTS'||edge.invalid||zoom<.55||wire||shaping)return;
+  const path=edge.trace;
+  let length=0;
+  for(let i=1;i<path.length;i++)length+=Math.hypot(path[i].x-path[i-1].x,path[i].y-path[i-1].y);
+  if(length<60)return;
+  let remaining=length*.5;
+  for(let i=1;i<path.length;i++){
+    const a=path[i-1],b=path[i],dx=b.x-a.x,dy=b.y-a.y,len=Math.hypot(dx,dy);
+    if(len<remaining||!len){remaining-=len;continue;}
+    const x=a.x+dx*remaining/len,y=a.y+dy*remaining/len;
+    const pos=Math.abs(dx)>=Math.abs(dy)?{x,y:y-15}:{x:x-21,y};
+    if(pos.x<16||pos.y<10||nodes.some(n=>!n.parentBlock&&pos.x+16>n.x&&pos.x-16<n.x+cardWidth(n)
+         &&pos.y+9>n.y&&pos.y-9<n.y+heights.get(n.id)))return;
+    if(edge.points.some(p=>Math.abs(p.x-pos.x)<21&&Math.abs(p.y-pos.y)<12))return;
+    place(badge,pos);
+    badge.hidden=false;
+    break;
+  }
+}
+function nearConnection(p) {
+  let nearest=null,best=(6/zoom)**2;
+  for(const edge of edges){
+    const path=edge.trace||[];
+    for(let i=1;i<path.length;i++){
+      const a=path[i-1],b=path[i],dx=b.x-a.x,dy=b.y-a.y;
+      const t=Math.max(0,Math.min(1,((p.x-a.x)*dx+(p.y-a.y)*dy)/(dx*dx+dy*dy||1)));
+      const dist=(a.x+t*dx-p.x)**2+(a.y+t*dy-p.y)**2;
+      if(dist<best){best=dist;nearest=edge;}
+    }
+  }
+  return nearest;
+}
+board.addEventListener('pointermove',event=>{
+  if(wire||drag||pan||shaping)return;
+  if(event.target.closest('.port,.wire-badge'))return;
+  const edge=event.target===board?nearConnection(intrinsic(event)):event.target.edge;
+  if(edge)showDataTip(edge.badge,event.clientX,event.clientY);
+  else if(tipOwner)hideDataTip();
+});
+board.addEventListener('pointerleave',hideDataTip);
+
 function endpointGrip(edge,side){
   const output=side==='output', key=output?'source':'target', other=output?'target':'source';
   const peers=edges.filter(e=>e[key]===edge[key] && e.sourceOutput===edge.sourceOutput)
     .sort((a,b)=>nodes.find(n=>n.id===a[other]).y-nodes.find(n=>n.id===b[other]).y);
   const handle=mini('','Drag to change '+(output?'source':'destination')+' · '+edge.source+' → '+edge.target,()=>{},'end-grip '+side);
   handle.offset=(peers.indexOf(edge)-(peers.length-1)/2)*13;
-  handle.style.setProperty('--pin',ports[edge.sourceOutput][1]);
+  handle.style.setProperty('--pin',edge.color);
+  handle.edge=edge;
   handle.dataset.source=edge.source;
   handle.dataset.target=edge.target;
   handle.addEventListener('pointerdown',e=>{
@@ -551,19 +754,30 @@ function endpointGrip(edge,side){
     wire={edge,side,port:edge.sourceOutput,point:intrinsic(e),startX:e.clientX,startY:e.clientY};
     board.dataset.wiring=wire.port;
     board.dataset.reconnect=side;
+    highlightCompatible(side,output?edge.to:edge.from,wire.port);
     message('Move the '+(output?'source':'destination')+' to another '+ports[wire.port][0]+' '+side+' · Drop on empty canvas to disconnect · Esc cancels');
     paint();
   });
   board.append(handle);
   return handle;
 }
+function highlightCompatible(side,other,kind) {
+  for(const socket of board.querySelectorAll('.socket')){
+    if(socket.dataset.side!==side)continue;
+    const owner=nodes.find(n=>n.id===socket.dataset.step);
+    const valid=socket.dataset.port===kind && (side==='input'?accepts(other,owner,kind):accepts(owner,other,kind));
+    socket.classList.toggle('compatible',valid);
+  }
+}
 function beginWire(node,port,point) {
   wire={from:node,port,point};
   board.dataset.wiring = port;
+  highlightCompatible('input',node,port);
   message('Connect ' + ports[port][0].toLowerCase() + ' to an input of the same type.');
   drawEdges();
 }
 function clearWire() {
+  board.querySelectorAll('.compatible').forEach(el=>el.classList.remove('compatible'));
   delete board.dataset.reconnect;
   wire=null;
   delete board.dataset.wiring;
@@ -571,7 +785,12 @@ function clearWire() {
   drawEdges();
 }
 function finishWire(node,port) {
-  if (wire && wire.from !== node && wire.port === port) command('wire',wire.from.id,node.id,port);
+  if (wire?.from && wire.from !== node && wire.port === port) {
+    if(!accepts(wire.from,node,port)){
+      clearWire();message('This step needs a different data type. Check the input tooltip.');return;
+    }
+    command('wire',wire.from.id,node.id,port);
+  }
   else if (wire) { clearWire(); message('Choose an input of the same type on another step.'); return; }
   clearWire();
 }
@@ -585,17 +804,19 @@ function makePort(node,type,side,index) {
   hit.dataset.step=node.id;
   hit.dataset.port=type;
   hit.dataset.side=side;
-  if(side==='output' && !node.activeOutputs?.includes(type)){
+  if(side==='output' && !visiblePorts(node.activeOutputs).includes(type)){
     port.classList.add('inactive');
     hit.title=node.bypass?'Bypassed · no matching input':'Enable this output in Settings';
   }
   if (side==='output' && !node.bypass) hit.addEventListener('pointerdown',event => {
     if (!hit.disabled && event.button===0) { event.preventDefault(); beginWire(node,type,intrinsic(event)); }
   });
-  const paired = node.inputs.OBJECTS && node.outputs.OBJECTS;
-  const label = element('span','port-name',type === 'OBJECTS' && paired ? 'Objects' : name);
-  label.title = name;
-  port.append(...(side==='input' ? [hit,label] : [label,hit]));
+  const label=element('span','port-name',name);
+  port.title='';
+  hit.removeAttribute('title');
+  const contents=[label,indicators([])];
+  port.append(...(side==='input' ? [hit,...contents] : [...contents.reverse(),hit]));
+  describeElement(port,()=>portInfo(node,side,type));
   return port;
 }
 function paint() {
@@ -655,6 +876,7 @@ viewport.addEventListener('pointercancel',()=>{ drag=null; if(wire)clearWire(); 
 document.addEventListener('keydown',event=>{if(event.key==='Escape' && wire) clearWire();});
 
 function draw() {
+  hideDataTip();
   board.replaceChildren(element('canvas','wires'));
   for (const node of nodes) {
     if(node.parentBlock)continue;
@@ -742,6 +964,16 @@ function draw() {
     board.append(card);
   }
   for (const edge of edges) {
+    edge.color=edge.invalid?'#ea9691':ports[edge.channels.length===1 ? edge.channels[0] : edge.kind][1];
+    const badge=element('span','wire-badge');
+    badge.dataset.source=edge.source;
+    badge.dataset.target=edge.target;
+    badge.dataset.kind=edge.kind;
+    badge.setAttribute('role','img');
+    badge.tabIndex=0;
+    describeElement(badge,()=>linkInfo(edge));
+    edge.badge=badge;
+    board.append(badge);
     const drop=button('unlink','Remove '+ports[edge.sourceOutput][0].toLowerCase()+' connection',
       ()=>command('unwire',edge.source,edge.target,edge.sourceOutput),'unlink');
     drop.id='edge-'+edge.id;
@@ -752,6 +984,7 @@ function draw() {
     edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
     for (const handle of [...edge.ends,...edge.handles,...edge.plus])handle.disabled=running();
   }
+  updateDataMarks();
   markPicked();
   updateStatus();
   drawEdges();
@@ -760,6 +993,7 @@ function draw() {
 async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
+  next.displayLinks=visibleLinks(next.workflow.links,next.workflow.editor?.routes);
   if (!model || next.session!==model.session || next.editorVersion!==model.editorVersion) {
     snapGrid.checked=false;
     board.classList.remove('snap-grid-on');
@@ -771,6 +1005,7 @@ async function render(raw) {
   if(model?.key===key) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
+    updateDataMarks();
     markPicked();
     for(const drop of board.querySelectorAll('.unlink,.route,.end-grip'))drop.disabled=running();
     refreshPanels();
@@ -783,20 +1018,25 @@ async function render(raw) {
     const node=new ClassicPreset.Node(kinds[step.kind][0]);
     const {inputs,outputs,...fields}=step;
     Object.assign(node,fields);
-    for(const type of inputs) node.addInput(type,new ClassicPreset.Input(sockets[type],ports[type][0],true));
-    for(const type of outputs) node.addOutput(type,new ClassicPreset.Output(sockets[type],ports[type][0],true));
+    node.inputKinds=inputs;
+    node.outputKinds=outputs;
+    for(const type of visiblePorts(inputs)) node.addInput(type,new ClassicPreset.Input(sockets[type],ports[type][0],true));
+    for(const type of visiblePorts(outputs)) node.addOutput(type,new ClassicPreset.Output(sockets[type],ports[type][0],true));
     await rete.addNode(node);
   }
   const invalidLinks=[];
-  for(const link of next.workflow.links) {
-    const type=link.port || 'IMAGES';
-    const source = rete.getNode(link.source), target = rete.getNode(link.target);
+  for(const link of next.displayLinks) {
+    const type=link.kind;
+    const source=rete.getNode(link.source),target=rete.getNode(link.target);
     if(source.outputs[type] && target.inputs[type]){
       const connection=new ClassicPreset.Connection(source,type,target,type);
-      connection.invalid=!source.activeOutputs?.includes(type) || (target.kind==='OMERO_RESULTS' && source.kind!=='ANALYSIS');
+      connection.channels=link.channels;
+      connection.kind=type;
+      connection.points=link.points;
+      connection.invalid=link.channels.some(c=>!source.activeOutputs.includes(c)||!target.inputKinds.includes(c))
+        || (target.kind==='OMERO_RESULTS' && source.kind!=='ANALYSIS');
       await rete.addConnection(connection);
-    }
-    else invalidLinks.push({id:'legacy-'+invalidLinks.length,source:source.id,target:target.id,sourceOutput:type,targetInput:type,invalid:true});
+    }else invalidLinks.push({...link,id:'legacy-'+invalidLinks.length,sourceOutput:type,targetInput:type,invalid:true});
   }
   if(version!==revision)return;
   wire=null;
@@ -894,7 +1134,7 @@ function foldNodes(){
   }
   for(const e of edges){
     e.from=byId.get(e.source);e.to=byId.get(e.target);
-    e.points=(model.workflow.editor?.routes?.[routeKey(e)]||[]).map(p=>({...p}));
+    e.points=e.points.map(p=>({...p}));
   }
   edges=edges.filter(e=>(e.from.parentBlock||e.from)!==(e.to.parentBlock||e.to));
   for (const id of picked)if(!byId.has(id)||byId.get(id).bypass)picked.delete(id);
@@ -905,13 +1145,13 @@ function foldedPorts(card,n,side){
     for(const type of Object.keys(side==='input'?child.inputs:child.outputs)){
       const participates=edges.some(e=>side==='input'?e.target===child.id&&e.targetInput===type:e.source===child.id&&e.sourceOutput===type);
       const internal=model.workflow.links.some(l=>n.group.members.includes(l.source)&&n.group.members.includes(l.target)
-        && (side==='input'?l.target:l.source)===child.id && (l.port||'IMAGES')===type);
+        && (side==='input'?l.target:l.source)===child.id && visualType(l.port)===type);
       if(internal&&!participates)continue;
       const p=makePort(child,type,side,index++);
       if(child.bypass)p.classList.add('locked');
       const label=p.querySelector('.port-name');
-      label.textContent=child.label.replace(/^CI /,'')+' · '+(type==='OBJECTS'?'Objects':ports[type][0]);
-      label.title=child.id+' · '+ports[type][0];card.append(p);
+      label.textContent=child.label.replace(/^CI /,'')+' · '+ports[type][0];
+      label.setAttribute('aria-label',child.id+' · '+ports[type][0]);card.append(p);
     }
   }
   return index;
@@ -1061,7 +1301,8 @@ function addControls(card,n){
 }
 function routePin(e,index,insert){
   const pin=mini('',insert?'Drag to add a routing point':'Drag to move · double-click to remove',()=>{},'route '+(insert?'new-point':'point'));
-  pin.style.setProperty('--pin',ports[e.sourceOutput][1]);
+  pin.edge=e;
+  pin.style.setProperty('--pin',e.color);
   pin.addEventListener('pointerdown',ev=>{
     if(running()||ev.button!==0)return;
     ev.preventDefault();pin.setPointerCapture(ev.pointerId);
@@ -1168,7 +1409,7 @@ tabs.forEach((tab,i)=>{
   tab.setAttribute('aria-label',tab.textContent);
   tab.addEventListener('click',()=>panelTo(tab.dataset.panel));
 });
-const inspectLabels={IMAGES:'Images',MEASUREMENTS:'Measurements',OBJECTS:'Objects',RESULTS:'Results'};
+const inspectLabels={DATA:'Data',IMAGES:'Images',MEASUREMENTS:'Measurements',OBJECTS:'Objects',RESULTS:'Results'};
 function titleBox(text){return element('h3','side-title',text);}
 function action(text,fn,primary=false){
   const item=element('button',primary?'mini primary':'mini',text);
@@ -1257,7 +1498,7 @@ function inspect(){
   const target=ui('inspector'), n=nodes.find(x=>x.id===model.selection);
   const state=runView();
   const metrics=state?.metrics||model.historicalMetrics||{};
-  const stamp=JSON.stringify([model.selection,model.key,model.inspector,state?.steps?.[model.selection],state?.state,model.imageCount,metrics,model.auditing,model.audit?.exports]);
+  const stamp=JSON.stringify([model.selection,model.key,model.inspector,model.earlierRun,state?.steps?.[model.selection],state?.state,model.imageCount,metrics,model.auditing,model.audit?.exports]);
   if(lastInspector===stamp)return;
   lastInspector=stamp;target.replaceChildren();
   if(!n){target.append(titleBox('Inspector'),element('p','','Select a step on the canvas to review its settings and connections.'));return;}
@@ -1279,31 +1520,29 @@ function inspect(){
   if(n.kind==='EXPORT')exportPlan(target,n);
   timingPanel(target,metrics[n.id]);
   for(const problem of n.issues)target.append(element('p','check-note',problem.message));
+  if(metrics[n.id]?.missingMeasurementValues){
+    target.append(element('p','check-note',quantity(metrics[n.id].missingMeasurementValues)+
+      ' objects skipped · missing or non-finite '+(n.requiredMeasurement||'measurement')));
+  }
   for(const output of [false,true]){
     target.append(titleBox(output?'Outputs':'Inputs'));
-    const ports=output?n.outputs:n.inputs;
-    if(!Object.keys(ports).length)target.append(element('p','',output?'End of this branch':'Workflow source'));
-    for(const kind of Object.keys(ports)){
-      const links=model.workflow.links.filter(l=>(output?l.source:l.target)===n.id && (l.port||'IMAGES')===kind);
+    const sockets=output?n.outputs:n.inputs;
+    if(!Object.keys(sockets).length)target.append(element('p','',output?'End of this branch':'Workflow source'));
+    for(const kind of Object.keys(sockets)){
+      const links=model.displayLinks.filter(l=>(output?l.source:l.target)===n.id && l.kind===kind);
       const label=element('div','link-row');
       label.dataset.type=kind;
       label.append(element('b','',inspectLabels[kind]));
       const list=element('div');
-      if(!links.length)list.textContent=output&&!n.activeOutputs?.includes(kind)?'Inactive':'—';
+      if(!links.length)list.textContent=output&&!visiblePorts(n.activeOutputs).includes(kind)?'Inactive':'—';
       for(const l of links){
         const id=output?l.target:l.source;
         const dest=nodes.find(v=>v.id===id);
         list.append(action(dest.label+' · '+dest.id,()=>locate(dest)));
-        const counts=metrics[l.source];
-        if(counts){
-          const imgs=kind==='OBJECTS'?(counts.objectImages??counts.images):counts.images;
-          const values=kind==='RESULTS'?[counts.results==null?'':quantity(counts.results)+' result files']:
-            [imgs==null?'':quantity(imgs)+(imgs===1?' image':' images'),kind!=='IMAGES'&&counts.objects!=null?quantity(counts.objects)+' objects':'',
-             kind==='MEASUREMENTS'&&counts.columns!=null?quantity(counts.columns)+' columns':''];
-          const delta=metrics[l.target]?.otherBranches?.[l.source];
-          if(delta)values.push(quantity(delta)+' more via other inputs');
-          list.append(element('div','route-count',values.filter(Boolean).join(' · ')));
-        }
+        const info=linkInfo(l);
+        list.append(element('div','data-status',info.status),infoRows(info));
+        const delta=metrics[l.target]?.otherBranches?.[l.source];
+        if(delta)list.append(element('div','route-count',quantity(delta)+' more via other inputs'));
       }
       label.append(list);target.append(label);
     }

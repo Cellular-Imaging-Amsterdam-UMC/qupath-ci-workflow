@@ -163,7 +163,7 @@ try {
     def reconnect={String start,String end,String side,String target->
         js("""setTimeout(()=>{
             const b=document.querySelector('.end-grip.${side}[data-source=${start}][data-target=${end}]');
-            const port=document.querySelector('[data-node=${target}] .${side}[data-type=IMAGES] .socket');
+            const port=document.querySelector('[data-node=${target}] .${side}[data-type=DATA] .socket');
             if(!b||!port)return;
             port.scrollIntoView({block:'center',inline:'center'});
             const r=port.getBoundingClientRect();

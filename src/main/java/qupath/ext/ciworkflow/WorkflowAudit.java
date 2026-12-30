@@ -298,6 +298,11 @@ final class WorkflowAudit {
                 if(cfg.get("channel").getAsInt()>channels.size())issues.add(new Finding("error",id,"Tracking channel is missing."));
                 if(!clock)issues.add(new Finding("warning",id,"No validated time axis. Speed is per frame."));
             }
+            case FILTER_OBJECTS -> {
+                var field=text(cfg,"measurement");
+                if(DataConnections.needsMeasurement(step) && !field.isBlank() && (!p.original || !names.contains(field)))
+                    issues.add(new Finding("note",id,"Confirm this measurement after upstream processing · "+field));
+            }
             case INTERACTIVE_ANALYSIS -> {
                 if(cfg.get("plots") instanceof JsonArray plots)for(var item:plots){
                     var plot=item.getAsJsonObject();

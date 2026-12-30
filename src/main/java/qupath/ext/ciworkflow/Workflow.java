@@ -306,6 +306,12 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 }
                 if (segmented.contains(link.source())) segmented.add(id);
             }
+            if (!step.bypass() && DataConnections.needsMeasurement(step) && !input.isEmpty()
+                    && input.stream().noneMatch(l -> ports.get(l.source()).contains(Port.MEASUREMENTS))
+                    && input.stream().noneMatch(l -> l.port()==Port.MEASUREMENTS)) {
+                nodeIssues.add(new Issue("warning", "Check that the filter measurement exists on the routed objects. "
+                        + "No connected source declares active measurements."));
+            }
             if (step.kind() == Kind.COMPARE_SEGMENTATIONS && (input.size()!=2 ||
                     input.stream().anyMatch(edge -> edge.port()!=Port.OBJECTS || step(edge.source()).bypass()
                             || !Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.WATERSHED).contains(step(edge.source()).kind()))))

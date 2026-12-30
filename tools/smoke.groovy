@@ -342,6 +342,23 @@ try {
     assert !snapshot().workflow.steps.find { it.id == 'analysis' }.issues.any { it.level=='error' }
     connectSockets('segment', 'analysis', 'MEASUREMENTS')
     connectSockets('analysis', saveStep, 'RESULTS')
+    waitFor('bundled data route') { onFx {
+        graph.engine.executeScript("""
+            document.querySelectorAll('[data-node=segment] .output[data-type=DATA]').length===1 &&
+            document.querySelectorAll('[data-node=analysis] .input[data-type=DATA]').length===1 &&
+            document.querySelectorAll('[data-node=analysis] .input[data-type=RESULTS]').length===1 &&
+            document.querySelectorAll('.wire-badge[data-source=segment][data-target=analysis]').length===1
+        """)
+    } }
+    sendCommand(['unwire','segment','analysis','DATA'])
+    waitFor('disconnect all underlying channels') {
+        !snapshot().workflow.links.any {it.source=='segment' && it.target=='analysis'}
+    }
+    sendCommand(['undo'])
+    waitFor('restore typed links in one edit') {
+        snapshot().workflow.links.count {it.source=='segment' && it.target=='analysis'}==2
+    }
+    println 'WORKFLOW_DATA_PORTS_OK'
     Platform.runLater { window.scene.root.lookupAll('.button').find { it.text == 'New' }.fire() }
     def discardGraph = nativeWindow('Unsaved workflow')
     onFx {
@@ -540,6 +557,22 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         assert new String(zip.getInputStream(zip.getEntry('text.txt')).readAllBytes()).contains('AGGREGATE_TWO_IMAGES_TWO_SEGMENTATIONS')
         assert zip.getEntry('input/detections.csv')
     }
+    assert finish.metrics.segment.detections>0
+    assert finish.metrics.segment.annotations>0
+    assert finish.metrics.segment.measurementColumns>0
+    waitFor('measurement indicators') { onFx {
+        graph.engine.executeScript("document.querySelectorAll('[data-node=segment] .output .data-marks i').length===3")
+    } }
+    onFx { graph.engine.executeScript("""
+      (() => {
+        const port=document.querySelector('[data-node=segment] .port.output');
+        port.dispatchEvent(new PointerEvent('pointerenter',{clientX:480,clientY:120}));
+        return true;
+      })()
+    """) }
+    def tooltipText=onFx{graph.engine.executeScript("document.querySelector('#connection-tooltip').innerText")}
+    assert tooltipText.contains('detections') && tooltipText.contains('measurement columns') : tooltipText
+    println 'WORKFLOW_DATA_TOOLTIP_OK'
     println 'WORKFLOW_BATCH_AND_MCP_OK'
     def runFolder = Path.of(finish.output)
     assert runFolder.parent == projectFolder.resolve('ci-workflows/integration/runs')

@@ -61,6 +61,7 @@ final class AnimationRecord {
 
     private static Layer layer(ProjectImageEntry<BufferedImage> entry,Step step,boolean countsOnly) throws IOException {
         var hierarchy=entry.readHierarchy();
+        RunStats.hierarchyObserved();
         var classes=new TreeMap<String,Integer>();
         var stats=new LinkedHashMap<String,DoubleSummaryStatistics>();
         if (step.kind() == Kind.EXTRA_MEASUREMENTS && !step.bypass() && !countsOnly) {
@@ -80,6 +81,7 @@ final class AnimationRecord {
         for(var obj:hierarchy.getFlattenedObjectList(null)){
             var roi=obj.getROI();
             if(roi==null||roi.isEmpty())continue;
+            RunStats.observe(obj);
             if(step.kind()==Kind.SEGMENTATION && !step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
             if(step.kind()==Kind.PIXELS && obj.isDetection()!=(step.settings().has("detections")
                     && step.settings().get("detections").getAsBoolean()))continue;
@@ -152,10 +154,14 @@ final class AnimationRecord {
     }
 
     private static void countLinkedObjects(Step step,ProjectImageEntry<BufferedImage> entry)throws IOException{
-        if((step.kind()==Kind.TRACKASTRA || step.importsHcsCells()) && entry.hasImageData()){
-            for(var obj:entry.readHierarchy().getFlattenedObjectList(null))
-                if(step.kind()!=Kind.TRACKASTRA || obj.isDetection() && obj.getMeasurementList().containsKey("Tracking: Track ID"))
-                    RunStats.count(obj);
+        if((step.kind()==Kind.TRACKASTRA || step.importsHcsCells() || step.kind()==Kind.INPUT) && entry.hasImageData()){
+            var hierarchy=entry.readHierarchy();
+            RunStats.hierarchyObserved();
+            for(var obj:hierarchy.getFlattenedObjectList(null)) {
+                if(obj.hasROI() && !obj.getROI().isEmpty()) RunStats.observe(obj);
+                if(step.importsHcsCells() || step.kind()==Kind.TRACKASTRA && obj.isDetection()
+                        && obj.getMeasurementList().containsKey("Tracking: Track ID")) RunStats.count(obj);
+            }
         }
     }
 

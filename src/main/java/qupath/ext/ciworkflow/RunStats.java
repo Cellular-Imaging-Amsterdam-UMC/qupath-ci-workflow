@@ -14,6 +14,9 @@ final class RunStats {
     private final Map<String,JsonObject> steps=new java.util.concurrent.ConcurrentHashMap<>();
     private final Map<String,Set<String>> seen=new HashMap<>();
     private final Set<String> columns=new HashSet<>();
+    private final Set<String> dataColumns=new HashSet<>();
+    private long annotations, detections, missingValues;
+    private boolean observed;
     private long start,adapterStart,objects;
     private double read,measure,write,adapter;
     private String current;
@@ -34,6 +37,9 @@ final class RunStats {
         ACTIVE.set(this);
         start=System.nanoTime();current=s.id();row=new JsonObject();columns.clear();
         read=measure=write=adapter=0;objects=0;adapterStart=0;
+        annotations=detections=missingValues=0;
+        observed=false;
+        dataColumns.clear();
     }
     void beginAdapter(){adapterStart=System.nanoTime();}
     void endAdapter(){if(adapterStart!=0){adapter=(System.nanoTime()-adapterStart)/1e9;adapterStart=0;}}
@@ -50,6 +56,27 @@ final class RunStats {
         current=null;ACTIVE.remove();
     }
     JsonObject snapshot(){return JSON.toJsonTree(steps).getAsJsonObject();}
+    // Collect the hierarchy before the renderer filters it to step-specific outlines.
+    // These are entry totals, not the number of objects created by the current step.
+    static void hierarchyObserved() {
+        var stats=ACTIVE.get();
+        if(stats!=null)stats.observed=true;
+    }
+
+    static void observe(PathObject object) {
+        var stats=ACTIVE.get();
+        if(stats==null)return;
+        if(object.isAnnotation())stats.annotations++;
+        else if(object.isDetection())stats.detections++;
+        else return;
+        stats.dataColumns.addAll(object.getMeasurementList().getNames());
+    }
+
+    static void missingMeasurement() {
+        var stats=ACTIVE.get();
+        if(stats!=null)stats.missingValues++;
+    }
+
     static void count(PathObject object){
         var stats=ACTIVE.get();
         if(stats==null||object.getROI()==null)return;
@@ -62,6 +89,12 @@ final class RunStats {
         for(var e:outputs)ids.add(e.getID());
         seen.put(step.id(),ids);
         number("images",ids.size());
+        if (observed) {
+            number("annotations",annotations);
+            number("detections",detections);
+            number("measurementColumns",dataColumns.size());
+        }
+        if (missingValues>0) number("missingMeasurementValues", missingValues);
         if(!step.bypass() && (AnimationRecord.hasLayer(step)||step.kind()==Kind.TRACKASTRA||step.importsHcsCells())){
             number("objects",objects);number("columns",columns.size());
         }

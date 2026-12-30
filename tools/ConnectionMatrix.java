@@ -86,8 +86,64 @@ public class ConnectionMatrix {
         System.out.println("RETENTION_DEFAULTS_OK");
     }
 
+    static void dataConnections() {
+        var source=sample(Kind.INPUT,"source");
+        var segment=sample(Kind.SEGMENTATION,"segment");
+        var pixels=sample(Kind.PIXELS,"regions");
+        var filter=sample(Kind.FILTER_OBJECTS,"filter");
+        filter.settings().addProperty("valueSource","MEASUREMENT");
+        filter.settings().addProperty("measurement","Blue: Max");
+        var report=sample(Kind.ANALYSIS,"report");
+        var inputs=List.of(new Link("source","segment"),new Link("source","regions"));
+        var graph=new Workflow(1,List.of(source,segment,pixels,filter,report),inputs);
+        graph=DataConnections.connect(graph,"segment","filter",null,null);
+        graph=DataConnections.connect(graph,"regions","filter",null,null);
+        graph=DataConnections.connect(graph,"filter","report",null,null);
+        require(graph.links().stream().filter(l->l.target().equals("filter"))
+                .allMatch(l->l.port()==Port.MEASUREMENTS),"filter needs a measurement");
+        require(graph.order().size()==5,"the joined input is executable");
+        var original=graph;
+        expectInvalid(()->DataConnections.connect(original,"segment","filter",null,null));
+        expectInvalid(()->DataConnections.connect(original,"segment","source",null,null));
+        var routed=new Link("segment","filter",Port.OBJECTS);
+        var links=new ArrayList<>(graph.links());
+        links.add(routed);
+        var bends=List.of(new CanvasLayout.Point(218.5,102));
+        var both=new Workflow(1,graph.steps(),links,graph.editor().route(CanvasLayout.key(routed),bends));
+        var copy=JSON.fromJson(JSON.toJson(both),Workflow.class);
+        require(copy.equals(both),"round trip retains typed routes and settings");
+        var moved=DataConnections.connect(copy,"segment","report","segment","filter");
+        require(DataConnections.between(moved,"segment","report").size()==2,"rewire both channels");
+        require(moved.editor().routes().get("segment/report/OBJECTS").equals(bends),"transfer routed geometry");
+        var removed=DataConnections.disconnect(moved,"segment","report");
+        require(DataConnections.between(removed,"segment","report").isEmpty() && removed.editor().routes().isEmpty(),"disconnect both channels");
+        var plate=sample(Kind.HCS_PLATE,"plate");
+        var quality=sample(Kind.HCS_PLATE_QUALITY,"quality");
+        var paired=DataConnections.connect(new Workflow(1,List.of(plate,quality),List.of()),"plate","quality",null,null);
+        require(paired.links().stream().map(Link::port).toList().equals(List.of(Port.IMAGES,Port.OBJECTS)),
+                "plate quality retains all fields and label coverage");
+        var measurementsOff=sample(Kind.SEGMENTATION,"segment");
+        measurementsOff.settings().addProperty("measurements",false);
+        var offGraph=new Workflow(1,List.of(source,measurementsOff,filter),List.of(inputs.getFirst()));
+        var invalid=DataConnections.connect(offGraph,"segment","filter",null,null);
+        require(invalid.issues().get("filter").stream().anyMatch(i->i.level().equals("error")),"inactive measurements must be reported");
+        for (var from : Kind.values()) for(var to : Kind.values()){
+            var a=sample(from,"a");
+            var b=sample(to,"b");
+            var active=EnumSet.noneOf(Port.class);
+            active.addAll(a.outputs());
+            var common=active.clone();
+            common.retainAll(b.kind().inputs());
+            common.remove(Port.RESULTS);
+            if(common.isEmpty())expectInvalid(()->DataConnections.choose(a,b,active));
+            else require(common.contains(DataConnections.choose(a,b,active)),from+" → "+to+" incorrect Data mapping");
+        }
+        System.out.println("DATA_CONNECTIONS_OK");
+    }
+
     public static void main(String[] args)throws Exception {
         retentionDefaults();
+        dataConnections();
         var specs=new EnumMap<Kind,JsonObject>(Kind.class);
         for(var e:JsonParser.parseString(Files.readString(Path.of(args[0]))).getAsJsonArray()){
             var spec=e.getAsJsonObject();

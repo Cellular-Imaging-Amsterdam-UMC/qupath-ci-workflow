@@ -145,6 +145,7 @@ public final class WorkflowFilterObjects {
             if (settings.hasBounds()) {
                 double value = value(object, settings, calibration);
                 if (!Double.isFinite(value)) {
+                    if(settings.valueSource()==ValueSource.MEASUREMENT) RunStats.missingMeasurement();
                     missing++;
                     continue;
                 }
