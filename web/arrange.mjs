@@ -51,25 +51,44 @@ function pack(grid,rows,gapX,gapY) {
   return placed;
 }
 
-// Direct links use the canvas's cubic curve. Check its vertical span inside each intervening card.
-function blocked(a,b,cards) {
-  const dx=b.x-a.x;
-  if (dx<=0) return true;
-  const pull=Math.min(dx,Math.max(38,dx/2));
+// Keep collision checks and the canvas on the same curve. On a forward curve
+// x and y are monotonic, so only the y interval inside the obstacle matters.
+export const curvePull=dx=>dx>0?Math.min(dx,Math.max(38,dx*.5)):38;
+function hits(a,b,c,margin) {
+  const x0=c.x-margin,x1=c.x+c.w+margin,y0=c.y-margin,y1=c.y+c.h+margin;
+  const dx=b.x-a.x,dy=b.y-a.y;
+  if(Math.max(a.y,b.y)<=y0 || Math.min(a.y,b.y)>=y1)return false;
+  if(Math.abs(dx)<.5 || Math.abs(dy)<.5)return Math.min(a.x,b.x)<x1 && Math.max(a.x,b.x)>x0;
+  const pull=curvePull(dx);
+  // A backwards manual cubic can double back. Its control hull is a safe bound.
+  if(dx<0)return a.x+pull>x0 && b.x-pull<x1;
+  if(a.x>=x1 || b.x<=x0)return false;
   function yAt(x) {
+    if(x<=a.x)return a.y;
+    if(x>=b.x)return b.y;
     let lo=0,hi=1;
-    for(let i=0;i<16;i++){
+    for(let i=0;i<24;i++){
       const t=(lo+hi)/2, u=1-t;
       const at=a.x+3*u*u*t*pull+3*u*t*t*(dx-pull)+t*t*t*dx;
       if(at<x)lo=t;else hi=t;
     }
-    return a.y+(b.y-a.y)*hi*hi*(3-2*hi);
+    return a.y+dy*hi*hi*(3-2*hi);
   }
-  return cards.some(c=>{
-    if(c.x>=b.x || c.x+c.w<=a.x)return false;
-    const y1=yAt(c.x-8),y2=yAt(c.x+c.w+8);
-    return Math.max(y1,y2)>c.y-8 && Math.min(y1,y2)<c.y+c.h+8;
-  });
+  const left=yAt(x0),right=yAt(x1);
+  return Math.max(left,right)>y0 && Math.min(left,right)<y1;
+}
+
+export function clearRoute(a,b,points,cards,from,to,margin=1) {
+  if(!points || points.length>20 || (points[0]??b).x<=a.x || (points.at(-1)??a).x>=b.x)return false;
+  const path=[a,...points,b];
+  for(let i=1;i<path.length;i++){
+    for(const c of cards){
+      // The first and last segment touch their own card at the socket only.
+      if((i===1 && c.id===from) || (i===path.length-1 && c.id===to))continue;
+      if(hits(path[i-1],path[i],c,margin))return false;
+    }
+  }
+  return true;
 }
 
 // Use free gutters around cards. Never carry hand-placed routing points into a fresh arrangement.
@@ -101,23 +120,48 @@ export function snap(value,minimum=0,maximum=8000) {
     Math.min(Math.floor(maximum/gridStep)*gridStep,Math.round(value/gridStep)*gridStep));
 }
 
+// Snap the edge under the pointer. Height includes wrapped text and chrome;
+// only the extra space below it is stored in the workflow.
+export function resizeBox({x,y,width,extra,height},dir,dx,dy,grid,baseAtWidth) {
+  const clamp=(v,min,max)=>Math.min(max,Math.max(min,v));
+  const edge=(v,min,max)=>{
+    if(grid && Math.ceil(min/gridStep)<=Math.floor(max/gridStep))return snap(v,min,max);
+    return clamp(v,min,max);
+  };
+  const right=x+width, bottom=y+height;
+  let left=x,top=y;
+  if(dir.includes('w')){
+    left=edge(x+dx,Math.max(0,right-1200),Math.min(8000,right-219));
+    width=Math.round(right-left);
+  }else if(dir.includes('e')){
+    width=Math.round(edge(right+dx,x+219,x+1200)-x);
+  }
+  const base=baseAtWidth(width);
+  if(dir.includes('n')){
+    top=edge(y+dy,Math.max(0,bottom-base-900),Math.max(0,Math.min(8000,bottom-base)));
+    extra=clamp(Math.round(bottom-top-base),0,900);
+  }else if(dir.includes('s')){
+    extra=Math.round(edge(bottom+dy,y+base,y+base+900)-y-base);
+  }
+  return {left,top,width,extra,height:base+extra};
+}
+
 function free(a,b,boxes) {
   const x1=Math.min(a.x,b.x),x2=Math.max(a.x,b.x);
   const y1=Math.min(a.y,b.y),y2=Math.max(a.y,b.y);
   return !boxes.some(r=>x1<r.x+r.w && x2>r.x && y1<r.y+r.h && y2>r.y);
 }
 
-function usable(points,a,b,cards) {
+function usable(points,a,b,cards,from,to,pad) {
   if (!points?.length || points.length>20 || points[0].x<=a.x || points.at(-1).x>=b.x) return false;
-  const path=[a,...points,b];
   return points.every(p=>p.x>=0 && p.x<=9000 && p.y>=0 && p.y<=9000)
-    && path.slice(1).every((p,i)=>free(path[i],p,cards));
+    && clearRoute(a,b,points,cards,from,to,pad);
 }
 
 // Manually positioned cards need not form columns or leave a clear lane across
 // the whole board. Search only the horizontal and vertical lines at their margins.
 // Each breadth-first level adds one bend. Keep the shortest path at equal depth.
-function detour(a,b,cards,pad) {
+function detour(a,b,cards,pad,from,to) {
   const start={x:a.x+pad,y:a.y},end={x:b.x-pad,y:b.y};
   if (end.x<0 || start.x>9000 || !free(a,start,cards) || !free(end,b,cards)) return null;
   const boxes=cards.map(c=>({x:c.x-pad,y:c.y-pad,w:c.w+2*pad,h:c.h+2*pad}));
@@ -155,7 +199,7 @@ function detour(a,b,cards,pad) {
       const points=[];
       for(let node=best;node;node=node.prev)points.unshift(node.point);
       if(!vertical)points.pop(); // The final horizontal segment continues to the socket.
-      if(usable(points,a,b,cards))return points;
+      if(usable(points,a,b,cards,from,to,pad))return points;
     }
     for(const id of next.keys())done.add(id);
     front=next;
@@ -169,16 +213,17 @@ export function routeConnections(cards,links,gap=32) {
   for(const link of links){
     const from=byId.get(link.from),to=byId.get(link.to);
     const a={x:from.right,y:from.y+link.outY},b={x:to.x,y:to.y+link.inY};
-    if(!blocked(a,b,cards)){
+    if(clearRoute(a,b,[],cards,link.from,link.to,8)){
       routes[link.key]=[]; // Explicitly clear any old bends on a direct link.
       continue;
     }
     const candidate=route(a,b,cards,from,to,gap);
-    let path=usable(candidate,a,b,cards)?candidate:null;
-    for(const pad of [16,8,2]){
+    let path=usable(candidate,a,b,cards,link.from,link.to,10)?candidate:null;
+    for(const pad of [16,10,6,3,1]){
       if(path)break;
-      path=detour(a,b,cards,pad);
+      path=detour(a,b,cards,pad,link.from,link.to);
     }
+    if(!path && clearRoute(a,b,[],cards,link.from,link.to))path=[];
     if(path)routes[link.key]=path;
     else unresolved.push(link.key); // Overlapping endpoints: preserve this link's manual route.
   }

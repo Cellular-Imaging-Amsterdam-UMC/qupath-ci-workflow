@@ -1542,6 +1542,15 @@ print("GROOVY_MEASUREMENTS_OK")
     sendCommand(['route','images/denoise/IMAGES',[[x:7000,y:6200]]])
     waitFor('manual routing point') { snapshot().workflow.editor.routes.size()==1 }
     def manualLayout=snapshot().workflow
+    // A bend beyond the input would draw through several cards. It remains saved,
+    // but the editor substitutes a clear direct line until routing is committed.
+    waitFor('unsafe bend detoured') { onFx { graph.engine.executeScript("""
+        (()=>{const edge=document.querySelector('.end-grip[data-source=images][data-target=denoise]').edge;
+        return edge.savedPoints[0]?.x===7000 && !edge.blocked && edge.points.length===0 && edge.trace.length>=2})()
+    """) } }
+    sendCommand(['route','images/denoise/IMAGES',[[x:253,y:108]]])
+    waitFor('safe bend stored') { snapshot().workflow.editor.routes.values().first().first().x==253 }
+    manualLayout=snapshot().workflow
     waitFor('visible manual routing point') { onFx { graph.engine.executeScript("!!document.querySelector('.route.point')") } }
     Platform.runLater { window.scene.lookup('#workflow-auto-arrange').fire() }
     def onlyDialog=nativeWindow('Auto Arrange')

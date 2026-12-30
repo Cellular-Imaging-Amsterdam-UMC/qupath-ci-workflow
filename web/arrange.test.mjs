@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeGraph, sizeFor, routeConnections, snap} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, snap, resizeBox, clearRoute} from './arrange.mjs';
 
 const cards=['image','check','clean','blue','red','measure','plot','save'].map((id,i)=>({
   id,w:[219,219,320,350,460,219,360,219][i],h:i===4?570:200
@@ -102,4 +102,44 @@ test('detour threads a narrow gap and flags covered ports rather than moving a c
   const blocked=routeConnections([input,output,{id:'overlap',x:225,y:230,w:100,h:100}],[link]);
   assert.deepEqual(blocked.unresolved,['wire']);
   assert.ok(!('wire' in blocked.routes));
+});
+
+test('dragged edges snap to the board, preserving the far edge and accounting for wrapping',()=>{
+  const card={x:100,y:120,width:319,extra:50,height:213};
+  const base=w=>w<300?193:163;
+  for(const dir of ['n','ne','e','se','s','sw','w','nw']){
+    for(const delta of [-38,37]){
+      const b=resizeBox(card,dir,delta,delta,true,base);
+      if(dir.includes('n')){assert.equal(b.top%20,0);assert.equal(b.top+b.height,333);}
+      if(dir.includes('s')){assert.equal((b.top+b.height)%20,0);assert.equal(b.top,120);}
+      if(dir.includes('e')){assert.equal((b.left+b.width)%20,0);assert.equal(b.left,100);}
+      if(dir.includes('w')){assert.equal(b.left%20,0);assert.equal(b.left+b.width,419);}
+      assert.equal(b.height,base(b.width)+b.extra);
+      assert.ok(b.width>=219 && b.width<=1200 && b.extra>=0 && b.extra<=900);
+    }
+  }
+  assert.deepEqual(resizeBox(card,'se',5,-9,false,base),{left:100,top:120,width:324,height:204,extra:41});
+  const min=resizeBox(card,'se',-5000,-5000,true,base);
+  assert.equal(min.width,220);
+  assert.equal(min.height,200);
+  const max=resizeBox(card,'se',5000,5000,true,base);
+  assert.equal(max.width,1200);
+  assert.equal(max.height,1060);
+});
+
+test('a taller preview blocks an old bend and a direct curve cannot enter an intervening card',()=>{
+  const source={id:'a',x:20,y:60,w:220,h:200},dest={id:'b',x:820,y:60,w:220,h:200};
+  const preview={id:'plot',x:340,y:20,w:390,h:200};
+  const cards=[source,preview,dest];
+  const link={key:'a/b/DATA',from:'a',to:'b',outY:55,inY:55};
+  const check=points=>clearRoute({x:240,y:115},{x:820,y:115},points,cards,'a','b');
+  assert.equal(check([]),false);
+  const old=[{x:276,y:115},{x:276,y:250},{x:766,y:250},{x:766,y:115}];
+  assert.ok(check(old));
+  preview.h=390;
+  assert.equal(check(old),false);
+  const {routes,unresolved}=routeConnections(cards,[link]);
+  assert.deepEqual(unresolved,[]);
+  assert.ok(check(routes[link.key]));
+  assert.equal(clearRoute({x:240,y:115},{x:820,y:165},[],cards,'a','b'),false);
 });

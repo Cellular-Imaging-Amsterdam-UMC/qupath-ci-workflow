@@ -46,7 +46,7 @@ final class AutoArrangeDialog {
                 count, field("Spacing", spacing), resize,
                 note("Enlarge small previews and minimize cards without a preview. Keep larger previews."),
                 group, note("Group adjacent steps in the same category that share an input or a connection. Existing groups stay intact."),
-                new Separator(), note("Route connections only replaces bends without moving, resizing or grouping cards. Undo restores the previous layout."));
+                new Separator(), note("Route connections only finds clear paths around steps. Positions, sizes and groups stay fixed. Undo restores the previous paths."));
         form.setPrefWidth(420);
         form.setPadding(new Insets(0,4,2,4));
         var pane = dialog.getDialogPane();

@@ -1,5 +1,5 @@
 import { NodeEditor, ClassicPreset } from 'rete';
-import {arrangeGraph, sizeFor, routeConnections, snap} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
 import {visibleLinks, visiblePorts, visualType, dataLines, accepts} from './data-ports.mjs';
 import stepIcons from './step-icons.json';
 
@@ -207,18 +207,18 @@ function pin(pins, node, type, side) {
     x:node.x + (side === 'output' ? width : 0), y:node.y + 54
   };
 }
-function curve(context, from, to, color, dashed, turnY = null, trace=null) {
+function curve(context, from, to, color, dashed, trace=null, maxWidth=16) {
   context.strokeStyle = color;
-  context.lineWidth = Math.max(2, 1.6 / zoom);
+  context.lineWidth = Math.min(maxWidth,Math.max(2, 1.6 / zoom));
   context.setLineDash(dashed ? [5,4] : []);
   context.beginPath();
   context.moveTo(from.x,from.y);
   if(trace && !trace.length)trace.push(from);
-  if (turnY === null && (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5)) {
+  if (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5) {
     context.lineTo(to.x,to.y);
-  } else if (turnY === null) {
+  } else {
     const dx = to.x - from.x;
-    const pull = dx > 0 ? Math.min(dx, Math.max(38, dx * .5)) : 38;
+    const pull = curvePull(dx);
     context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
     if(trace){
       const samples=Math.min(64,Math.max(8,Math.ceil(Math.hypot(dx,to.y-from.y)/28)));
@@ -228,24 +228,80 @@ function curve(context, from, to, color, dashed, turnY = null, trace=null) {
                     y:from.y+(to.y-from.y)*t*t*(3-2*t)});
       }
     }
-  } else {
-    const right = from.x + 19;
-    const left = to.x - 19;
-    if(trace)trace.push({x:right,y:from.y},{x:right,y:turnY},{x:left,y:turnY},{x:left,y:to.y});
-    context.lineTo(right, from.y);
-    context.lineTo(right, turnY);
-    context.lineTo(left, turnY);
-    context.lineTo(left, to.y);
-    context.lineTo(to.x, to.y);
   }
   if(trace)trace.push(to);
   context.stroke();
   context.setLineDash([]);
 }
+// Use the card border, not the inner half pixel of the socket. Keep bends
+// horizontal at fractional zoom and when a warning changes the border width.
+function connectionGeometry(edge,pins) {
+  const from=edge.from.parentBlock||edge.from,to=edge.to.parentBlock||edge.to;
+  return {from:from.id,to:to.id,key:routeKey(edge),
+    outY:Math.round(pin(pins,edge.from,edge.sourceOutput,'output').y-from.y),
+    inY:Math.round(pin(pins,edge.to,edge.targetInput,'input').y-to.y)};
+}
+
+function routeControls(edge) {
+  if(edge.handles?.length===edge.points.length)return;
+  for(const handle of [...(edge.handles||[]),...(edge.plus||[])])handle.remove();
+  edge.handles=edge.points.map((p,i)=>routePin(edge,i,false));
+  edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
+  for (const handle of [...edge.handles,...edge.plus])handle.disabled=running();
+}
+
+// Status text, preview controls and collapsed groups can change the obstacles
+// after routing. Repair the visible path only. Never write on load, zoom or run.
+function visibleRoutes(heights,pins) {
+  const cards=nodes.filter(n=>!n.parentBlock).map(n=>({id:n.id,x:n.x,y:n.y,w:cardWidth(n),h:heights.get(n.id)}));
+  const byId=new Map(cards.map(c=>[c.id,c]));
+  const geometry=JSON.stringify(cards);
+  const retry=[];
+  function prepare(e,link){
+    routeControls(e);
+    // Keep an overview stroke inside a narrow corridor. Check at most once
+    // per change in geometry, even when panning continuously.
+    e.maxWidth=clearRoute(e.origin,e.targetPoint,e.points,cards,link.from,link.to,8)?16:2;
+    // The short forks leading to fan-out grips are also part of the drawing.
+    for(const [i,p] of [e.origin,e.targetPoint].entries()){
+      const grip=e.ends[i],y=p.y+grip.offset;
+      let room=17;
+      for(const c of cards){
+        if(c.id===(i?link.to:link.from) || c.y>Math.max(p.y,y)+1 || c.y+c.h<Math.min(p.y,y)-1)continue;
+        if(i?c.x<p.x:c.x+c.w>p.x)room=Math.min(room,(i?p.x-c.x-c.w:c.x-p.x)-1);
+      }
+      grip.reach=Math.max(0,room);
+    }
+  }
+  for(const e of edges){
+    const link=connectionGeometry(e,pins),from=byId.get(link.from),to=byId.get(link.to);
+    e.origin={x:from.x+from.w,y:from.y+link.outY};
+    e.targetPoint={x:to.x,y:to.y+link.inY};
+    if(shaping?.edge===e || wire?.edge===e)continue;
+    const key=geometry+':'+link.outY+':'+link.inY;
+    if(e.lastGeometry===key)continue;
+    e.lastGeometry=key;
+    e.blocked=false;
+    if(clearRoute(e.origin,e.targetPoint,e.savedPoints,cards,link.from,link.to)){
+      e.points=e.savedPoints.map(p=>({...p}));
+      prepare(e,link);
+    }else retry.push({edge:e,link});
+  }
+  if(retry.length){
+    const {routes}=routeConnections(cards,retry.map(r=>r.link));
+    for(const {edge,link} of retry){
+      edge.blocked=!routes[link.key];
+      edge.points=routes[link.key]||[];
+      prepare(edge,link);
+    }
+  }
+}
+
 function drawEdges() {
   const canvas = board.querySelector('.wires');
   if (!canvas) return;
   const heights = cardHeights();
+  visibleRoutes(heights,pinPositions());
   layoutBounds(heights);
   // Paint only the visible area, even for workflows spanning thousands of pixels.
   const w = viewport.clientWidth + 4;
@@ -265,30 +321,36 @@ function drawEdges() {
   context.setTransform(1, 0, 0, 1, 0, 0);
   context.clearRect(0, 0, pixelW, pixelH);
   context.setTransform(ratio * zoom, 0, 0, ratio * zoom, -left * ratio * zoom, -top * ratio * zoom);
-  const pins = pinPositions();
-  const rowBottoms = new Map();
-  for (const node of nodes) {
-    if(node.parentBlock)continue;
-    rowBottoms.set(node.y, Math.max(rowBottoms.get(node.y) ?? 0, node.y + heights.get(node.id)));
-  }
-  const rows = [...rowBottoms.keys()].sort((a,b) => a - b);
   for (const edge of edges) {
-    const from = nodes.find(n => n.id === edge.source);
-    const to = nodes.find(n => n.id === edge.target);
-    const origin = pin(pins,from,edge.sourceOutput,'output');
-    const target = pin(pins,to,edge.targetInput,'input');
-    // Keep a link that wraps to the left on the next row in the space between the cards.
-    const rowBottom = rowBottoms.get(from.y);
-    const nextRow = rows[rows.indexOf(from.y) + 1];
-    const turnY = target.x < origin.x && to.y === nextRow && nextRow - rowBottom >= 30 && target.x >= 19
-      ? (rowBottom + nextRow) / 2 : null;
+    const {from,origin,targetPoint:target}=edge;
+    const hidden=edge.blocked && wire?.edge!==edge;
+    for(const handle of [...edge.plus,...edge.handles])handle.hidden=hidden;
+    const remove=document.getElementById('edge-'+edge.id);
+    if(remove)remove.hidden=hidden;
+    if(hidden){
+      // An occluded socket has no clear exit. Keep the link selectable
+      // and identify both endpoints instead of drawing through a step.
+      edge.trace=[];
+      edge.badge.hidden=true;
+      for(const [i,p] of [origin,target].entries()){
+        const h=edge.ends[i];
+        h.classList.add('blocked');
+        h.title='No clear path · separate the steps · '+edge.source+' → '+edge.target;
+        place(h,{x:p.x+(i?-17:17),y:p.y+h.offset});
+      }
+      continue;
+    }
     if(edge.ends){
       for(const [i,p] of [origin,target].entries()){
         const h=edge.ends[i];
+        if(h.classList.contains('blocked')){
+          h.classList.remove('blocked');
+          h.title=h.normalTitle;
+        }
         const dy=h.offset;
-        const x=p.x+(i?-17:17);
+        const x=p.x+(i?-h.reach:h.reach);
         place(h,{x,y:p.y+dy});
-        if(dy){
+        if(dy && h.reach){
           context.strokeStyle=edge.color;
           context.lineWidth=1.5;
           context.beginPath();context.moveTo(p.x,p.y);context.lineTo(x,p.y+dy);context.stroke();
@@ -301,9 +363,8 @@ function drawEdges() {
     edge.trace=[];
     for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i];
-      const turn=edge.points.length?null:turnY;
-      curve(context,a,b,edge.color,from.bypass||edge.invalid||wire?.edge===edge,wire?.edge===edge?null:turn,edge.trace);
-      const mid={x:(a.x+b.x)/2,y:turn??(a.y+b.y)/2};
+      curve(context,a,b,edge.color,from.bypass||edge.invalid||wire?.edge===edge,edge.trace,edge.maxWidth);
+      const mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
       mids.push(mid);
       if(shaping?.edge!==edge){
         if(edge.plus?.[i-1])place(edge.plus[i-1],mid);
@@ -311,7 +372,6 @@ function drawEdges() {
       }
     }
     placeBadge(edge,heights);
-    const remove = document.getElementById('edge-' + edge.id);
     if (remove) {
       const x=mids[0].x+15, y=mids[0].y;
       remove.style.left=x+'px'; remove.style.top=y+'px';
@@ -350,18 +410,15 @@ function arrange({detail:options}) {
       const el=elements.get(n.id);
       return {id:n.id,x:n.x,y:n.y,w:el.offsetWidth,h:el.offsetHeight};
     });
-    const connections=edges.map(e=>{
-      const from=e.from.parentBlock||e.from,to=e.to.parentBlock||e.to;
-      return {from:from.id,to:to.id,key:routeKey(e),
-        outY:Math.round(pin(pins,e.from,e.sourceOutput,'output').y-from.y),
-        inY:Math.round(pin(pins,e.to,e.targetInput,'input').y-to.y)};
-    });
+    const connections=edges.map(e=>connectionGeometry(e,pins));
     if (options.routesOnly) {
       const {routes,unresolved}=routeConnections(cards,connections);
       clearWire();
-      command('route-only',routes).then(()=>{
-        if(unresolved.length)message('Kept '+unresolved.length+' blocked route(s). Separate overlapping cards and try again.');
-      });
+      if(unresolved.length){
+        message('No clear route for '+unresolved.map(k=>k.split('/').slice(0,2).join(' → ')).join(', ')+'. Separate the steps and retry. Layout unchanged.');
+        return;
+      }
+      command('route-only',routes);
       return;
     }
     const {positions,routes}=arrangeGraph(cards,connections,{...options,snap:snapGrid.checked},(viewport.offsetWidth-16)/zoom);
@@ -580,6 +637,7 @@ function linkInfo(edge) {
     const missing=stepStats(target)?.missingMeasurementValues;
     if(missing)info.notes.push(quantity(missing)+' skipped · value missing or non-finite');
   }
+  if(edge.blocked)info.notes.push('No clear path · separate the steps to reveal this connection');
   if(edge.invalid)info.notes.push('Unavailable route · check step settings');
   return info;
 }
@@ -745,6 +803,7 @@ function endpointGrip(edge,side){
   handle.offset=(peers.indexOf(edge)-(peers.length-1)/2)*13;
   handle.style.setProperty('--pin',edge.color);
   handle.edge=edge;
+  handle.normalTitle=handle.title;
   handle.dataset.source=edge.source;
   handle.dataset.target=edge.target;
   handle.addEventListener('pointerdown',e=>{
@@ -980,9 +1039,7 @@ function draw() {
     drop.disabled=model.run?.state==='Running';
     board.append(drop);
     edge.ends=['output','input'].map(side=>endpointGrip(edge,side));
-    edge.handles=edge.points.map((p,i)=>routePin(edge,i,false));
-    edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
-    for (const handle of [...edge.ends,...edge.handles,...edge.plus])handle.disabled=running();
+    for(const handle of edge.ends)handle.disabled=running();
   }
   updateDataMarks();
   markPicked();
@@ -1134,7 +1191,8 @@ function foldNodes(){
   }
   for(const e of edges){
     e.from=byId.get(e.source);e.to=byId.get(e.target);
-    e.points=e.points.map(p=>({...p}));
+    e.savedPoints=e.points;
+    e.points=e.savedPoints.map(p=>({...p}));
   }
   edges=edges.filter(e=>(e.from.parentBlock||e.from)!==(e.to.parentBlock||e.to));
   for (const id of picked)if(!byId.has(id)||byId.get(id).bypass)picked.delete(id);
@@ -1286,7 +1344,7 @@ function addControls(card,n){
         if(e.button!==0)return;
         e.preventDefault();e.stopPropagation();
         handle.setPointerCapture(e.pointerId);
-        shaping={dir,box,n,card,x:e.clientX,y:e.clientY,height:card.offsetHeight};
+        shaping={dir,box,n,card,x:e.clientX,y:e.clientY,height:card.offsetHeight,bases:new Map([[box.width,card.offsetHeight-box.extra]])};
         handle.addEventListener('lostpointercapture',cancelShape,{once:true});
       });
     }
@@ -1326,33 +1384,26 @@ function shapeMove(e){
     s.edge.points[s.index]={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
     place(s.pin,s.edge.points[s.index]);
   }else{
-    const west=s.dir.includes('w'), north=s.dir.includes('n');
-    const dw=west?Math.min(-dx,Math.floor(s.n.x)):s.dir.includes('e')?dx:0;
-    const dh=north?Math.min(-dy,Math.floor(s.n.y)):s.dir.includes('s')?dy:0;
-    s.width=Math.max(width,Math.min(1200,s.box.width+dw));
-    s.extra=Math.max(0,Math.min(900,s.box.extra+dh));
-    s.left=s.n.x+(west?s.box.width-s.width:0);
-    s.top=s.n.y+(north?s.box.extra-s.extra:0);
-    if(snapGrid.checked && !running()){
-      // Snap the moving origin, keeping the opposite side fixed and the box within its limits.
-      if(west){
-        const edge=s.n.x+s.box.width;
-        const x=snap(s.left,Math.max(0,edge-1200),Math.min(8000,edge-width));
-        if(x>=0 && edge-x>=width && edge-x<=1200){s.left=x;s.width=Math.round(edge-x);}
+    const measure=w=>{
+      if(!s.bases.has(w)){
+        // A narrower card may wrap status text onto another line.
+        const old=s.card.style.width;
+        s.card.style.width=w+'px';
+        s.bases.set(w,s.card.offsetHeight-s.box.extra);
+        s.card.style.width=old;
       }
-      if(north){
-        const edge=s.n.y+s.box.extra;
-        const y=snap(s.top,Math.max(0,edge-900),Math.min(8000,edge));
-        if(y>=0 && edge-y>=0 && edge-y<=900){s.top=y;s.extra=Math.round(edge-y);}
-      }
-    }
+      return s.bases.get(w);
+    };
+    const next=resizeBox({x:s.n.x,y:s.n.y,...s.box,height:s.height},s.dir,dx,dy,
+      snapGrid.checked && !running(),measure);
+    s.width=next.width;s.extra=next.extra;s.left=next.left;s.top=next.top;
     // Resize an outline only. Resampling a large WebKit texture for every
     // pointer event can stall the renderer on high-DPI displays.
     if(!s.outline){
       s.outline=element('div','size-outline');
       board.append(s.outline);
     }
-    const h=s.height+s.extra-s.box.extra;
+    const h=next.height;
     s.outline.style.transform='translate('+s.left+'px,'+s.top+'px)';
     s.outline.style.width=s.width+'px';
     s.outline.style.height=h+'px';

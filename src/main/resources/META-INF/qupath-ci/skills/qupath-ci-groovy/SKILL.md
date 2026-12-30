@@ -9,10 +9,13 @@ Use kind `GROOVY` with `settings.scriptName` (a descriptive filename ending in
 `.groovy`) and `settings.script` (the complete inline Groovy source in UTF-8,
 up to 512 KiB). The editor can import a local script into the graph.
 
-Connect one or more matching `IMAGES`, `OBJECTS` or `MEASUREMENTS` links.
+Connect Data once from each required upstream branch. Use matching
+`IMAGES`, `OBJECTS` or `MEASUREMENTS` links in workflow JSON and MCP.
+Preserve existing typed links when they share one visible line.
 The step runs once on each distinct routed project image. It uses that
 image's stored image data and object hierarchy. It forwards those same
-project entries on the three data ports after saving each successful image.
+project entries through one Data output after saving each successful image.
+All three typed outputs remain available in the graph.
 Use `OBJECTS` or `MEASUREMENTS` to feed updated classes or measurements
 into CI Analysis.
 

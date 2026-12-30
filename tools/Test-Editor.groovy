@@ -137,6 +137,27 @@ try {
     for(int i=0;i<3;i++){onFx{win.scene.lookup('#workflow-undo').fire()};Thread.sleep(410)}
     assert positionOfPrep()==originalPosition
     println 'SNAP_DRAG_300_OK'
+    click('#snap-grid')
+    def edgeBox={js("""(()=>{
+        const n=document.querySelector('[data-node=prep]');
+        const pos=new DOMMatrix(getComputedStyle(n).transform);
+        return [pos.e,pos.f,pos.e+n.offsetWidth,pos.f+n.offsetHeight].join(',');
+    })()""").split(',').collect{it as int}}
+    for(def dir:['s','e','nw','se','n','w','ne','sw']){
+        for(int delta:[23,-23]){
+            def original=edgeBox()
+            simulate('[data-node=prep] .resize.'+dir,dir.contains('w')?-delta:delta,dir.contains('n')?-delta:delta)
+            def updated=edgeBox()
+            ['w','n','e','s'].eachWithIndex{side,i->
+                if(dir.contains(side)){
+                    assert updated[i]%20==0: "$dir $original -> $updated"
+                    assert updated[i]!=original[i]
+                }else assert updated[i]==original[i]
+            }
+        }
+    }
+    click('#snap-grid')
+    println 'SNAP_RESIZE_EIGHT_HANDLES_OK'
     for(def dir:['n','ne','e','se','s','sw','w','nw']){
         def node="document.querySelector('[data-node=prep]')"
         def width=js(node+".offsetWidth")
@@ -178,8 +199,12 @@ try {
     onFx {win.scene.root.lookup('#workflow-undo').fire()}
     Thread.sleep(600)
     reconnect('src','prep','input','unfinished')
-    assert js("!!document.querySelector('.end-grip[data-source=src][data-target=unfinished]')")
-    assert js("document.querySelectorAll('.route.point').length")==1
+    def rerouted="document.querySelector('.end-grip[data-source=src][data-target=unfinished]').edge"
+    // The old bend remains in the graph. The visible line detours around prep and measure.
+    assert js(rerouted+".savedPoints.length")==1
+    assert js(rerouted+".savedPoints[0].x")==267
+    assert js(rerouted+".points.length")>=2
+    assert !js(rerouted+".blocked")
     onFx {win.scene.root.lookup('#workflow-undo').fire()}
     Thread.sleep(600)
     assert js("!!document.querySelector('.end-grip[data-source=src][data-target=prep]')")

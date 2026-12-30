@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Routing and resizing in CI Workflow 0.1.58
+
+Auto Arrange → Route connections only checks paths against the visible step bounds without moving or resizing steps. A blocked socket is flagged and the operation leaves the layout unchanged. The editor also checks saved curves when the visible geometry changes. A temporary detour does not modify the saved workflow. Enable Snap to grid to align any dragged edge or corner to the 20-unit board grid.
+
 ## Data connections in CI Workflow 0.1.57
 
 Connect Data once between processing cards. The editor picks a compatible typed route.

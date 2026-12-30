@@ -354,3 +354,5 @@ body[data-panel=trial] .preview small{background:#176d64;color:white}
 .link-row .data-description + button{margin-top:8px}
 #board .socket.compatible{box-shadow:0 0 0 3px var(--socket)}
 #board.overview .data-marks{visibility:hidden}
+
+#board .end-grip.blocked{background:var(--warn);outline:2px solid var(--err)}
