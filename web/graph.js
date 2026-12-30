@@ -1,5 +1,6 @@
 import { NodeEditor, ClassicPreset } from 'rete';
-import {arrangeGraph, sizeFor, routeConnections, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
+import {rectangle, inRectangle, translation, shiftPoints} from './selection.mjs';
+import {arrangeGraph, sizeFor, routeConnections, routeVia, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
 import {visibleLinks, visiblePorts, visualType, dataLines, accepts} from './data-ports.mjs';
 import stepIcons from './step-icons.json';
 
@@ -27,10 +28,10 @@ let resizing;
 function scheduleFit(){
   clearTimeout(resizing);
   resizing=setTimeout(()=>{
-    if (autoFit && nodes.length && !drag && !wire && !pan && viewport.clientHeight>0) fitGraph();
+    if (autoFit && nodes.length && !drag && !wire && !pan && !marquee && viewport.clientHeight>0) fitGraph();
   },100);
 }
-let pan = null;
+let pan = null, marquee=null, spaceHeld=false;
 const palette = document.querySelector('#palette');
 const caption = document.querySelector('#caption');
 const kinds = {
@@ -140,7 +141,7 @@ function intrinsic(event) {
   return {x:(event.clientX - bounds.left) / zoom, y:(event.clientY - bounds.top) / zoom};
 }
 function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight / 2) {
-  if (drag || wire?.point || pan) return;
+  if (drag || wire?.point || pan || marquee) return;
   if(shaping)return;
   const previous = zoom;
   zoom = Math.max(minZoom, Math.min(maxZoom, Math.round(value * 1000) / 1000));
@@ -178,15 +179,62 @@ viewport.addEventListener('wheel', event => {
   autoFit=false;
   setZoom(zoom * (event.deltaY < 0 ? 1.12 : 1 / 1.12), event.clientX - bounds.left, event.clientY - bounds.top);
 }, {passive:false});
-viewport.addEventListener('pointerdown', event => {
-  if (event.button !== 0 || ![board, surface].includes(event.target) || wire || drag) return;
-  viewport.setPointerCapture(event.pointerId);
-  pan = {x:event.clientX, y:event.clientY, left:viewport.scrollLeft, top:viewport.scrollTop};
-  viewport.classList.add('panning');
+function typing(event) {
+  return event.target?.isContentEditable || ['INPUT','TEXTAREA','SELECT'].includes(event.target?.tagName);
+}
+function panMode(on){
+  spaceHeld=on;
+  viewport.classList.toggle('can-pan',on);
+}
+document.addEventListener('keydown',e=>{
+  if(e.code==='Space' && !typing(e)){
+    if(!e.target.closest?.('button'))e.preventDefault();
+    panMode(true);
+  }
 });
-viewport.addEventListener('lostpointercapture', () => {
-  pan = null;
+document.addEventListener('keyup',e=>{if(e.code==='Space')panMode(false);});
+function finishCanvas(cancel=false){
+  if(marquee){
+    if(cancel)selectSteps(marquee.keepBefore);
+    marquee.box.remove();
+    marquee=null;
+  }
+  pan=null;
   viewport.classList.remove('panning');
+}
+viewport.addEventListener('pointerdown',event=>{
+  if(!model || wire || drag || shaping || pan || marquee || ![0,1].includes(event.button))return;
+  const background=event.target===board || event.target===surface;
+  const panning=event.button===1 || spaceHeld;
+  if(!background && !panning)return;
+  if(panning && event.target.closest('button,input,select,textarea'))return;
+  event.preventDefault();
+  event.stopPropagation();
+  viewport.setPointerCapture(event.pointerId);
+  if(panning || running() || model.historical){
+    if(spaceHeld && document.activeElement?.matches('button'))document.activeElement.blur();
+    pan={x:event.clientX,y:event.clientY,left:viewport.scrollLeft,top:viewport.scrollTop};
+    viewport.classList.add('panning');
+    return;
+  }
+  const box=element('div','selection-rect');
+  box.hidden=true;
+  const keep=event.ctrlKey||event.metaKey?new Set(picked):new Set();
+  marquee={start:intrinsic(event),box,keep,keepBefore:new Set(picked),cards:visibleCards(cardHeights())};
+  board.append(box);
+  selectSteps(keep);
+},true);
+function moveMarquee(event){
+  const {start,box,cards,keep}=marquee;
+  const r=rectangle(start,intrinsic(event));
+  if(box.hidden && Math.hypot(r.w,r.h)*zoom<4)return;
+  box.hidden=false;
+  place(box,r);
+  box.style.width=r.w+'px';box.style.height=r.h+'px';
+  selectSteps(inRectangle(r,cards,keep));
+}
+viewport.addEventListener('lostpointercapture',event=>{
+  if(event.target===viewport)finishCanvas(true);
 });
 viewport.addEventListener('scroll', paint);
 function pinKey(id, side, type) {
@@ -243,17 +291,21 @@ function connectionGeometry(edge,pins) {
 }
 
 function routeControls(edge) {
-  if(edge.handles?.length===edge.points.length)return;
+  if(edge.handles?.length===edge.anchors.length && edge.spanCount===edge.points.length)return;
+  edge.spanCount=edge.points.length;
   for(const handle of [...(edge.handles||[]),...(edge.plus||[])])handle.remove();
-  edge.handles=edge.points.map((p,i)=>routePin(edge,i,false));
+  edge.handles=edge.anchors.map((p,i)=>routePin(edge,i,false));
   edge.plus=edge.points.length>=20?[]:Array.from({length:edge.points.length+1},(_,i)=>routePin(edge,i,true));
   for (const handle of [...edge.handles,...edge.plus])handle.disabled=running();
 }
 
 // Status text, preview controls and collapsed groups can change the obstacles
 // after routing. Repair the visible path only. Never write on load, zoom or run.
+function visibleCards(heights) {
+  return nodes.filter(n=>!n.parentBlock).map(n=>({id:n.id,x:n.x,y:n.y,w:cardWidth(n),h:heights.get(n.id),bypass:n.bypass}));
+}
 function visibleRoutes(heights,pins) {
-  const cards=nodes.filter(n=>!n.parentBlock).map(n=>({id:n.id,x:n.x,y:n.y,w:cardWidth(n),h:heights.get(n.id)}));
+  const cards=visibleCards(heights);
   const byId=new Map(cards.map(c=>[c.id,c]));
   const geometry=JSON.stringify(cards);
   const retry=[];
@@ -264,7 +316,16 @@ function visibleRoutes(heights,pins) {
     e.maxWidth=clearRoute(e.origin,e.targetPoint,e.points,cards,link.from,link.to,8)?16:2;
     // The short forks leading to fan-out grips are also part of the drawing.
     for(const [i,p] of [e.origin,e.targetPoint].entries()){
-      const grip=e.ends[i],y=p.y+grip.offset;
+      const grip=e.ends[i],bend=i?e.points.at(-1):e.points[0];
+      // The first bend in a narrow lane can sit directly on a reconnect diamond.
+      // Keep both handles accessible, even on a vertical column of cards.
+      let offset=grip.offset;
+      if(bend && Math.abs(Math.abs(bend.x-p.x)-17)<13 && Math.abs(bend.y-p.y-offset)<13){
+        const neighbor=i?e.points.at(-2):e.points[1];
+        offset=offset?Math.sign(offset)*19:neighbor?.y<p.y?16:-16;
+      }
+      grip.drawOffset=offset;
+      const y=p.y+offset;
       let room=17;
       for(const c of cards){
         if(c.id===(i?link.to:link.from) || c.y>Math.max(p.y,y)+1 || c.y+c.h<Math.min(p.y,y)-1)continue;
@@ -282,8 +343,12 @@ function visibleRoutes(heights,pins) {
     if(e.lastGeometry===key)continue;
     e.lastGeometry=key;
     e.blocked=false;
-    if(clearRoute(e.origin,e.targetPoint,e.savedPoints,cards,link.from,link.to)){
-      e.points=e.savedPoints.map(p=>({...p}));
+    // Keep saved anchors when controls or status text change the obstacle geometry.
+    // Only fall back to a fresh automatic path when a bend itself is unreachable.
+    const manual=e.savedPoints.length ? routeVia(e.origin,e.targetPoint,e.savedPoints,cards,link.from,link.to) : null;
+    if(manual){
+      e.anchors=e.savedPoints;
+      e.points=manual;
       prepare(e,link);
     }else retry.push({edge:e,link});
   }
@@ -292,6 +357,7 @@ function visibleRoutes(heights,pins) {
     for(const {edge,link} of retry){
       edge.blocked=!routes[link.key];
       edge.points=routes[link.key]||[];
+      edge.anchors=edge.points;
       prepare(edge,link);
     }
   }
@@ -347,7 +413,7 @@ function drawEdges() {
           h.classList.remove('blocked');
           h.title=h.normalTitle;
         }
-        const dy=h.offset;
+        const dy=h.drawOffset;
         const x=p.x+(i?-h.reach:h.reach);
         place(h,{x,y:p.y+dy});
         if(dy && h.reach){
@@ -357,7 +423,8 @@ function drawEdges() {
         }
       }
     }
-    const path=[wire?.edge===edge && wire.side==='output'?wire.point:origin,...edge.points,
+    const bends=shaping?.edge===edge && shaping.path ? shaping.path : edge.points;
+    const path=[wire?.edge===edge && wire.side==='output'?wire.point:origin,...bends,
       wire?.edge===edge && wire.side==='input'?wire.point:target];
     const mids=[];
     edge.trace=[];
@@ -368,14 +435,17 @@ function drawEdges() {
       mids.push(mid);
       if(shaping?.edge!==edge){
         if(edge.plus?.[i-1])place(edge.plus[i-1],mid);
-        if(edge.handles?.[i-1])place(edge.handles[i-1],b);
+        // The extra corners of a detour are temporary. Only user anchors
+        // get solid handles and persist in a manually edited route.
+        const anchor=edge.anchors.indexOf(b);
+        if(anchor>=0)place(edge.handles[anchor],b);
       }
     }
     placeBadge(edge,heights);
     if (remove) {
       const x=mids[0].x+15, y=mids[0].y;
       remove.style.left=x+'px'; remove.style.top=y+'px';
-      remove.hidden=nodes.some(node => {
+      remove.hidden=edge.points.some(p=>Math.hypot(p.x-x,p.y-y)<15) || nodes.some(node => {
         return !node.parentBlock && x+8>node.x && x-8<node.x+cardWidth(node) && y+8>node.y && y-8<node.y+heights.get(node.id);
       });
     }
@@ -383,7 +453,7 @@ function drawEdges() {
   if (wire?.point && !wire.edge) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
 }
 function arrange({detail:options}) {
-  if (!model || running() || model.historical || drag || shaping) return;
+  if (!model || running() || model.historical || drag || shaping || marquee) return;
   const byId=new Map(nodes.map(n=>[n.id,n]));
   const ordered=model.arrangeOrder.map(id=>byId.get(id)).filter(n=>n&&!n.parentBlock);
   if (!ordered.length) return;
@@ -692,7 +762,7 @@ function hideDataTip(){
   bubble.hidden=true;
 }
 function showDataTip(owner,x,y) {
-  if(wire||drag||shaping||pan||!owner?.describe)return hideDataTip();
+  if(wire||drag||shaping||pan||marquee||!owner?.describe)return hideDataTip();
   if(tipOwner!==owner){
     const info=owner.describe();
     bubble.replaceChildren(element('strong','',info.title),element('div','data-context',info.context),
@@ -787,7 +857,7 @@ function nearConnection(p) {
   return nearest;
 }
 board.addEventListener('pointermove',event=>{
-  if(wire||drag||pan||shaping)return;
+  if(wire||drag||pan||marquee||shaping)return;
   if(event.target.closest('.port,.wire-badge'))return;
   const edge=event.target===board?nearConnection(intrinsic(event)):event.target.edge;
   if(edge)showDataTip(edge.badge,event.clientX,event.clientY);
@@ -882,7 +952,49 @@ function paint() {
   if (paintFrame) return;
   paintFrame=requestAnimationFrame(()=>{paintFrame=0;drawEdges();});
 }
+function startMove(event,node,card) {
+  if(node.bypass || event.button!==0 || running() || model.historical || wire || shaping || marquee)return;
+  const ctrl=event.ctrlKey||event.metaKey;
+  if(ctrl && !picked.has(node.id))return; // Ctrl-click adds this card on click.
+  event.preventDefault();
+  const head=event.currentTarget;
+  head.setPointerCapture(event.pointerId);
+  const selected=picked.has(node.id)?picked:new Set([node.id]);
+  const elements=new Map([...board.querySelectorAll('.node')].map(e=>[e.dataset.node,e]));
+  const members=nodes.filter(n=>selected.has((n.parentBlock||n).id))
+    .map(n=>({node:n,x:n.x,y:n.y,el:elements.get(n.id)}));
+  const ids=new Set(members.map(m=>m.node.id));
+  const internal=edges.filter(e=>ids.has(e.source)&&ids.has(e.target))
+    .map(edge=>({edge,points:edge.savedPoints}));
+  drag={node,card,members,anchor:members.find(m=>m.node===node),ids,internal,cx:event.clientX,cy:event.clientY,moved:false};
+  head.addEventListener('lostpointercapture',cancelMove,{once:true});
+}
+function applyMove(d,delta){
+  d.delta=delta;
+  for(const m of d.members){
+    m.node.x=m.x+delta.x;
+    m.node.y=m.y+delta.y;
+    if(m.el)m.el.style.transform='translate('+m.node.x+'px,'+m.node.y+'px)';
+  }
+  for(const {edge,points} of d.internal)edge.savedPoints=shiftPoints(points,delta);
+  paint();
+}
+function cancelMove(){
+  if(!drag)return;
+  if(drag.moved)applyMove(drag,{x:0,y:0});
+  drag=null;
+}
+function finishMove(){
+  const d=drag;
+  drag=null;
+  if(!d.moved)return;
+  d.card.dataset.moved='true';
+  setTimeout(()=>delete d.card.dataset.moved,150);
+  if(d.members.length===1)command('move',d.node.id,d.node.x,d.node.y);
+  else command('move-group',[...d.ids],d.delta.x,d.delta.y);
+}
 viewport.addEventListener('pointermove',event => {
+  if(marquee){moveMarquee(event);return;}
   if (pan) {
     viewport.scrollLeft = pan.left + pan.x - event.clientX;
     viewport.scrollTop = pan.top + pan.y - event.clientY;
@@ -890,26 +1002,16 @@ viewport.addEventListener('pointermove',event => {
   }
   if (wire?.point) { wire.point=intrinsic(event); paint(); }
   if (!drag) return;
-  const x = coord(drag.x + (event.clientX - drag.cx) / zoom,12);
-  const y = coord(drag.y + (event.clientY - drag.cy) / zoom);
-  if ((Math.abs(x-drag.x)+Math.abs(y-drag.y))*zoom<4 && !drag.moved) return;
+  const dx=event.clientX-drag.cx,dy=event.clientY-drag.cy;
+  if(!drag.moved && Math.hypot(dx,dy)<4)return;
+  if(!drag.moved && !picked.has(drag.node.id))selectSteps([]);
   drag.moved=true;
-  Object.assign(drag.node,{x,y});
-  drag.card.style.transform='translate('+x+'px,'+y+'px)';
-  paint();
+  applyMove(drag,translation(drag.members,dx/zoom,dy/zoom,snapGrid.checked,drag.anchor));
 });
 viewport.addEventListener('pointerup',event => {
-  if (drag) {
-    const {node,moved,x:dragStartX,y:dragStartY}=drag;
-    if(moved){const card=drag.card;card.dataset.moved='true';setTimeout(()=>delete card.dataset.moved,150);}
-    drag=null;
-    if(moved&&node.fold){
-      command('move-group',nodes.map(n=>n.parentBlock===node
-        ?[n.id,coord(n.x+node.x-dragStartX),coord(n.y+node.y-dragStartY)]
-        :[n.id,n.x,n.y]));
-    }else if (moved) command('move',node.id,node.x,node.y);
-    paint();
-  }
+  if(marquee)moveMarquee(event);
+  finishCanvas();
+  if(drag)finishMove();
   if (wire?.point) {
     if(wire.edge){
       const dest=document.elementFromPoint(event.clientX,event.clientY);
@@ -931,7 +1033,13 @@ viewport.addEventListener('pointerup',event => {
     else { wire.point=null; drawEdges(); }
   }
 });
-viewport.addEventListener('pointercancel',()=>{ drag=null; if(wire)clearWire(); });
+function cancelGestures(){
+  finishCanvas(true);
+  cancelMove();
+  panMode(false);
+}
+viewport.addEventListener('pointercancel',()=>{cancelGestures();if(wire)clearWire();});
+window.addEventListener('blur',cancelGestures);
 document.addEventListener('keydown',event=>{if(event.key==='Escape' && wire) clearWire();});
 
 function draw() {
@@ -951,8 +1059,9 @@ function draw() {
     card.style.transform='translate('+node.x+'px,'+node.y+'px)';
     card.addEventListener('click',e=>{
       if(card.dataset.moved||node.bypass)return;
+      if(e.target.closest('button,input,select,label,.port,.resize'))return;
       if(e.ctrlKey||e.metaKey){togglePick(node);return;}
-      if(e.target.closest('button,input,select,.port'))return;
+      selectSteps([]);
       command('select',node.id);
       if(panel==='steps' && !node.fold)panelTo('inspector');
     });
@@ -969,12 +1078,7 @@ function draw() {
       if (node.canRemove) actions.append(button('trash','Remove step',()=>command('remove',node.id),'icon-btn remove'));
       head.append(actions);
     }
-    head.addEventListener('pointerdown',event=>{
-      if(node.bypass||event.ctrlKey||event.metaKey||event.button!==0 || running()) return;
-      event.preventDefault();
-      head.setPointerCapture(event.pointerId);
-      drag={node,card,x:node.x,y:node.y,cx:event.clientX,cy:event.clientY,moved:false};
-    });
+    head.addEventListener('pointerdown',event=>startMove(event,node,card));
     card.append(head);
     if(node.fold){
       const count=Math.max(foldedPorts(card,node,'input'),foldedPorts(card,node,'output'));
@@ -1052,8 +1156,10 @@ async function render(raw) {
   if(!next.workflow)return;
   next.displayLinks=visibleLinks(next.workflow.links,next.workflow.editor?.routes);
   if (!model || next.session!==model.session || next.editorVersion!==model.editorVersion) {
-    snapGrid.checked=false;
-    board.classList.remove('snap-grid-on');
+    picked.clear();
+    // Loading an existing graph must not rewrite coordinates or add an undo entry.
+    snapGrid.checked=true;
+    board.classList.add('snap-grid-on');
   }
   snapGrid.disabled=next.historical || next.run?.state==='Running' || !!next.trial?.busy;
   document.documentElement.classList.toggle('light',!next.dark);
@@ -1096,11 +1202,13 @@ async function render(raw) {
     }else invalidLinks.push({...link,id:'legacy-'+invalidLinks.length,sourceOutput:type,targetInput:type,invalid:true});
   }
   if(version!==revision)return;
+  cancelGestures();
   wire=null;
   delete board.dataset.wiring;
   delete board.dataset.reconnect;
   message('');
   const firstPaint=!model || model.session!==next.session;
+  if(shaping)cancelShape();
   if(firstPaint){panelTo('steps');checks.hidden=true;check.setAttribute('aria-expanded','false');picked.clear();paletteKey=null;wire=null;drag=null;shaping=null;}
   model={...next,key};
   nodes=rete.getNodes();
@@ -1152,7 +1260,8 @@ function mini(text,title,fn,cls=''){
   b.textContent=text;
   return b;
 }
-const grouping=mini('Group','Group selected steps · Ctrl-click steps to select',()=>{
+const groupHint='Group selected steps · Ctrl+G';
+const grouping=mini('Group',groupHint,()=>{
   command('group','create',[...picked]);
 },'group-selection');
 const insert=mini('Insert','Insert a subworkflow from this project',()=>{
@@ -1161,20 +1270,28 @@ const insert=mini('Insert','Insert a subworkflow from this project',()=>{
 document.querySelector('#group-context').append(grouping);
 document.querySelector('.group-tools').append(insert);
 insert.prepend(pictogram('workflow',15));
+function selectSteps(ids){
+  picked.clear();
+  for(const id of ids)picked.add(id);
+  markPicked();
+}
 function markPicked(){
+  const eligible=nodes.every(n=>!picked.has(n.id) || !n.group && !['INPUT','HCS_PLATE'].includes(n.kind));
+  board.classList.toggle('has-selection',picked.size>0);
+  grouping.title=picked.size>40?'Choose at most 40 steps.':eligible?groupHint:'Only ungrouped processing steps can be grouped. Ctrl-click sources or groups to deselect them.';
   grouping.textContent=picked.size?'Group ('+picked.size+')':'Group';
   grouping.hidden=picked.size<2;
   grouping.parentElement.hidden=grouping.hidden;
   caption.parentElement.classList.toggle('grouping',!grouping.hidden);
-  grouping.disabled=picked.size<2 || running();
+  grouping.disabled=!eligible || picked.size<2 || picked.size>40 || running() || model.historical;
   insert.disabled=running();
   for(const el of board.querySelectorAll('.node')){
     el.classList.toggle('picked',picked.has(el.dataset.node));
-    el.querySelector('.pick')?.setAttribute('aria-pressed',String(picked.has(el.dataset.node)));
+    el.setAttribute('aria-selected',String(picked.has(el.dataset.node)));
   }
 }
 function togglePick(n){
-  if(n.bypass||n.group||n.kind==='INPUT'||n.kind==='HCS_PLATE'||running())return;
+  if(n.bypass||running()||model.historical)return;
   if(picked.has(n.id))picked.delete(n.id);else picked.add(n.id);
   markPicked();
 }
@@ -1184,7 +1301,7 @@ function foldNodes(){
   for(const group of groups){
     const members=group.members.map(id=>byId.get(id)).filter(Boolean);
     const anchor=members[0];
-    for(const n of members){n.group=group;picked.delete(n.id);}
+    for(const n of members)n.group=group;
     if(!group.collapsed)continue;
     anchor.fold=members;
     for(const n of members.slice(1))n.parentBlock=anchor;
@@ -1195,7 +1312,7 @@ function foldNodes(){
     e.points=e.savedPoints.map(p=>({...p}));
   }
   edges=edges.filter(e=>(e.from.parentBlock||e.from)!==(e.to.parentBlock||e.to));
-  for (const id of picked)if(!byId.has(id)||byId.get(id).bypass)picked.delete(id);
+  for (const id of picked)if(!byId.has(id)||byId.get(id).bypass||byId.get(id).parentBlock)picked.delete(id);
 }
 function foldedPorts(card,n,side){
   let index=0;
@@ -1316,15 +1433,13 @@ function addControls(card,n){
   if(group){
     controls.append(mini(n.fold?'Expand':'Collapse','Subworkflow · '+group.title,()=>command('group','toggle',n.id)),
         mini('Ungroup','Keep the steps as individual blocks',()=>command('group','ungroup',n.id)));
-  }else if(!['INPUT','HCS_PLATE'].includes(n.kind)){
-    controls.append(mini('✓','Select for subworkflow',()=>togglePick(n),'pick'));
   }
   if(!n.fold){
     const canPreview=n.kind!=='OMERO_RESULTS';
     if(canPreview) {
-      const eye=button('eye','Toggle preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
+      const eye=button('eye',box.preview?'Hide preview':'Show preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
-      controls.append(eye);
+      card.append(eye);
     }
     if(box.preview){
       const area=element('div','preview');
@@ -1355,18 +1470,23 @@ function addControls(card,n){
       card.append(handle);
     }
   }
-  card.append(controls);
+  if(controls.childElementCount)card.append(controls);
 }
 function routePin(e,index,insert){
   const pin=mini('',insert?'Drag to add a routing point':'Drag to move · double-click to remove',()=>{},'route '+(insert?'new-point':'point'));
   pin.edge=e;
   pin.style.setProperty('--pin',e.color);
   pin.addEventListener('pointerdown',ev=>{
-    if(running()||ev.button!==0)return;
+    if(running()||model.historical||ev.button!==0)return;
     ev.preventDefault();pin.setPointerCapture(ev.pointerId);
-    shaping={edge:e,insert,index,pin,x:ev.clientX,y:ev.clientY};
+    const at=insert ? e.points.slice(0,index).filter(p=>e.anchors.includes(p)).length : index;
+    shaping={edge:e,insert,index:at,pin,x:ev.clientX,y:ev.clientY,
+      initial:e.anchors.slice(),cards:visibleCards(cardHeights())};
+    pin.addEventListener('lostpointercapture',cancelShape,{once:true});
   });
-  if(!insert)pin.addEventListener('dblclick',()=>command('route',routeKey(e),e.points.filter((p,i)=>i!==index)));
+  if(!insert)pin.addEventListener('dblclick',()=>{
+    if(!model.historical && !running())command('route',routeKey(e),e.anchors.filter((p,i)=>i!==index));
+  });
   board.append(pin);
   return pin;
 }
@@ -1377,12 +1497,18 @@ function shapeMove(e){
   const s=shaping;
   if(!s)return;
   const dx=Math.round((e.clientX-s.x)/zoom),dy=Math.round((e.clientY-s.y)/zoom);
-  if(!s.moved && Math.abs(dx)+Math.abs(dy)<3)return;
+  if(!s.moved && Math.hypot(e.clientX-s.x,e.clientY-s.y)<3)return;
   if(s.edge){
-    if(!s.moved && s.insert)s.edge.points.splice(s.index,0,intrinsic(e));
     const p=intrinsic(e);
-    s.edge.points[s.index]={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
-    place(s.pin,s.edge.points[s.index]);
+    const point={x:Math.min(9000,Math.max(0,p.x)),y:Math.min(9000,Math.max(0,p.y))};
+    const requested=s.initial.slice();
+    requested.splice(s.index,s.insert?0:1,point);
+    const edge=s.edge;
+    s.requested=requested;
+    s.path=routeVia(edge.origin,edge.targetPoint,requested,s.cards,
+      (edge.from.parentBlock||edge.from).id,(edge.to.parentBlock||edge.to).id);
+    s.pin.classList.toggle('invalid',!s.path);
+    place(s.pin,point);
   }else{
     const measure=w=>{
       if(!s.bases.has(w)){
@@ -1415,14 +1541,28 @@ function shapeMove(e){
 function cancelShape(){
   if(!shaping)return;
   shaping.outline?.remove();
-  shaping=null;stateRevision=null;model.key='';
+  shaping.pin?.classList.remove('invalid');
+  shaping=null;
+  paint();
 }
 viewport.addEventListener('pointermove',shapeMove);
 viewport.addEventListener('pointerup',()=>{
   const s=shaping;shaping=null;
   s?.outline?.remove();
   if(!s?.moved)return;
-  if(s.edge)command('route',routeKey(s.edge),s.edge.points);
+  if(s.edge){
+    s.pin.classList.remove('invalid');
+    if(!s.path){
+      message('No clear path through this point. Drop it in open space or remove a bend.');
+    }else{
+      // Keep the accepted geometry between release and the next Java snapshot.
+      s.edge.points=s.path;
+      s.edge.savedPoints=s.requested;
+      s.edge.lastGeometry=null;
+      command('route',routeKey(s.edge),s.requested);
+    }
+    paint();
+  }
   else if(running()) command('box',s.n.id,s.box.preview,s.width,s.extra);
   else command('box',s.n.id,s.box.preview,s.width,s.extra,s.left,s.top);
 });
@@ -1430,9 +1570,12 @@ viewport.addEventListener('pointercancel',cancelShape);
 window.addEventListener('blur',cancelShape);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cancelShape();});
 document.addEventListener('keydown',e=>{
-  if(e.target===findStep||['INPUT','SELECT','TEXTAREA'].includes(e.target.tagName))return;
-  if(e.key==='Escape'){picked.clear();markPicked();}
-  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'){e.preventDefault();grouping.click();}
+  if(typing(e))return;
+  if(e.key==='Escape'){
+    if(marquee||drag||pan)cancelGestures();
+    else selectSteps([]);
+  }
+  if((e.ctrlKey||e.metaKey)&&e.key.toLowerCase()==='g'&&!drag&&!marquee){e.preventDefault();grouping.click();}
 });
 
 

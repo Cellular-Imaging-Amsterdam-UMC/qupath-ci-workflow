@@ -66,6 +66,24 @@ record CanvasLayout(Map<String,Box> boxes, Map<String,List<Point>> routes, List<
     }
     Group find(String id) {return groups.stream().filter(g->g.members().contains(id)).findFirst().orElseThrow();}
 
+    /** Move each step once, including hidden members of a folded card.
+     * Each typed link retains its own saved bends, even on a bundled Data wire. */
+    static Workflow moveTogether(Workflow graph, Set<String> ids, double dx, double dy) {
+        if (ids.isEmpty() || !Double.isFinite(dx) || !Double.isFinite(dy))
+            throw new IllegalArgumentException("Invalid selection move.");
+        for (var id : ids) graph.step(id);
+        var steps = graph.steps().stream().map(s -> !ids.contains(s.id()) ? s :
+                new Workflow.Step(s.id(),s.kind(),s.x()+dx,s.y()+dy,s.settings(),s.bypass())).toList();
+        var layout = graph.editor();
+        var routes = new LinkedHashMap<>(layout.routes());
+        for (var link : graph.links()) {
+            if (!ids.contains(link.source()) || !ids.contains(link.target())) continue;
+            routes.computeIfPresent(key(link), (k,points) -> points.stream().map(p ->
+                    new Point(Math.clamp(p.x()+dx,0,9000), Math.clamp(p.y()+dy,0,9000))).toList());
+        }
+        return new Workflow(1,steps,graph.links(),new CanvasLayout(layout.boxes(),routes,layout.groups()));
+    }
+
     static Workflow insert(Workflow graph, Workflow source, Group template, double x,double y) {
         return insert(graph, source, template, x, y, false);
     }

@@ -53,15 +53,14 @@ function pack(grid,rows,gapX,gapY) {
 
 // Keep collision checks and the canvas on the same curve. On a forward curve
 // x and y are monotonic, so only the y interval inside the obstacle matters.
-export const curvePull=dx=>dx>0?Math.min(dx,Math.max(38,dx*.5)):38;
+export const curvePull=dx=>Math.sign(dx)*Math.min(Math.abs(dx),Math.max(38,Math.abs(dx)*.5));
 function hits(a,b,c,margin) {
   const x0=c.x-margin,x1=c.x+c.w+margin,y0=c.y-margin,y1=c.y+c.h+margin;
   const dx=b.x-a.x,dy=b.y-a.y;
   if(Math.max(a.y,b.y)<=y0 || Math.min(a.y,b.y)>=y1)return false;
   if(Math.abs(dx)<.5 || Math.abs(dy)<.5)return Math.min(a.x,b.x)<x1 && Math.max(a.x,b.x)>x0;
+  if(dx<0)return hits(b,a,c,margin);
   const pull=curvePull(dx);
-  // A backwards manual cubic can double back. Its control hull is a safe bound.
-  if(dx<0)return a.x+pull>x0 && b.x-pull<x1;
   if(a.x>=x1 || b.x<=x0)return false;
   function yAt(x) {
     if(x<=a.x)return a.y;
@@ -78,17 +77,18 @@ function hits(a,b,c,margin) {
   return Math.max(left,right)>y0 && Math.min(left,right)<y1;
 }
 
+function clearSegment(a,b,cards,from,to,margin) {
+  // A socket must be approached from outside its card. Interior waypoints
+  // have no such restriction and can be approached from either direction.
+  if((from || to) && b.x<=a.x)return false;
+  return cards.every(c=>c.id===from || c.id===to || !hits(a,b,c,margin));
+}
+
 export function clearRoute(a,b,points,cards,from,to,margin=1) {
-  if(!points || points.length>20 || (points[0]??b).x<=a.x || (points.at(-1)??a).x>=b.x)return false;
+  if(!points || points.length>20)return false;
   const path=[a,...points,b];
-  for(let i=1;i<path.length;i++){
-    for(const c of cards){
-      // The first and last segment touch their own card at the socket only.
-      if((i===1 && c.id===from) || (i===path.length-1 && c.id===to))continue;
-      if(hits(path[i-1],path[i],c,margin))return false;
-    }
-  }
-  return true;
+  return path.slice(1).every((p,i)=>clearSegment(path[i],p,cards,
+    i===0?from:null,i===points.length?to:null,margin));
 }
 
 // Use free gutters around cards. Never carry hand-placed routing points into a fresh arrangement.
@@ -162,7 +162,7 @@ function usable(points,a,b,cards,from,to,pad) {
 // the whole board. Search only the horizontal and vertical lines at their margins.
 // Each breadth-first level adds one bend. Keep the shortest path at equal depth.
 function detour(a,b,cards,pad,from,to) {
-  const start={x:a.x+pad,y:a.y},end={x:b.x-pad,y:b.y};
+  const start=from?{x:a.x+pad,y:a.y}:a,end=to?{x:b.x-pad,y:b.y}:b;
   if (end.x<0 || start.x>9000 || !free(a,start,cards) || !free(end,b,cards)) return null;
   const boxes=cards.map(c=>({x:c.x-pad,y:c.y-pad,w:c.w+2*pad,h:c.h+2*pad}));
   const coords=values=>[...new Set(values.filter(x=>x>=0 && x<=9000))].sort((a,b)=>a-b);
@@ -173,7 +173,18 @@ function detour(a,b,cards,pad,from,to) {
   const seen=[new Set(),new Set()];
   const i=xs.indexOf(start.x),j=ys.indexOf(start.y);
   if(i<0||j<0||!free(start,start,boxes)||!free(end,end,boxes))return null;
-  front.set(key(i,j),{i,j,point:start,cost:0,prev:null});
+  // A horizontal first leg can continue a socket stub or leave a free waypoint.
+  // Seed the same vertical search at every reachable point on this row.
+  const first=from?i:0,limit=from?i+1:xs.length;
+  for(let col=first;col<limit;col++){
+    const point={x:xs[col],y:start.y};
+    if(!free(start,point,boxes))continue;
+    front.set(key(col,j),{i:col,j,point,cost:Math.abs(start.x-point.x),prev:null});
+  }
+  if(start.y===end.y && free(start,end,boxes)){
+    const direct=[...(from?[start]:[]),...(to?[end]:[])];
+    if(clearRoute(a,b,direct,cards,from,to,pad))return direct;
+  }
   for(let depth=1;depth<=20 && front.size;depth++,vertical=!vertical){
     const next=new Map(),done=seen[depth%2];
     let best=null;
@@ -198,13 +209,36 @@ function detour(a,b,cards,pad,from,to) {
     if(best){
       const points=[];
       for(let node=best;node;node=node.prev)points.unshift(node.point);
-      if(!vertical)points.pop(); // The final horizontal segment continues to the socket.
-      if(usable(points,a,b,cards,from,to,pad))return points;
+      if(!vertical || !to)points.pop();
+      if(!from && points[0]?.x===start.x)points.shift();
+      if(clearRoute(a,b,points,cards,from,to,pad))return points;
     }
     for(const id of next.keys())done.add(id);
     front=next;
   }
   return null;
+}
+
+// Retain the requested waypoints in order. Repair only the spans that need
+// clearance. Temporary corners never replace the anchors in the saved graph.
+export function routeVia(a,b,points,cards,from,to) {
+  if(points.length>20 || points.some(p=>!free(p,p,cards)))return null;
+  const anchors=[a,...points,b], result=[];
+  for(let i=1;i<anchors.length;i++){
+    const start=anchors[i-1],end=anchors[i];
+    const src=i===1?from:null,dst=i===anchors.length-1?to:null;
+    if(!clearSegment(start,end,cards,src,dst,1)){
+      let bends;
+      for(const pad of [12,6,3,1]){
+        bends=detour(start,end,cards,pad,src,dst);
+        if(bends)break;
+      }
+      if(!bends)return null;
+      result.push(...bends);
+    }
+    if(!dst)result.push(end);
+  }
+  return clearRoute(a,b,result,cards,from,to)?result:null;
 }
 
 export function routeConnections(cards,links,gap=32) {

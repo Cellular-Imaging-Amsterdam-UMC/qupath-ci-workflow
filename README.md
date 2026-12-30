@@ -1,8 +1,14 @@
 # CI Workflow for QuPath 0.7
 
+## Selection and manual routes in CI Workflow 0.1.59
+
+Ctrl-click cards or drag a rectangle from empty canvas. Ctrl-drag adds to the selection. Drag a selected heading to move the selection and its internal routing points in one undoable edit. Select two or more ungrouped processing steps and press Ctrl+G to group them. Click the background or press Escape to clear the selection. Hold Space while dragging or use the middle mouse button to pan.
+
+The eye between the ports is dark green when the preview is off. Drag a filled routing point to move it. The editor keeps user points when routing around obstacles and marks an invalid drop in red.
+
 ## Routing and resizing in CI Workflow 0.1.58
 
-Auto Arrange → Route connections only checks paths against the visible step bounds without moving or resizing steps. A blocked socket is flagged and the operation leaves the layout unchanged. The editor also checks saved curves when the visible geometry changes. A temporary detour does not modify the saved workflow. Enable Snap to grid to align any dragged edge or corner to the 20-unit board grid.
+Auto Arrange → Route connections only checks paths against the visible step bounds without moving or resizing steps. A blocked socket is flagged and the operation leaves the layout unchanged. The editor also checks saved curves when the visible geometry changes. A temporary detour does not modify the saved workflow. Snap to grid aligns any dragged edge or corner to the 20-unit board grid.
 
 ## Data connections in CI Workflow 0.1.57
 
@@ -17,7 +23,7 @@ removes those links together. Undo restores the previous connections and routes.
 
 ## Editor layout in CI Workflow 0.1.56
 
-Snap to grid starts off. Enable it beside the connection status to align card origins
+Snap to grid starts on in 0.1.59. Loading preserves saved positions. Toggle it off and on to align all card origins
 to a 20-unit grid. Card placement and dragging use the same grid at every zoom level.
 The plus button and mouse wheel zoom up to 300%. Click the percentage to reset to 100%.
 Choose Auto Arrange → Route connections only to replace bends around the existing cards.
@@ -210,7 +216,7 @@ adds the CI Workflow step identifier to workflow-generated rows.
 
 ### Measurements and graph navigation
 
-Use the mouse wheel or zoom controls to move between 10% and 100%. Drag the background to pan, click **Fit** to see the graph, or click the percentage for 100%. At lower zoom levels, hover over a step for its name. The two-column palette groups steps by color in processing order. Each group starts on a new row, from inputs through preparation, segmentation and classification, measurements, scripting, analysis, and export. Port colors identify the data carried by each connection.
+Use the mouse wheel or zoom controls to move between 10% and 300%. Use Space-drag or the middle mouse button to pan, click **Fit** to see the graph, or click the percentage for 100%. At lower zoom levels, hover over a step for its name. The two-column palette groups steps by color in processing order. Each group starts on a new row, from inputs through preparation, segmentation and classification, measurements, scripting, analysis, and export. Port colors identify the data carried by each connection.
 
 **Measurements** runs QuPath’s shape and intensity features on the existing objects. Each cell has whole-cell, nucleus and cytoplasm intensity measurements where available. Older per-channel settings now measure all channels at full resolution.
 

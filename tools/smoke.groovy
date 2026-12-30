@@ -115,7 +115,7 @@ try {
                 return 'wires';
               get('#zoom-fit').click();
               get('#zoom-reset').click();
-              if(get('#snap-grid').checked || get('#zoom-in').disabled)return 'initial controls';
+              if(!get('#snap-grid').checked || get('#zoom-in').disabled)return 'initial controls';
               for(let i=0;i<9;i++)get('#zoom-in').click();
               if(get('#zoom-reset').textContent!=='300%' || !get('#zoom-in').disabled)return 'max zoom';
               const enlarged=get('.node').getBoundingClientRect();
@@ -1542,11 +1542,11 @@ print("GROOVY_MEASUREMENTS_OK")
     sendCommand(['route','images/denoise/IMAGES',[[x:7000,y:6200]]])
     waitFor('manual routing point') { snapshot().workflow.editor.routes.size()==1 }
     def manualLayout=snapshot().workflow
-    // A bend beyond the input would draw through several cards. It remains saved,
-    // but the editor substitutes a clear direct line until routing is committed.
+    // An anchor beyond the input needs a detour back to the input socket.
+    // The original point stays both visible and saved.
     waitFor('unsafe bend detoured') { onFx { graph.engine.executeScript("""
         (()=>{const edge=document.querySelector('.end-grip[data-source=images][data-target=denoise]').edge;
-        return edge.savedPoints[0]?.x===7000 && !edge.blocked && edge.points.length===0 && edge.trace.length>=2})()
+        return edge.savedPoints[0]?.x===7000 && !edge.blocked && edge.points.some(p=>p.x===7000 && p.y===6200) && edge.trace.length>=3})()
     """) } }
     sendCommand(['route','images/denoise/IMAGES',[[x:253,y:108]]])
     waitFor('safe bend stored') { snapshot().workflow.editor.routes.values().first().first().x==253 }
@@ -1569,6 +1569,7 @@ print("GROOVY_MEASUREMENTS_OK")
         onFx {graph.engine.executeScript("setTimeout(()=>document.querySelector('#snap-grid').click(),40);true")}
         waitFor('grid checkbox') { onFx {graph.engine.executeScript("document.querySelector('#snap-grid').checked")==wanted} }
     }
+    toggleSnap(false)
     toggleSnap(true)
     waitFor('align to grid') { snapshot().workflow.steps.every { it.x%20==0 && it.y%20==0 } }
     toggleSnap(false)

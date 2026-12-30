@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeGraph, sizeFor, routeConnections, snap, resizeBox, clearRoute} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, snap, resizeBox, clearRoute, routeVia} from './arrange.mjs';
 
 const cards=['image','check','clean','blue','red','measure','plot','save'].map((id,i)=>({
   id,w:[219,219,320,350,460,219,360,219][i],h:i===4?570:200
@@ -142,4 +142,41 @@ test('a taller preview blocks an old bend and a direct curve cannot enter an int
   assert.deepEqual(unresolved,[]);
   assert.ok(check(routes[link.key]));
   assert.equal(clearRoute({x:240,y:115},{x:820,y:165},[],cards,'a','b'),false);
+});
+
+import {rectangle, inRectangle, translation, shiftPoints} from './selection.mjs';
+
+test('selection works in both directions and keeps an additive selection',()=>{
+  const cards=[{id:'one',x:10,y:15,w:34,h:33},{id:'two',x:20,y:80,w:32,h:63},
+    {id:'off',x:6,y:36,w:44,h:54,bypass:true},{id:'three',x:80,y:99,w:40,h:56}];
+  const a={x:22,y:29},b={x:72,y:105};
+  assert.deepEqual(rectangle(a,b),rectangle(b,a));
+  assert.deepEqual([...inRectangle(rectangle(a,b),cards,[])],['one','two']);
+  assert.deepEqual([...inRectangle(rectangle(b,a),cards,['three'])],['three','one','two']);
+});
+
+test('one grid delta moves all cards and interior bends together, including at the boundary',()=>{
+  const cards=[{x:20,y:60},{x:7990,y:500}];
+  const legacy=[{x:27,y:51},{x:362,y:137}];
+  assert.deepEqual(translation(legacy,9,10,true,legacy[1]),{x:18,y:3});
+  const snapped=translation(cards,-500,11,true);
+  assert.ok(snapped.x===0 && snapped.y===20);
+  const delta=translation(cards,10000,-500,false);
+  assert.deepEqual(delta,{x:10,y:-60});
+  assert.deepEqual(shiftPoints([{x:123,y:345}],delta),[{x:133,y:285}]);
+});
+
+test('dragging a bend keeps the exact requested position, including around a blocking card',()=>{
+  const nodes=[{id:'top',x:40,y:20,w:219,h:125},{id:'bottom',x:40,y:220,w:219,h:132},
+    {id:'next',x:300,y:20,w:320,h:352}];
+  const a={x:259,y:75}, b={x:40,y:275};
+  const anchors=[{x:276,y:75},{x:275,y:184},{x:24,y:184},{x:24,y:275}];
+  for(const [i,p] of [[1,{x:288.25,y:178.25}],[1,{x:99,y:178}],[0,{x:130,y:10}],[3,{x:258,y:385}]]){
+    const changed=anchors.map((v,j)=>j===i?p:v);
+    const path=routeVia(a,b,changed,nodes,'top','bottom');
+    assert.ok(path && clearRoute(a,b,path,nodes,'top','bottom'));
+    assert.deepEqual(path.filter(v=>changed.includes(v)),changed);
+  }
+  assert.equal(routeVia(a,b,[{x:214,y:54}],nodes,'top','bottom'),null);
+  assert.equal(routeVia(a,b,Array(21).fill({x:280,y:186}),nodes,'top','bottom'),null);
 });

@@ -870,7 +870,7 @@ public final class WorkflowWindow {
                     for(var g:source.editor().groups()) parts.add(new Part(source,g,file));
                 } catch (Exception ex) { org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot read {}",file,ex); }
             }
-            if(parts.isEmpty()) throw new IllegalArgumentException("Ctrl-click two or more processing steps and choose Group first.");
+            if(parts.isEmpty()) throw new IllegalArgumentException("Select processing steps with Ctrl-click or a rectangle, then choose Group.");
             var choose=new ChoiceDialog<>(parts.getFirst(),parts);
             choose.initOwner(stage); choose.setTitle("Insert subworkflow");
             CiUi.stepHeader(choose,"Insert an independent copy");
@@ -1690,7 +1690,14 @@ public final class WorkflowWindow {
                     new Workflow.Step(node.id(), node.kind(), position(args.get(2)), position(args.get(3)), node.settings(), node.bypass()));
             case "arrange" -> arrangeSteps(args.get(1).getAsJsonArray(), args.get(2).getAsJsonObject(),
                     args.get(3).getAsJsonObject(), args.get(4).getAsBoolean());
-            case "move-group", "snap" -> arrangeSteps(args.get(1).getAsJsonArray(), null, null, false);
+            case "move-group" -> {
+                if (isRunning() || viewedRun != null) return;
+                var ids = new LinkedHashSet<String>();
+                for (var id : args.get(1).getAsJsonArray()) ids.add(id.getAsString());
+                commitEdit(CanvasLayout.moveTogether(workflow,ids,args.get(2).getAsDouble(),
+                        args.get(3).getAsDouble()),selection);
+            }
+            case "snap" -> arrangeSteps(args.get(1).getAsJsonArray(), null, null, false);
             case "route-only" -> {
                 if (isRunning() || viewedRun != null) return;
                 var layout = workflow.editor();
@@ -1732,7 +1739,7 @@ public final class WorkflowWindow {
             return new Workflow.Step(step.id(), step.kind(), position(point.get(1)), position(point.get(2)),
                     step.settings(), step.bypass());
         }).toList();
-        // Preserve manual routes on group drags. Auto Arrange replaces the entire map
+        // Preserve manual routes on grid alignment. Auto Arrange replaces the entire map
         // even if the cards have not moved. A single undo restores both.
         var layout = workflow.editor();
         if (routes != null) {

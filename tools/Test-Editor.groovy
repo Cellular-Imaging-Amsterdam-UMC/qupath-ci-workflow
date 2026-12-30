@@ -121,7 +121,10 @@ try {
         },30);true""")
         Thread.sleep(800)
     }
-    assert !js("document.querySelector('#snap-grid').checked")
+    assert js("document.querySelector('#snap-grid').checked")
+    // Enabling by default keeps the exact position of existing off-grid cards.
+    assert js("document.querySelector('[data-node=prep]').style.transform")=='translate(310px, 80px)'
+    click('#snap-grid')
     def positionOfPrep = { js("document.querySelector('[data-node=prep]').style.transform") }
     def originalPosition=positionOfPrep()
     click('#snap-grid')
@@ -235,6 +238,47 @@ try {
         assert js("document.querySelectorAll('.route.point').length")==1
     }
     println 'EMPTY_DROP_UNDO_OK'
+    // The selection can include a source and an expanded group for moving.
+    // Reusable groups still require ungrouped processing steps.
+    def selectRect={int x0,int y0,int x1,int y1->
+        js("""(()=>{
+            const b=document.querySelector('#board'), v=document.querySelector('#viewport');
+            const r=b.getBoundingClientRect();
+            const capture=v.setPointerCapture;
+            v.setPointerCapture=()=>{};
+            const fire=(type,x,y)=>b.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,clientX:r.left+x,clientY:r.top+y}));
+            fire('pointerdown',$x0,$y0);fire('pointermove',$x1,$y1);fire('pointerup',$x1,$y1);
+            v.setPointerCapture=capture;
+        })();true""")
+    }
+    selectRect(690,51,14,132)
+    assert js("document.querySelectorAll('.node.picked').length")==2
+    assert js("document.querySelector('.group-selection').disabled")
+    def groupView={js("JSON.stringify([...document.querySelectorAll('.node')].map(e=>e.style.transform))")}
+    def oldPositions=groupView()
+    def atPrep={js("(()=>{const m=new DOMMatrix(getComputedStyle(document.querySelector('[data-node=prep]')).transform);return [m.e,m.f].join(',')})()").split(',').collect{it as double}}
+    def prepBefore=atPrep()
+    def stationary=js("document.querySelector('[data-node=measure]').style.transform")
+    def manualX={js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.savedPoints[0].x")}
+    assert manualX()==267
+    simulate('[data-node=src] .head',23,46)
+    assert manualX()==290
+    assert js("document.querySelector('[data-node=src]').style.transform")=='translate(43px, 126px)'
+    assert atPrep()==[prepBefore[0]+23,prepBefore[1]+46]
+    assert js("document.querySelector('[data-node=measure]').style.transform")==stationary
+    assert js("document.querySelectorAll('.node.picked').length")==2
+    onFx{win.scene.lookup('#workflow-undo').fire()}
+    Thread.sleep(700)
+    assert groupView()==oldPositions && manualX()==267
+    selectRect(5,20,5,20)
+    assert js("document.querySelectorAll('.node.picked').length")==0
+    println 'SELECTION_TRANSLATION_UNDO_OK'
+    simulate('.route.point',18,2)
+    assert manualX()!=267 && js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.points.some(p=>p.x>277)")
+    onFx{win.scene.lookup('#workflow-undo').fire()}
+    Thread.sleep(650)
+    assert manualX()==267
+    println 'ROUTE_DRAG_UNDO_OK'
     simulate('[data-node=prep] .resize.se',38,35)
     assert js("document.querySelector('[data-node=prep]').offsetWidth")>340
     simulate('.new-point',6,35)
@@ -294,8 +338,21 @@ try {
     click('.group-tools button:last-child')
     checkDialog('Insert subworkflow')
     click('[data-node=prep] .node-tools button:nth-child(2)')
-    click('[data-node=prep] .pick')
-    click('[data-node=measure] .pick')
+    def ctrlPick={id->
+        js("document.querySelector('[data-node="+id+"] .head').dispatchEvent(new MouseEvent('click',{bubbles:true,ctrlKey:true}));true")
+    }
+    assert js("document.querySelectorAll('.pick').length")==0
+    assert js("""[...document.querySelectorAll('.eye')].every(b=>{
+        const node=b.closest('.node'), r=b.getBoundingClientRect(), box=node.getBoundingClientRect();
+        const port=node.querySelector('.socket').getBoundingClientRect();
+        return Math.abs((r.left+r.right-box.left-box.right)/2)<1 && Math.abs((r.top+r.bottom-port.top-port.bottom)/2)<2;
+    })""")
+    ctrlPick('prep')
+    ctrlPick('measure')
+    assert js("document.querySelectorAll('.node.picked').length")==2
+    ctrlPick('measure')
+    assert js("document.querySelectorAll('.node.picked').length")==1
+    ctrlPick('measure')
     assert js("document.querySelector('.graph-footer .group-selection').offsetWidth>0")
     click('.group-selection')
     checkDialog('Group steps')
