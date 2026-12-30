@@ -257,81 +257,59 @@ final class CiUi {
         return dialog.showAndWait();
     }
 
+    // Retained shapes repaint after display scale changes and graphics surface resets.
+    // A Canvas drawn once can lose its pixels while the button still reserves the space.
     static Node iconFor(String label) {
-        var icon = new javafx.scene.canvas.Canvas(18, 18);
-        icon.setMouseTransparent(true);
-        var g = icon.getGraphicsContext2D();
-        g.setFill(javafx.scene.paint.Color.web("#176d64"));
-        g.fillRoundRect(0, 0, 18, 18, 6, 6);
-        g.setStroke(javafx.scene.paint.Color.web("#cbf5df"));
-        g.setFill(javafx.scene.paint.Color.web("#cbf5df"));
-        g.setLineWidth(1.35);
-        g.setLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
-        var text = label.toLowerCase(Locale.ROOT);
-        if (text.matches(".*(run|train|apply|predict|execute|start).*") && !text.contains("calibrat")) {
-            g.fillPolygon(new double[]{6, 13, 6}, new double[]{4.5, 9, 13.5}, 3);
-        } else if (text.matches(".*(stop|pause).*")) {
-            if (text.contains("pause")) {
-                g.fillRoundRect(5, 4.5, 3, 9, 1, 1);
-                g.fillRoundRect(10, 4.5, 3, 9, 1, 1);
-            } else g.fillRoundRect(5, 5, 8, 8, 2, 2);
-        } else if (text.matches(".*(remove|delete|clear).*")) {
-            g.strokeRoundRect(6, 6.5, 6, 7.5, 1, 1);
-            g.strokeLine(4.5, 5, 13.5, 5);
-            g.strokeLine(7.5, 3.5, 10.5, 3.5);
-        } else if (text.matches(".*(cancel|close).*")) {
-            g.strokeOval(4, 4, 10, 10);
-            g.strokeLine(7, 7, 11, 11);
-            g.strokeLine(7, 11, 11, 7);
-        } else if (text.matches(".*(calibrat|measure).*")) {
-            g.strokeRoundRect(3.5, 6, 11, 6, 1.5, 1.5);
-            for (int x = 6; x <= 12; x += 3) g.strokeLine(x, 6, x, x == 9 ? 10 : 8.5);
-        } else if (text.matches(".*(settings|configure|advanced|preset).*")) {
-            g.strokeLine(4, 6, 14, 6);
-            g.strokeLine(4, 12, 14, 12);
-            g.fillOval(6, 4, 4, 4);
-            g.fillOval(9, 10, 4, 4);
-        } else if (text.matches(".*(mcp|connect).*")) {
-            g.strokeRoundRect(4, 4, 5, 5, 1.5, 1.5);
-            g.strokeRoundRect(9, 9, 5, 5, 1.5, 1.5);
-            g.strokeLine(8, 10, 10, 8);
-        } else if (text.matches(".*(save|export|download).*")) {
-            g.strokeRoundRect(4.5, 4, 9, 10, 2, 2);
-            g.strokeLine(7, 4, 7, 7);
-            g.strokeLine(7, 7, 11, 7);
-            g.strokeRoundRect(7, 10, 4, 4, 1, 1);
-        } else if (text.matches(".*(choose|select|open|browse|import|load).*")) {
-            g.strokeRoundRect(3.5, 6, 11, 8, 1.5, 1.5);
-            g.strokeLine(3.5, 6, 5.5, 4);
-            g.strokeLine(5.5, 4, 9, 4);
-            g.strokeLine(9, 4, 10, 6);
-        } else if (text.matches(".*(help|documentation).*")) {
-            g.strokeRoundRect(4.5, 4, 9, 10, 1.5, 1.5);
-            g.strokeLine(7, 7, 11, 7);
-            g.strokeLine(7, 10, 11, 10);
-        } else if (text.matches(".*(refresh|restore|reset|undo|reload).*")) {
-            g.strokeArc(4, 4, 10, 10, 45, 285, javafx.scene.shape.ArcType.OPEN);
-            g.strokeLine(12.5, 4, 14, 7.5);
-            g.strokeLine(14, 7.5, 10.5, 7.5);
-        } else if (text.matches(".*(copy|duplicate).*")) {
-            g.strokeRoundRect(7, 7, 7, 7, 1.5, 1.5);
-            g.strokeLine(4.5, 11, 4.5, 4.5);
-            g.strokeLine(4.5, 4.5, 11, 4.5);
-        } else if (text.matches(".*(test|validate|check).*")) {
-            g.strokeRoundRect(4, 4, 10, 10, 2, 2);
-            g.strokeLine(6, 9, 8.2, 11);
-            g.strokeLine(8.2, 11, 12, 7);
-        } else if (text.matches(".*(compare|preview|view|show|image).*")) {
-            g.strokeRoundRect(3.5, 4, 11, 10, 2, 2);
-            g.fillOval(10, 6, 2.5, 2.5);
-            g.strokeLine(5, 12, 8, 9);
-            g.strokeLine(8, 9, 12.5, 13);
-        } else {
-            g.strokeRoundRect(4.5, 3.5, 9, 11, 1.5, 1.5);
-            g.strokeLine(7, 7.5, 11, 7.5);
-            g.strokeLine(7, 10.5, 11, 10.5);
-        }
-        return icon;
+        var background = new javafx.scene.shape.Rectangle(18, 18, javafx.scene.paint.Color.web("#176d64"));
+        background.setArcWidth(6);
+        background.setArcHeight(6);
+        var mark = new javafx.scene.shape.SVGPath();
+        mark.setContent(iconPath(label.toLowerCase(Locale.ROOT)));
+        mark.setFill(null);
+        mark.setStroke(javafx.scene.paint.Color.web("#cbf5df"));
+        mark.setStrokeWidth(1.35);
+        mark.setStrokeLineCap(javafx.scene.shape.StrokeLineCap.ROUND);
+        mark.setStrokeLineJoin(javafx.scene.shape.StrokeLineJoin.ROUND);
+        var graphic = new javafx.scene.Group(background, mark);
+        graphic.setMouseTransparent(true);
+        return graphic;
+    }
+
+    private static String iconPath(String text) {
+        return switch (text) {
+            case "new" -> "M4 3H11L14 6V15H4Z M9 7V12 M6.5 9.5H11.5";
+            case "recent" -> "M9 3A6 6 0 1 1 8.99 3 M9 6V9L12 11";
+            case "auto arrange" -> "M3 7H7V11H3Z M11 3H15V7H11Z M11 11H15V15H11Z M7 9H9 M9 5V13 M9 5H11 M9 13H11";
+            case "undo" -> "M7 4L3 8L7 12 M3 8H10Q15 8 15 14";
+            case "redo" -> "M11 4L15 8L11 12 M15 8H8Q3 8 3 14";
+            case "runs" -> "M3 5H6 M3 9H6 M3 13H6 M9 4L15 9L9 14Z";
+            case "ai help" -> "M8 3Q8 9 2 9Q8 9 8 15Q8 9 14 9Q8 9 8 3Z M14 2V6 M12 4H16";
+            case "save as…" -> "M8 14L9 11L14 6L16 8L11 13Z M6 14H3V3H11L12 4 M6 3V7H9V3";
+            case "export", "bilayers…" -> "M3 11V15H15V11 M9 12V3 M5 7L9 3L13 7";
+            case "current workflow" -> "M4 9H9 M9 4V14 M9 4H14 M9 14H14 M3 8H5V10H3Z M13 3H15V5H13Z M13 13H15V15H13Z";
+            default -> actionPath(text);
+        };
+    }
+
+    private static String actionPath(String text) {
+        if (text.matches(".*(remove|delete|clear).*")) return "M4 5H14 M7 3H11 M6 7V14H12V7 M9 8V12";
+        if (text.contains("pause")) return "M6 4V14 M12 4V14";
+        if (text.contains("stop")) return "M5 5H13V13H5Z";
+        if (text.contains("run analysis")) return "M3 5L8 9L3 13Z M10 13V9 M13 13V5 M16 13V7";
+        if (text.matches(".*(run|train|apply|predict|execute|start).*") && !text.contains("calibrat"))
+            return "M6 4L14 9L6 14Z";
+        if (text.matches(".*(cancel|close).*")) return "M5 5L13 13 M13 5L5 13";
+        if (text.matches(".*(calibrat|measure).*")) return "M3 6H15V12H3Z M6 6V8 M9 6V10 M12 6V8";
+        if (text.matches(".*(settings|configure|advanced|preset).*")) return "M4 6H14 M4 12H14 M7 4V8 M11 10V14";
+        if (text.matches(".*(mcp|connect).*")) return "M4 4H9V9H4Z M9 9H14V14H9Z";
+        if (text.matches(".*(save|export|download).*")) return "M4 4H12L14 6V14H4Z M7 4V7H11V4 M7 14V10H11V14";
+        if (text.matches(".*(choose|select|open|browse|import|load).*")) return "M3 7V4H8L10 6H14V8 M3 7V14H14L16 8H6L4 13";
+        if (text.matches(".*(help|documentation).*")) return "M4 4H14V14H4Z M7 7H11 M7 10H11";
+        if (text.matches(".*(refresh|restore|reset|undo|reload).*")) return "M14 8A5 5 0 1 0 13 12 M14 4V8H10";
+        if (text.matches(".*(copy|duplicate).*")) return "M7 7H14V14H7Z M5 11H4V4H11V5";
+        if (text.matches(".*(test|validate|check).*")) return "M4 4H14V14H4Z M6 9L8 11L12 7";
+        if (text.matches(".*(compare|preview|view|show|image).*")) return "M3 4H15V14H3Z M5 12L8 9L12 13 M12 7H12.5";
+        return "M4 3H14V15H4Z M7 7H11 M7 11H11";
     }
 
     private static void size(ButtonBase button) {

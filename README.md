@@ -1,5 +1,12 @@
 # CI Workflow for QuPath 0.7
 
+## Editor icons in CI Workflow 0.1.53
+
+The toolbar uses vector graphics for New, Open, Recent, AI Help and other actions.
+In narrow windows, hover over a button for its label. The palette, graph and
+inspection tabs use embedded SVG icons, including when a display changes scale.
+Use CI Analysis 0.5.18 or later for workflows that import GroovyResults.
+
 ## Reports and time series in CI Workflow 0.1.47
 
 Use the following steps to replace common analysis scripts. See the [workflow guide](https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-reference) for connections, examples and prerequisites.

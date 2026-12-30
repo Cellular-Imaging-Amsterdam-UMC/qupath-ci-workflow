@@ -173,7 +173,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board .node-tools{gap:3px}
 .node-tools .mini{padding:1px 4px;line-height:1.2}
 .node-tools .pick{min-width:20px}
-.node-tools .eye[aria-pressed=false] canvas{opacity:.74}
+.node-tools .eye[aria-pressed=false] .pictogram{opacity:.74}
 .node-tools .until{font-size:10px}
 
 .preview-nav{display:flex;align-items:center;gap:4px;padding:0 7px 6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}

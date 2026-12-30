@@ -79,45 +79,14 @@ function element(tag, cls, text) {
 }
 
 function pictogram(kind, size=18) {
-  if (Object.hasOwn(stepIcons, kind)) {
-    const icon=element('img','pictogram');
-    icon.src='data:image/svg+xml,'+encodeURIComponent(stepIcons[kind]);
-    icon.width=size; icon.height=size;
-    icon.alt='';
-    icon.setAttribute('aria-hidden','true');
-    return icon;
-  }
-  const art=element('canvas','pictogram');
-  const dpr=Math.min(window.devicePixelRatio||1,2);
-  art.width=size*dpr; art.height=size*dpr;
-  art.style.width=size+'px'; art.style.height=size+'px';
-  art.setAttribute('aria-hidden','true');
-  const g=art.getContext('2d'); g.scale(size*dpr/24,size*dpr/24);
-  function line(...points){g.beginPath(); g.moveTo(points[0],points[1]); for(let n=2;n<points.length;n+=2)g.lineTo(points[n],points[n+1]);g.stroke();}
-  function circle(x,y,r,fill=false){g.beginPath();g.arc(x,y,r,0,Math.PI*2);fill?g.fill():g.stroke();}
-  g.fillStyle='#176d64'; g.beginPath();
-  if(g.roundRect)g.roundRect(0,0,24,24,6);else g.rect(0,0,24,24);
-  g.fill(); g.fillStyle='#c7f5de'; g.strokeStyle='#c7f5de'; g.lineWidth=1.65;
-  g.lineCap='round'; g.lineJoin='round';
-  switch(kind){
-    case 'workflow': line(6,12,12,12,12,6,18,6);line(12,12,12,18,18,18);for(const [x,y] of [[6,12],[18,6],[18,18]])g.fillRect(x-2,y-2,4,4);break;
-    case 'play': g.beginPath();g.moveTo(8,5);g.lineTo(19,12);g.lineTo(8,19);g.closePath();g.fill();break;
-    case 'eye': g.beginPath();g.moveTo(3,12);g.quadraticCurveTo(12,0,21,12);g.quadraticCurveTo(12,24,3,12);g.stroke();circle(12,12,2.4,true);break;
-    case 'guide': circle(12,12,8);g.beginPath();g.arc(12,10,2.4,Math.PI,2.35*Math.PI);g.lineTo(12,13.7);g.stroke();circle(12,16,1,true);break;
-    case 'trash': line(6,7,18,7);line(9,5,15,5);line(8,9,9,19,15,19,16,9);line(11,10,11,16);line(13,10,13,16);break;
-    case 'unlink': line(7,8,5,10,5,14,8,17);line(17,7,19,9,19,13,16,16);line(9,10,15,14);line(15,10,9,14);break;
-    case 'bypass': line(5,17,8,17,15,8,19,8);circle(5,17,1.7,true);circle(19,8,1.7,true);line(6,8,9,8);line(15,17,18,17);break;
-    case 'settings': line(5,7,19,7);line(5,12,19,12);line(5,17,19,17);circle(9,7,2,true);circle(15,12,2,true);circle(11,17,2,true);break;
-    case 'check': g.strokeRect(5,5,14,14);line(8,12,11,15,16,9);break;
-    case 'crop': line(4,8,16,8,16,20);line(8,4,8,16,20,16);break;
-    case 'export': g.strokeRect(5,12,14,7);line(12,4,12,14);line(9,8,12,5,15,8);break;
-    case 'report': line(6,5,15,5,19,9,19,19,6,19,6,5);line(15,5,15,9,19,9);line(9,12,15,12);line(9,15,15,15);break;
-    case 'script': line(8,7,4,12,8,17);line(16,7,20,12,16,17);line(14,6,10,18);break;
-    case 'spatial': line(8,16,16,8);circle(7,17,2.4);circle(17,7,2.4);break;
-    case 'filter': line(5,6,19,6,14,12,14,17,10,19,10,12,5,6);break;
-    default: g.strokeRect(5,6,14,12);circle(15.4,9.3,1.3,true);line(6,16,10,12,15,17);break;
-  }
-  return art;
+  // Static artwork survives WebView surface resets without redrawing each control.
+  const icon=element('img','pictogram');
+  const svg=Object.hasOwn(stepIcons,kind) ? stepIcons[kind] : stepIcons.images;
+  icon.src='data:image/svg+xml,'+encodeURIComponent(svg);
+  icon.width=size; icon.height=size;
+  icon.alt='';
+  icon.setAttribute('aria-hidden','true');
+  return icon;
 }
 
 function button(mark, label, action, cls) {

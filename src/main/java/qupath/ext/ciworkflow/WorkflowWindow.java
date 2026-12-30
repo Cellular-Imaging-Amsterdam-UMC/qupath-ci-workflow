@@ -131,7 +131,6 @@ public final class WorkflowWindow {
             new BilayersDialog(stage,project().getPath(),workflow,name.getText());
         });
         portable.setId("workflow-export-bilayers");
-        portable.setGraphic(CiUi.iconFor("Export"));
         save.setId("workflow-save");
         saveAs.setId("workflow-save-as");
         arrange.setId("workflow-auto-arrange");
@@ -178,8 +177,6 @@ public final class WorkflowWindow {
         collapse.setAccessibleText("Collapse workflow window");
         var identity = new HBox(9, WorkflowIcon.view(28), heading, name, CiGuide.help(), help, mcp,collapse);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
-        back.setGraphic(new Label("↶"));
-        forward.setGraphic(new Label("↷"));
         back.setOnAction(e -> history(undo,redo));
         forward.setOnAction(e -> history(redo,undo));
         reuse.setTooltip(new Tooltip("Reuse verified local steps, including after restarting QuPath. Uncheck to run fresh and repeat cleanup."));

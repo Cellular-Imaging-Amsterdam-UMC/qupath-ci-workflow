@@ -76,6 +76,22 @@ try {
     assert nodeCount
     assert onFx { !window.icons.isEmpty() }
     onFx {
+        def toolbar = window.scene.root.lookup('.workflow-header')
+        def commands = toolbar.lookupAll('*').findAll { it instanceof javafx.scene.control.ButtonBase }
+        ['New','Open…','Recent','Save','AI Help','Local MCP…','Runs','Auto Arrange'].each { label ->
+            def icon = commands.find { it.text == label }?.graphic
+            assert icon instanceof javafx.scene.Group && icon.children.any { it instanceof javafx.scene.shape.SVGPath } : label
+        }
+    }
+    waitFor('decoded step and tool pictograms') { onFx {
+        graph.engine.executeScript("""
+            [...document.querySelectorAll('.pictogram')].every(icon =>
+                icon.tagName === 'IMG' && icon.complete && icon.naturalWidth > 0) &&
+            [...document.querySelectorAll('.palette-card')].every(card => card.querySelector('img.pictogram'))
+        """)
+    } }
+    println 'WORKFLOW_EDITOR_ICONS_OK'
+    onFx {
         def zoomChecks = graph.engine.executeScript("""
             (() => {
               const get = selector => document.querySelector(selector);
