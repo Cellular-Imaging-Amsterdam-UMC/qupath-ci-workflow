@@ -590,6 +590,7 @@ final class WorkflowRun {
                 (BooleanSupplier) cancelled::get, (BiConsumer<Double, String>) (fraction, detail) ->
                         progress(id, "Running", fraction, detail, -1));
         stats.files(folder,null,step.kind());
+        preview(step, List.of(), folder.resolve("results/results.json"));
         progress(id, "Done", 1, sources.size() == 1 ? "Saved 1 analysis result set"
                 : "Saved " + sources.size() + " analysis result sets", 0);
     }

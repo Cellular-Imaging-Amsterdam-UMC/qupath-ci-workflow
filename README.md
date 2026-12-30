@@ -1,5 +1,15 @@
 # CI Workflow for QuPath 0.7
 
+## Output previews in CI Workflow 0.1.54
+
+Toggle the eye on **Save Results** to review the PNG plots and images that
+were actually saved. Use the arrows to browse results from connected analyses.
+A text summary appears when there is no saved PNG, including PDF-only runs.
+Reopening a dated run uses its own saved files. The **Export** eye shows the
+routed input image. When the source is no longer available, a saved export
+summary can still show the number of entries. These previews do not change
+the export selection or keep temporary images in the project.
+
 ## Editor icons in CI Workflow 0.1.53
 
 The toolbar uses vector graphics for New, Open, Recent, AI Help and other actions.

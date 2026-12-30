@@ -523,6 +523,7 @@ public final class WorkflowWindow {
             var metrics=snapshot==null?RunStats.latest(path,filename,next):RunStats.load(snapshot);
             var results=new HashMap<String,java.nio.file.Path>();
             var thumbs=new HashMap<String,Path>();
+            var savedOutputs=new HashMap<String,Path>();
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
             try{if(snapshot==null)refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
             catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
@@ -536,6 +537,14 @@ public final class WorkflowWindow {
                 }
             }
             for(var step:next.steps()) {
+                if (step.kind()==Workflow.Kind.SAVE_RESULTS || step.kind()==Workflow.Kind.EXPORT) {
+                    try {
+                        var manifest=WorkflowRunDirectory.savedOutput(path,filename,snapshot,step);
+                        if (manifest!=null) savedOutputs.put(step.id(),manifest);
+                    } catch (IOException ex) {
+                        org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore saved output",ex);
+                    }
+                }
                 if(step.kind().producesProjectImages() && !step.keepOutputInProject() || step.kind()==Workflow.Kind.CONFLUENCE){
                     try{
                         var thumb=WorkflowRunDirectory.quality(path,filename,snapshot,step.id(),
@@ -567,13 +576,14 @@ public final class WorkflowWindow {
                     if(archive!=null && (step.kind().analysisArchive()||step.kind()==Workflow.Kind.TRACKASTRA))previews.set(step,List.of(),archive,false);
                     else if(thumbs.containsKey(step.id()))previews.set(step,List.of(),thumbs.get(step.id()),false);
                     else if(snapshot==null && step.kind()==Workflow.Kind.INPUT)previews.set(step,images,null,false);
-                    else if(refs.containsKey(step.id())){
+                    else if(refs.containsKey(step.id()) || savedOutputs.containsKey(step.id())){
                         var entries=new ArrayList<ProjectImageEntry<BufferedImage>>();
-                        for(var ref:refs.get(step.id())){
+                        for(var ref:refs.getOrDefault(step.id(),new WorkflowRunDirectory.ListRef[0])){
                             var e=catalog.get(ref.id());
                             if(e!=null && e.getImageName().equals(ref.name()))entries.add(e);
                         }
                         if(!entries.isEmpty())previews.set(step,entries,null,false);
+                        else if(savedOutputs.containsKey(step.id()))previews.set(step,List.of(),savedOutputs.get(step.id()),false);
                     }
                 }
                 render();
@@ -1629,8 +1639,10 @@ public final class WorkflowWindow {
                 var steps=workflow.steps();
                 if(args.size()==7 && !isRunning())steps=steps.stream().map(s->s.id().equals(id)
                         ?new Workflow.Step(id,s.kind(),position(args.get(5)),position(args.get(6)),s.settings(),s.bypass()):s).toList();
-                commitEdit(new Workflow(1,steps,workflow.links(),workflow.editor().box(id,box)),id);
+                var next = new Workflow(1,steps,workflow.links(),workflow.editor().box(id,box));
+                // commitEdit publishes the graph and its preview URLs in one snapshot.
                 if(series()!=null) series().toggle(id,box.preview());
+                commitEdit(next,id);
             }
             case "route" -> {
                 var points=Arrays.asList(Workflow.JSON.fromJson(args.get(2),CanvasLayout.Point[].class));

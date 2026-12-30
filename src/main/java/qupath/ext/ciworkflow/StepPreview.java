@@ -29,26 +29,34 @@ final class StepPreview {
         }
     }
 
+    private static BufferedImage readThumbnail(InputStream in) throws IOException {
+        try (var data = ImageIO.createImageInputStream(in)) {
+            if (data == null) return null;
+            var readers = ImageIO.getImageReaders(data);
+            if (!readers.hasNext()) return null;
+            var reader = readers.next();
+            try {
+                reader.setInput(data);
+                int scale = Math.max(1, Math.max(reader.getWidth(0), reader.getHeight(0)) / 720);
+                var opts = reader.getDefaultReadParam();
+                opts.setSourceSubsampling(scale, scale, 0, 0);
+                return reader.read(0, opts);
+            } finally { reader.dispose(); }
+        }
+    }
+
     static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input, String plot) throws Exception {
         BufferedImage image=null;
-        if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
+        if (archive != null && step.kind() == Workflow.Kind.SAVE_RESULTS) {
+            var selected = plot == null ? SavedOutputPreview.read(archive).getFirst().path() : plot;
+            var file = SavedOutputPreview.png(archive, selected);
+            if (file != null) try (var in = Files.newInputStream(file)) { image = readThumbnail(in); }
+        } else if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
             image=ImageIO.read(archive.toFile());
         } else if (archive!=null && Files.isRegularFile(archive)) {
             try(var zip=new ZipFile(archive.toFile())) {
                 var png=zip.stream().filter(z->(plot==null || plot.equals(z.getName())) && z.getName().endsWith(".png") && z.getSize()>0 && z.getSize()<16_000_000).findFirst();
-                if(png.isPresent())try(var in=zip.getInputStream(png.get());var data=ImageIO.createImageInputStream(in)){
-                    var readers=ImageIO.getImageReaders(data);
-                    if(readers.hasNext()){
-                        var reader=readers.next();
-                        try {
-                            reader.setInput(data);
-                            int scale=Math.max(1,Math.max(reader.getWidth(0),reader.getHeight(0))/720);
-                            var opts=reader.getDefaultReadParam();
-                            opts.setSourceSubsampling(scale,scale,0,0);
-                            image=reader.read(0,opts);
-                        } finally {reader.dispose();}
-                    }
-                }
+                if(png.isPresent())try(var in=zip.getInputStream(png.get())){image=readThumbnail(in);}
             }
         }
         boolean overlay=image==null && !input && !step.kind().isSource() && !step.bypass()

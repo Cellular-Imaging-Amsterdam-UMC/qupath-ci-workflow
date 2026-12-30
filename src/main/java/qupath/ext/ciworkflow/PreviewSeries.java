@@ -103,7 +103,7 @@ final class PreviewSeries {
 
     synchronized void set(Workflow.Step step,Collection<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input){
         if(closed)return;
-        if(step.kind()==Workflow.Kind.TRACKASTRA || step.kind().analysisArchive()){
+        if(step.kind()==Workflow.Kind.TRACKASTRA || step.kind().analysisArchive() || step.kind()==Workflow.Kind.SAVE_RESULTS){
             // A measurement connection carries entries, but these are never a plot.
             if(archive==null)return;
             entries=List.of();
@@ -207,8 +207,10 @@ final class PreviewSeries {
             try {
                 var entry=frame.entries.isEmpty()?null:frame.entries.get(request.index);
                 String plot=null;
-                if(frame.step.kind()==Workflow.Kind.TRACKASTRA||frame.step.kind().analysisArchive()){
-                    var list=StepPreview.charts(frame.archive);
+                boolean saved = frame.archive != null && (frame.step.kind()==Workflow.Kind.SAVE_RESULTS ||
+                        frame.step.kind()==Workflow.Kind.EXPORT);
+                if(saved || frame.step.kind()==Workflow.Kind.TRACKASTRA||frame.step.kind().analysisArchive()){
+                    var list=saved ? SavedOutputPreview.read(frame.archive) : StepPreview.charts(frame.archive);
                     synchronized(this){if(current.get(id)==request&&!closed)charts.put(id,list);}
                     if(request.index<list.size())plot=list.get(request.index).path();
                 }
@@ -251,6 +253,8 @@ final class PreviewSeries {
                 view.add("rows",Workflow.JSON.toJsonTree(pic.rows));
                 view.addProperty("tableKey",token+"-"+req.serial);
             }
+            if (plot && req.index < items.size() && items.get(req.index).path() == null)
+                view.addProperty("notice", items.get(req.index).title());
             view.addProperty("count",plot?items.size():f.entries.size());
             view.addProperty("index",req.index);
             view.addProperty("name",plot?(req.index<items.size()?items.get(req.index).title():"Analysis plot"):f.entries.isEmpty()?"":f.entries.get(req.index).getImageName());

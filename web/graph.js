@@ -930,10 +930,12 @@ function updatePreview(card,n){
   else if(image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
   const caption=area.querySelector('small');
-  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
+  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':n.kind==='EXPORT'?'Export input':n.kind==='SAVE_RESULTS'?'Saved':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src || !metrics.hidden;
-  image.nextElementSibling.textContent=n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':running()?'Waiting for output…':view?.rows?'No measured objects':view?'No preview available':'Preview on next run';
+  image.nextElementSibling.textContent=n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':
+      view?.notice || (view?.rows?'No measured objects':view?'No preview available':running()?'Waiting for output…':
+      model.run?.steps?.[n.id]?.state==='Skipped'?'Step skipped':'Preview on next run');
   const strip=card.querySelector('.preview-nav');
   strip.hidden=!view || view.previous || view.count<2;
   if(!view)return;
@@ -988,7 +990,7 @@ function addControls(card,n){
     controls.append(mini('✓','Select for subworkflow',()=>togglePick(n),'pick'));
   }
   if(!n.fold){
-    const canPreview=!['SAVE_RESULTS','OMERO_RESULTS','EXPORT'].includes(n.kind);
+    const canPreview=n.kind!=='OMERO_RESULTS';
     if(canPreview) {
       const eye=button('eye','Toggle preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
@@ -1001,7 +1003,7 @@ function addControls(card,n){
     }
     if(box.preview){
       const area=element('div','preview');
-      const photo=element('img');photo.alt='Last output · '+n.label;
+      const photo=element('img');photo.alt=n.kind==='EXPORT'?'Export input':'Last output · '+n.label;
       area.title='Step preview';
       const metrics=element('div','metrics');
       metrics.hidden=true;

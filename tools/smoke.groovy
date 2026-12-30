@@ -401,6 +401,8 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     config.links.add([source:'denoise',target:'segment-2',port:'IMAGES'])
     config.links.add([source:'segment-2',target:'analysis',port:'MEASUREMENTS'])
     config.steps.add([id:'save-results',kind:'SAVE_RESULTS',x:900,y:90,settings:[pdf:true]])
+    def outputView = [preview:true,width:270,extra:38]
+    config.editor = [boxes:['save-results':outputView],routes:[:],groups:[]]
     config.links.add([source:'analysis',target:'save-results',port:'RESULTS'])
     Files.createDirectories(projectFolder.resolve('ci-workflows'))
     Files.writeString(projectFolder.resolve('ci-workflows/integration.json'), json.toJson(config))
@@ -559,6 +561,28 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     println 'SAVE_RESULTS_PDF=' + pdf
     assert Files.isRegularFile(runFolder.resolve('save-results/workflow-run.json'))
     assert finish.results == ['analysis']
+    def expectOutputPreview = { String id ->
+        waitFor("eye and decoded preview on " + id) {
+            onFx { graph.engine.executeScript('''(() => {
+                const card = document.querySelector('[data-node="STEP"]');
+                const eye = card?.querySelector('.eye');
+                const img = card?.querySelector('.preview img');
+                return eye?.getAttribute('aria-pressed')==='true' && img?.naturalWidth > 0;
+            })()'''.replace('STEP',id)) }
+        }
+    }
+    expectOutputPreview('save-results')
+    def page = snapshot().previews['save-results']
+    println 'SAVE_PREVIEW_FIRST '+page
+    assert page.plot && page.count == 2 && page.name == 'Analysis plot'
+    sendCommand(['preview','save-results',1])
+    waitFor('second saved PNG') { def p=snapshot().previews['save-results']; p?.name=='Analysis image' && p.url }
+    println 'SAVE_PREVIEW_SECOND '+snapshot().previews['save-results']
+    sendCommand(['box','save-results',false,270,38])
+    waitFor('hidden saved preview') { !snapshot().previews['save-results'] }
+    sendCommand(['box','save-results',true,270,38])
+    expectOutputPreview('save-results')
+    println 'WORKFLOW_SAVED_PLOTS_OK'
     sendCommand(['results','analysis'])
     def results = nativeWindow('Script Results')
     def outputTabs = waitFor('archived tabs and exports') {
@@ -616,6 +640,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         url?.startsWith('http://127.0.0.1:') && !graph.disabled && graph.opacity==1 ? url : null
     } }
     waitFor('reopened workflow publishes the previous result') { snapshot().run?.results == ['analysis'] }
+    expectOutputPreview('save-results')
     println 'WORKFLOW_RESULTS_AND_WINDOWS_OK'
     def silent = [version:1, steps:[
         [id:'images',kind:'INPUT',x:20,y:90,settings:[:]],
@@ -636,6 +661,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         silent.steps[0], silent.steps[1] + [settings:silent.steps[1].settings + [script:'print("START-"+"x"*110000+"-END")']],
         silent.steps[1] + [id:'independent', y:270, settings:silent.steps[1].settings + [script:'print("SECOND_ANALYSIS_OUTPUT")']],
         silent.steps[2]],
+        editor:[boxes:[save:outputView],routes:[:],groups:[]],
         links:silent.links + [[source:'images',target:'independent',port:'IMAGES'], [source:'independent',target:'save',port:'RESULTS']]]
     assert tool('workflow_save',[name:'Two analyses',workflow:twoScripts]).saved
     runWorkflow('Two analyses.json',[project.imageList[2]])
@@ -649,6 +675,7 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     assert completeText.startsWith('START-') && completeText.stripTrailing().endsWith('-END') && completeText.size() > 110000
     assert Files.readString(twoFolder.resolve('independent/text.txt')).strip() == 'SECOND_ANALYSIS_OUTPUT'
     assert !Files.exists(twoFolder.resolve('report.pdf'))
+    waitFor('text-only results summary') { snapshot().previews.save?.notice == 'Saved 2 logs' }
     println 'WORKFLOW_SAVE_RESULTS_OK'
     assert finish.steps.segment.state == 'Done'
     def badSettings = json.fromJson(json.toJson(config), Map)
@@ -875,9 +902,12 @@ print("PIXEL_OBJECTS_OK")
             def report=tool('workflow_status',[:]); report.state != 'Running' ? report : null
         }
     }
+    extraGraph.editor = [boxes:[export:outputView],routes:[:],groups:[]]
     def extra = runExtra('check-prepare-classify-export',extraGraph,transformedInputs)
     println json.toJson(extra)
     assert extra.state == 'Finished' : extra
+    expectOutputPreview('export')
+    println 'WORKFLOW_EXPORT_PREVIEW_OK'
     def runPath = Path.of(extra.output)
     def checkReport = json.fromJson(Files.readString(runPath.resolve('qc/image-check.json')), List)
     assert checkReport*.decision == ['PASS','SKIP']

@@ -147,6 +147,22 @@ final class WorkflowRunDirectory {
         return regularFolder(folder) && Files.isRegularFile(report,LinkOption.NOFOLLOW_LINKS)?report:null;
     }
 
+    /** A dated run must use its own export, never the latest result from another run. */
+    static Path savedOutput(Path project, String filename, Path snapshot, Workflow.Step step) throws IOException {
+        boolean results = step.kind() == Workflow.Kind.SAVE_RESULTS;
+        for (var run : snapshot == null ? history(project, filename) : java.util.List.of(snapshot)) {
+            var folder = run.resolve(step.id());
+            if (!run.equals(folder.getParent()) || !regularFolder(folder)) continue;
+            if (results) {
+                folder = folder.resolve("results");
+                if (!regularFolder(folder)) continue;
+            }
+            var manifest = folder.resolve(results ? "results.json" : "summary.json");
+            if (Files.isRegularFile(manifest, LinkOption.NOFOLLOW_LINKS)) return manifest;
+        }
+        return null;
+    }
+
     static Path latestAnalysisArchive(Path project, String workflowName, String stepId) throws IOException {
         return latestFile(project,workflowName,stepId,"analysis.zip");
     }
