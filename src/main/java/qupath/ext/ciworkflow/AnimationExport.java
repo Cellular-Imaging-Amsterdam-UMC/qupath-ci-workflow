@@ -137,6 +137,7 @@ final class AnimationExport {
             case UNMIX -> "Separate overlapping channel signals using "+value(s,"method","the selected method").toLowerCase(Locale.ROOT)+" correction.";
             case SEGMENTATION -> "Locate objects with "+value(s,"engine","the configured model").replace('_',' ')+
                     (StepPreview.channel(s)==null?"":" on "+StepPreview.channel(s))+".";
+            case CHANNEL_THRESHOLD -> "Threshold "+value(s,"channel","one channel")+" with "+value(s,"method","OTSU")+" and outline connected regions.";
             case WATERSHED -> "Find nuclei with the QuPath watershed detector on the first image plane.";
             case PIXELS -> "Classify pixels and create "+(Boolean.parseBoolean(value(s,"detections","false"))?"detections":"annotations")+" from connected regions.";
             case OBJECT_CLASSIFIER -> "Apply the saved classifier to measured objects. Colours indicate object classes.";

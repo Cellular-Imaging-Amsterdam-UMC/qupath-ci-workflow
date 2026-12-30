@@ -49,7 +49,7 @@ final class AnimationRecord {
 
     static boolean hasLayer(Step s){
         return switch(s.kind()){
-            case PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
+            case CHANNEL_THRESHOLD, PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
                  MEASURE_FRAMES, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, GROOVY -> true;
             default -> false;
         };
@@ -82,7 +82,7 @@ final class AnimationRecord {
             var roi=obj.getROI();
             if(roi==null||roi.isEmpty())continue;
             RunStats.observe(obj);
-            if(step.kind()==Kind.SEGMENTATION && !step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
+            if((step.kind()==Kind.SEGMENTATION || step.kind()==Kind.CHANNEL_THRESHOLD) && !step.id().equals(obj.getMetadata().get("CI Workflow step")))continue;
             if(step.kind()==Kind.PIXELS && obj.isDetection()!=(step.settings().has("detections")
                     && step.settings().get("detections").getAsBoolean()))continue;
             if((step.kind()==Kind.WATERSHED||step.kind()==Kind.OBJECT_CLASSIFIER) && !obj.isDetection())continue;

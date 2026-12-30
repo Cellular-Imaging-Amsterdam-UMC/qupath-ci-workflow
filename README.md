@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Single Channel Threshold in CI Workflow 0.1.61
+
+Choose one named channel on a 2D image. Select Manual for a fixed raw threshold or choose Otsu, Triangle, Li, Yen, MaxEntropy, IsoData or Mean to compute a threshold per image. Set the growth fraction to 1 for a strict cutoff. Lower it to include weaker connected pixels around seeds. Closing and opening act on the binary mask only. Inspect the mask and the per-image thresholds in threshold.json. Use Measurements for native-resolution shape and channel intensities.
+
 ## Editing selections in CI Workflow 0.1.60
 
 Right-click a card to open its menu. Ctrl+C and Ctrl+V copy and paste a selection inside the editor. Ctrl+D duplicates it without changing the clipboard. Delete asks once for the selection. Undo reverses each change in one operation. Copied steps keep settings, preview sizes, complete groups, internal links and bends. Each copy gets a fresh ID. Check literal IDs in custom scripts. Existing Project images sources with the same settings are shared.

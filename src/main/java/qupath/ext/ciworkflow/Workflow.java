@@ -53,6 +53,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         CALIBRATION("Calibration", "qupath.ext.citools.WorkflowCalibration"),
         DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
+        CHANNEL_THRESHOLD("Single Channel Threshold", "qupath.ext.ciworkflow.WorkflowThreshold"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
         TRACKASTRA("CI Trackastra", "qupath.ext.citrack.WorkflowTracking"),
@@ -95,6 +96,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 case CONFLUENCE -> List.of(Port.IMAGES, Port.RESULTS);
                 case EXPORT, SAVE_RESULTS, OMERO_RESULTS -> List.of();
                 case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
+                case CHANNEL_THRESHOLD -> List.of(Port.IMAGES, Port.OBJECTS);
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 case WATERSHED, SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
@@ -106,7 +108,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             return switch (this) {
                 case INPUT, HCS_PLATE -> "input";
                 case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DRIFT_CORRECTION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
-                case WATERSHED, SEGMENTATION, PIXELS, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
+                case WATERSHED, SEGMENTATION, PIXELS, CHANNEL_THRESHOLD, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
                 case TRACKASTRA, MEASURE_OBJECTS, MEASURE_FRAMES, EXTRA_MEASUREMENTS -> "measure";
                 case GROOVY -> "script";
                 case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS -> "analysis";
@@ -314,8 +316,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             }
             if (step.kind() == Kind.COMPARE_SEGMENTATIONS && (input.size()!=2 ||
                     input.stream().anyMatch(edge -> edge.port()!=Port.OBJECTS || step(edge.source()).bypass()
-                            || !Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.WATERSHED).contains(step(edge.source()).kind()))))
-                nodeIssues.add(new Issue("error", "Compare Segmentations requires Objects from two different active segmentation, pixel classifier or watershed steps."));
+                            || !Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.CHANNEL_THRESHOLD,Kind.WATERSHED).contains(step(edge.source()).kind()))))
+                nodeIssues.add(new Issue("error", "Compare Segmentations needs two active sources from segmentation, pixel classification, single-channel thresholding or watershed."));
             if (step.kind() == Kind.TRACK_ANALYSIS) {
                 var results = input.stream().filter(edge -> edge.port()==Port.RESULTS).map(edge -> step(edge.source()).kind()).toList();
                 if (java.util.Collections.frequency(results,Kind.TRACKASTRA)!=1 ||
@@ -335,6 +337,9 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 output.addAll(step.outputs());
                 try {
                     switch (step.kind()) {
+                        case CHANNEL_THRESHOLD -> {
+                            if(!step.settings().isEmpty())WorkflowThreshold.validateRunSettings(step.settings());
+                        }
                         case WATERSHED -> WorkflowWatershed.validate(step.settings());
                         case GROOVY -> WorkflowGroovy.settings(step.settings());
                         case MEASURE_OBJECTS -> WorkflowMeasureObjects.settings(step.settings());
@@ -349,7 +354,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 }
                 if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS || step.kind() == Kind.WATERSHED) && !measurements(step))
                     output.remove(Port.MEASUREMENTS);
-                if (step.importsHcsCells() || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
+                if (step.importsHcsCells() || step.kind()==Kind.CHANNEL_THRESHOLD || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
                         || step.kind() == Kind.TRACKASTRA || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.MEASURE_FRAMES || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);

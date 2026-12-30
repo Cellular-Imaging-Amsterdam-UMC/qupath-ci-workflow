@@ -29,6 +29,7 @@ Use `INPUT` for existing project images or `HCS_PLATE` for HCS sources. Both emi
 - IMAGE_PREPARATION uses channels (names in output order, empty keeps all), projection (NONE, MAX, MEAN, MIN, SUM, MEDIAN, STANDARD_DEVIATION), crop (NONE or ANNOTATIONS), and optional annotationClass. It writes new OME-Zarr entries. When using annotations, an OBJECTS input can route the entries.
 - DENOISE, DECONVOLVE, UNMIX and IMAGE_PREPARATION default to `settings.keepOutputInProject=false` for new steps. Use false explicitly in generated JSON. Set true only when requested. Preserve saved choices when editing. Older files without the key keep their previous behavior. Downstream steps can use the output during the run, and its image files stay in the run folder. Temporary entries are released even after failure or cancellation. Open temporary images with unsaved edits are retained.
 - INTERACTIVE_ANALYSIS can be left unconfigured for a first run. It is deferred while upstream steps produce measurements. Open its Settings in the editor after the run. The same dialog can preview the plot from that run, and the saved chart is used on the next run.
+- CHANNEL_THRESHOLD (Single Channel Threshold) reads one 2D IMAGES input and emits IMAGES and OBJECTS. Use the exact channel name in channel and method MANUAL with a finite threshold or OTSU, TRIANGLE, LI, YEN, MAX_ENTROPY, ISODATA or MEAN. Automatic thresholds use a 256-bin histogram per image with optional histogramMin and minimumThreshold in raw units. downsample defaults to 1. Bright pixels are strictly above the cutoff. growFraction in (0,1] defaults to 1. Values below 1 allow weaker connected pixels while retaining a strong seed. closeRadius and openRadius are in analysis pixels. minimumArea and minimumSeedArea use µm² when calibrated and original px² otherwise. Choose className for the annotations. Flags fillHoles, replacePrevious, stopIfEmpty, exclusiveRegions and storeOutline default to false. Enable replacement only for prior annotations tagged by this workflow and step. Before an annotation-limited detector, use stopIfEmpty and exclusiveRegions to protect against accidental whole-image inference and unrelated objects. Inspect threshold.json. Use MEASURE_OBJECTS for all-channel measurements.
 - PIXELS applies a saved project pixel classifier and creates annotations or detections. Read the Pixel Classifier skill for region and creation options. Enable `measurements` and connect `MEASUREMENTS` to route shape and intensity measurements to CI Analysis.
 - OBJECT_CLASSIFIER uses classifier (an exact project classifier name), resetExisting, and requireMeasurements. Native object classifications are saved to the entry. Link the OBJECTS or MEASUREMENTS output to Analysis or Export.
 - MEASURE_OBJECTS (Measurements) uses boolean `shape` and `intensity`, both true by default. Choose at least one group. All annotations, detections and cells and all channels are measured at full resolution.
@@ -78,6 +79,8 @@ Opening the editor can restore a recent workflow for the current project. Check 
 
 
 ## Reference
+
+- CHANNEL_THRESHOLD (IMAGES → IMAGES, OBJECTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-channel-threshold
 
 https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.html#workflow
 

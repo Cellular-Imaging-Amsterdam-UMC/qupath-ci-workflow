@@ -198,7 +198,7 @@ final class WorkflowAudit {
                             boolean exists=data.getHierarchy().getAnnotationObjects().stream().anyMatch(a->a.getROI()!=null &&
                                     a.getROI().isArea() && (wanted.isBlank() || wanted.equals(Objects.toString(a.getPathClass(),""))));
                             boolean dynamic=graph.upstreamIds(step.id()).stream().map(graph::step).anyMatch(s->!s.bypass() &&
-                                    (s.kind()==Kind.PIXELS || s.kind()==Kind.GROOVY || s.kind()==Kind.FILTER_OBJECTS ||
+                                    (s.kind()==Kind.PIXELS || s.kind()==Kind.CHANNEL_THRESHOLD || s.kind()==Kind.GROOVY || s.kind()==Kind.FILTER_OBJECTS ||
                                      s.kind()==Kind.WATERSHED || s.importsHcsCells() || s.kind()==Kind.SEGMENTATION));
                             if(!exists || !profile.original) findings.add(new Finding(dynamic||exists?"warning":"error",step.id(),
                                     (dynamic||exists?"Verify upstream crop annotations":"No matching area annotations")+
@@ -289,6 +289,11 @@ final class WorkflowAudit {
                 }
                 if(!xy&&cfg.has("expansion")&&cfg.get("expansion").getAsDouble()>0)
                     issues.add(new Finding("error",id,"Cell expansion requires XY calibration."));
+            }
+            case CHANNEL_THRESHOLD -> {
+                if(p.t>1 || z>1)issues.add(new Finding("error",id,"Single Channel Threshold requires one Z and T plane."));
+                if(Collections.frequency(channels,text(cfg,"channel"))!=1)
+                    issues.add(new Finding("error",id,"Missing or ambiguous threshold channel · "+text(cfg,"channel")));
             }
             case WATERSHED -> {
                 if(p.t>1||z>1)issues.add(new Finding("warning",id,"Watershed processes only the first Z and T plane."));

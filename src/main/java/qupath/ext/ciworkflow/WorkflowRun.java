@@ -367,7 +367,7 @@ final class WorkflowRun {
                     check();
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
-                        || step.kind() == Workflow.Kind.WATERSHED || step.kind() == Workflow.Kind.GROOVY || step.kind()==Workflow.Kind.MEASURE_FRAMES)
+                        || step.kind() == Workflow.Kind.WATERSHED || step.kind()==Workflow.Kind.CHANNEL_THRESHOLD || step.kind() == Workflow.Kind.GROOVY || step.kind()==Workflow.Kind.MEASURE_FRAMES)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
                 if(provenance!=null)provenance.route(step,sources,result);
@@ -413,6 +413,7 @@ final class WorkflowRun {
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";
                     case CONFLUENCE -> "Confluence report saved";
                     case TRACKASTRA -> "Track measurements saved";
+                    case CHANNEL_THRESHOLD -> "Threshold annotations saved for " + result.size() + " image(s)";
                     case WATERSHED -> "Watershed cells saved for " + result.size() + " image(s)";
                     case MEASURE_OBJECTS -> measurementSummary(folder);
                     case GROOVY -> "Script applied to " + result.size() + " image(s)";

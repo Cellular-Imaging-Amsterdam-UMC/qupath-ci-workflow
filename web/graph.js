@@ -42,7 +42,7 @@ const kinds = {
   DRIFT_CORRECTION: ['CI Drift Correction', 'drift'],
   UNMIX: ['CI Spectral Unmixing', 'channels'], DENOISE: ['CI Denoise', 'waves'],
   DECONVOLVE: ['CI Deconvolve', 'lens'],
-  PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
+  CHANNEL_THRESHOLD: ['Single Channel Threshold', 'pixels'], PIXELS: ['CI Pixel Classifier', 'pixels'], SEGMENTATION: ['CI DL Segmentation', 'cells'],
   WATERSHED: ['Watershed Cell Detection', 'cells'],
   OBJECT_CLASSIFIER: ['CI Object Classifier', 'objects'], FILTER_OBJECTS: ['Filter and Label Objects', 'filter'],
   TRACKASTRA: ['CI Trackastra', 'tracks'],

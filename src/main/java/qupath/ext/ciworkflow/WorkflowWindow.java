@@ -1097,7 +1097,7 @@ public final class WorkflowWindow {
             if (step.kind()==Workflow.Kind.EXTRA_MEASUREMENTS){
                 var input=step.settings().deepCopy();
                 var upstream=workflow.upstreamIds(id);
-                var parents=workflow.steps().stream().filter(n->upstream.contains(n.id()) && !n.bypass() && n.kind()==Workflow.Kind.SEGMENTATION)
+                var parents=workflow.steps().stream().filter(n->upstream.contains(n.id()) && !n.bypass() && (n.kind()==Workflow.Kind.SEGMENTATION || n.kind()==Workflow.Kind.CHANNEL_THRESHOLD))
                         .map(Workflow.Step::id).toList();
                 input.add("_segmentationSteps",Workflow.JSON.toJsonTree(parents));
                 var labels=new JsonObject();
@@ -1105,6 +1105,7 @@ public final class WorkflowWindow {
                     var config=workflow.step(parent).settings();
                     var engine=config.get("engine");
                     if(engine!=null && engine.isJsonPrimitive())labels.addProperty(parent,engine.getAsString());
+                    else if(workflow.step(parent).kind()==Workflow.Kind.CHANNEL_THRESHOLD)labels.addProperty(parent,"Single Channel Threshold");
                 }
                 input.add("_stepLabels",labels);
                 configuredStep=new Workflow.Step(id,step.kind(),step.x(),step.y(),input,step.bypass());

@@ -100,6 +100,14 @@ final class StepPreview {
                 for(var obj:hierarchy.getFlattenedObjectList(null)){
                     var roi=obj.getROI();
                     if(roi==null||roi.getZ()!=0||roi.getT()!=0)continue;
+                    if(step.kind()==Workflow.Kind.CHANNEL_THRESHOLD){
+                        if(obj.isAnnotation() && step.id().equals(obj.getMetadata().get("CI Workflow step"))){
+                            var shape=transform.createTransformedShape(roi.getShape());
+                            g.setColor(new Color(25,210,171,76));g.fill(shape);
+                            g.setColor(new Color(98,255,207));g.draw(shape);
+                        }
+                        continue;
+                    }
                     if(step.kind()==Workflow.Kind.PIXELS && obj.isAnnotation() && obj.getPathClass()!=null
                             && obj.getPathClass().getColor()!=null && roi.isArea()){
                         var color=new Color(obj.getPathClass().getColor());
@@ -129,6 +137,8 @@ final class StepPreview {
     }
 
     static String channel(Workflow.Step step) {
+        if(step.kind()==Workflow.Kind.CHANNEL_THRESHOLD && !step.bypass() && step.settings().has("channel"))
+            return step.settings().get("channel").getAsString();
         if(step.kind()!=Workflow.Kind.SEGMENTATION || step.bypass()
                 || !(step.settings().get("channels") instanceof com.google.gson.JsonObject channels)
                 || !(channels.get("primary") instanceof com.google.gson.JsonObject first))return null;

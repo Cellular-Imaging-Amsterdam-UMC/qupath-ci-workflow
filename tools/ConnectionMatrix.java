@@ -25,6 +25,7 @@ public class ConnectionMatrix {
     static Step sample(Kind kind, String id) {
         var config=new JsonObject();
         switch(kind){
+            case CHANNEL_THRESHOLD -> config.addProperty("channel","DAPI");
             case SEGMENTATION,PIXELS -> config.addProperty("measurements",true);
             case HCS_PLATE -> config.addProperty("importCells",true);
             case GROOVY -> config.addProperty("script","println 1");
@@ -200,7 +201,7 @@ public class ConnectionMatrix {
             boolean valid=declared(specs.get(from),"outputs").contains(port)
                     && declared(specs.get(to),"inputs").contains(port)
                     && (to!=Kind.OMERO_RESULTS||from==Kind.ANALYSIS)
-                    && (to!=Kind.COMPARE_SEGMENTATIONS||Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.WATERSHED).contains(from))
+                    && (to!=Kind.COMPARE_SEGMENTATIONS||Set.of(Kind.SEGMENTATION,Kind.PIXELS,Kind.CHANNEL_THRESHOLD,Kind.WATERSHED).contains(from))
                     && (to!=Kind.TRACK_ANALYSIS||port==Port.MEASUREMENTS||Set.of(Kind.TRACKASTRA,Kind.CONFLUENCE).contains(from));
             boolean legacy=from==Kind.SEGMENTATION && to==Kind.ANALYSIS && port==Port.IMAGES;
             boolean found=false;
