@@ -878,7 +878,8 @@ public final class WorkflowWindow {
             choose.getDialogPane().setExpandableContent(new Label("Review scripts and destinations before running."));
             CiUi.decorate(choose.getDialogPane());
             var part=choose.showAndWait().orElse(null);
-            if(part!=null) commitEdit(CanvasLayout.insert(workflow,part.source(),part.group(),position(args.get(2)),position(args.get(3))),null);
+            if(part!=null) commitEdit(CanvasLayout.insert(workflow,part.source(),part.group(),position(args.get(2)),
+                    position(args.get(3)),args.size()>4 && args.get(4).getAsBoolean()),null);
         } else {
             var old=view.find(args.get(2).getAsString());
             commitEdit(workflow.view(view.group(old, "ungroup".equals(op) ? null :
@@ -1666,9 +1667,29 @@ public final class WorkflowWindow {
                     new Workflow.Step(node.id(), node.kind(), position(args.get(2)), position(args.get(3)), node.settings(), node.bypass()));
             case "arrange" -> arrangeSteps(args.get(1).getAsJsonArray(), args.get(2).getAsJsonObject(),
                     args.get(3).getAsJsonObject(), args.get(4).getAsBoolean());
-            case "move-group" -> arrangeSteps(args.get(1).getAsJsonArray(), null, null, false);
+            case "move-group", "snap" -> arrangeSteps(args.get(1).getAsJsonArray(), null, null, false);
+            case "route-only" -> {
+                if (isRunning() || viewedRun != null) return;
+                var layout = workflow.editor();
+                var routes = routesFrom(args.get(1).getAsJsonObject(), layout.routes());
+                commitEdit(workflow.view(new CanvasLayout(layout.boxes(), routes, layout.groups())), selection);
+            }
             default -> throw new IllegalArgumentException("Unknown workflow editor action.");
         }
+    }
+
+    private Map<String,List<CanvasLayout.Point>> routesFrom(JsonObject supplied,
+            Map<String,List<CanvasLayout.Point>> previous) {
+        // Routing alone only updates visible edges. Leave links inside collapsed groups alone.
+        var routes = new LinkedHashMap<>(previous);
+        for (var link : workflow.links()) {
+            var key = CanvasLayout.key(link);
+            if (!supplied.has(key)) continue;
+            var points = Workflow.JSON.fromJson(supplied.get(key), CanvasLayout.Point[].class);
+            if (points.length == 0) routes.remove(key);
+            else routes.put(key,List.of(points));
+        }
+        return routes;
     }
 
     private void arrangeSteps(JsonArray positions, JsonObject routes, JsonObject sizes, boolean group) {
@@ -1690,13 +1711,7 @@ public final class WorkflowWindow {
         // even if the cards have not moved. A single undo restores both.
         var layout = workflow.editor();
         if (routes != null) {
-            var nextRoutes = new LinkedHashMap<String,List<CanvasLayout.Point>>();
-            for (var link : workflow.links()) {
-                var key = CanvasLayout.key(link);
-                if (!routes.has(key)) continue;
-                var points = Workflow.JSON.fromJson(routes.get(key), CanvasLayout.Point[].class);
-                if (points.length > 0) nextRoutes.put(key,List.of(points));
-            }
+            var nextRoutes = routesFrom(routes, Map.of());
             var boxes = new LinkedHashMap<>(layout.boxes());
             for (var step : updated) {
                 if (!sizes.has(step.id())) continue;

@@ -97,7 +97,9 @@ final class GraphEndpoint implements AutoCloseable {
                 else response(out,"200 OK","application/json",current.bytes(),"X-CI-Revision: "+current.revision()+"\r\n");
             } else if (first[0].equals("GET") && first[1].equals(base + "rendered")) {
                 response(out, "200 OK", "text/plain", Integer.toString(rendered).getBytes(StandardCharsets.UTF_8));
-            } else if (first[0].equals("POST") && source.equals(origin) && length > 0 && length <= 4096) {
+            } else if (first[0].equals("POST") && source.equals(origin) && length > 0
+                    && length <= (first[1].equals(base + "command") ? 256 * 1024 : 4096)) {
+                // A single undoable layout can contain up to 150 links with 20 points each.
                 byte[] body = in.readNBytes(length);
                 if (body.length != length) return;
                 var payload = new String(body, StandardCharsets.UTF_8);

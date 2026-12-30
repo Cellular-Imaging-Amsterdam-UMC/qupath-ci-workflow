@@ -67,6 +67,10 @@ record CanvasLayout(Map<String,Box> boxes, Map<String,List<Point>> routes, List<
     Group find(String id) {return groups.stream().filter(g->g.members().contains(id)).findFirst().orElseThrow();}
 
     static Workflow insert(Workflow graph, Workflow source, Group template, double x,double y) {
+        return insert(graph, source, template, x, y, false);
+    }
+
+    static Workflow insert(Workflow graph, Workflow source, Group template, double x,double y,boolean snap) {
         var ids=new LinkedHashMap<String,String>();
         var steps=new ArrayList<>(graph.steps());
         var links=new ArrayList<>(graph.links());
@@ -90,7 +94,12 @@ record CanvasLayout(Map<String,Box> boxes, Map<String,List<Point>> routes, List<
                     }
                 }
             }
-            steps.add(new Workflow.Step(id,s.kind(),Math.min(8000,x+s.x()-left),Math.min(8000,y+s.y()-top),settings,s.bypass()));
+            double px = Math.min(8000,x+s.x()-left), py = Math.min(8000,y+s.y()-top);
+            if (snap) {
+                px = Math.round(px/20.0)*20;
+                py = Math.round(py/20.0)*20;
+            }
+            steps.add(new Workflow.Step(id,s.kind(),px,py,settings,s.bypass()));
             var box=source.editor().boxes().get(s.id());
             if(box!=null) layout=layout.box(id,box);
         }

@@ -5,7 +5,15 @@ body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clam
 #canvas{display:grid;overflow:hidden;grid-template-rows:minmax(0,1fr) auto;min-width:0;min-height:0}
 .graph-footer,.legend,.graph-controls{display:flex;align-items:center;gap:13px}
 .graph-footer{padding:5px 12px;color:var(--muted);font-size:12px;background:var(--panel);border-top:1px solid var(--line);min-width:0}
-.graph-controls{margin-left:auto;justify-content:flex-end}
+.graph-controls{margin-left:auto;justify-content:flex-end;flex-wrap:wrap;row-gap:5px}
+.snap-grid{display:inline-flex;align-items:center;gap:6px;white-space:nowrap;cursor:pointer}
+.snap-grid input{margin:0;accent-color:var(--green);cursor:pointer}
+.snap-grid input:disabled{cursor:default}
+#board.snap-grid-on{background-position:-10px -10px;--dot:#579488}
+:root.light #board.snap-grid-on{--dot:#76a29b}
+@media(max-width:1130px){.graph-footer .legend{display:none}}
+@media(max-width:790px){.graph-footer{flex-wrap:wrap}.graph-controls{gap:5px;flex:1 1 100%}}
+
 .graph-footer.has-message .legend,#caption:empty{display:none}
 #caption{white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #check{white-space:nowrap;font-weight:700;color:var(--muted)}#check[data-quality=error]{color:var(--err)}#check[data-quality=warning]{color:var(--warn)}

@@ -1,6 +1,13 @@
 # CI Workflow for QuPath 0.7
 
-## Editor layout in CI Workflow 0.1.55
+## Editor layout in CI Workflow 0.1.56
+
+Snap to grid starts off. Enable it beside the connection status to align card origins
+to a 20-unit grid. Card placement and dragging use the same grid at every zoom level.
+The plus button and mouse wheel zoom up to 300%. Click the percentage to reset to 100%.
+Choose Auto Arrange → Route connections only to replace bends around the existing cards.
+This preserves positions, sizes, groups and links. If a port is blocked by an overlapping
+card, move the card and retry. Undo restores the previous routing.
 
 Run `node --test arrange.test.mjs` in `web` to check preview sizing, branch placement and
 routing in both layouts. The desktop smoke test checks the dialog, saved points and fresh runs.

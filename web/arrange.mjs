@@ -74,7 +74,6 @@ function blocked(a,b,cards) {
 
 // Use free gutters around cards. Never carry hand-placed routing points into a fresh arrangement.
 function route(a,b,cards,from,to,gap) {
-  if (!blocked(a,b,cards)) return [];
   const left=from.right+gap, right=Math.max(12,to.x-gap);
   if (left<=right && !cards.some(c=>c.x<right && c.x+c.w>left)){
     const x=Math.round((left+right)/2);
@@ -89,9 +88,101 @@ function route(a,b,cards,from,to,gap) {
     end=Math.max(end,bottom);
   }
   if(end+24<=9000)lanes.push(end+24);
+  if (!lanes.length) return null;
   const mid=(a.y+b.y)/2;
   const y=lanes.sort((p,q)=>Math.abs(p-mid)-Math.abs(q-mid))[0];
   return [{x:left,y:a.y},{x:left,y},{x:right,y},{x:right,y:b.y}];
+}
+
+// The grid is anchored to the board, not the current viewport or zoom.
+export const gridStep=20;
+export function snap(value,minimum=0,maximum=8000) {
+  return Math.max(Math.ceil(minimum/gridStep)*gridStep,
+    Math.min(Math.floor(maximum/gridStep)*gridStep,Math.round(value/gridStep)*gridStep));
+}
+
+function free(a,b,boxes) {
+  const x1=Math.min(a.x,b.x),x2=Math.max(a.x,b.x);
+  const y1=Math.min(a.y,b.y),y2=Math.max(a.y,b.y);
+  return !boxes.some(r=>x1<r.x+r.w && x2>r.x && y1<r.y+r.h && y2>r.y);
+}
+
+function usable(points,a,b,cards) {
+  if (!points?.length || points.length>20 || points[0].x<=a.x || points.at(-1).x>=b.x) return false;
+  const path=[a,...points,b];
+  return points.every(p=>p.x>=0 && p.x<=9000 && p.y>=0 && p.y<=9000)
+    && path.slice(1).every((p,i)=>free(path[i],p,cards));
+}
+
+// Manually positioned cards need not form columns or leave a clear lane across
+// the whole board. Search only the horizontal and vertical lines at their margins.
+// Each breadth-first level adds one bend. Keep the shortest path at equal depth.
+function detour(a,b,cards,pad) {
+  const start={x:a.x+pad,y:a.y},end={x:b.x-pad,y:b.y};
+  if (end.x<0 || start.x>9000 || !free(a,start,cards) || !free(end,b,cards)) return null;
+  const boxes=cards.map(c=>({x:c.x-pad,y:c.y-pad,w:c.w+2*pad,h:c.h+2*pad}));
+  const coords=values=>[...new Set(values.filter(x=>x>=0 && x<=9000))].sort((a,b)=>a-b);
+  const xs=coords([start.x,end.x,...cards.flatMap(c=>[c.x-pad,c.x+c.w+pad])]);
+  const ys=coords([a.y,b.y,...cards.flatMap(c=>[c.y-pad,c.y+c.h+pad])]);
+  const key=(x,y)=>y*xs.length+x;
+  let front=new Map(), vertical=true;
+  const seen=[new Set(),new Set()];
+  const i=xs.indexOf(start.x),j=ys.indexOf(start.y);
+  if(i<0||j<0||!free(start,start,boxes)||!free(end,end,boxes))return null;
+  front.set(key(i,j),{i,j,point:start,cost:0,prev:null});
+  for(let depth=1;depth<=20 && front.size;depth++,vertical=!vertical){
+    const next=new Map(),done=seen[depth%2];
+    let best=null;
+    for(const node of front.values()){
+      for(const sign of [-1,1]){
+        let x=node.i,y=node.j;
+        while(true){
+          if(vertical)y+=sign;else x+=sign;
+          if(x<0||x>=xs.length||y<0||y>=ys.length)break;
+          const id=key(x,y);
+          const point={x:xs[x],y:ys[y]};
+          if(!free(node.point,point,boxes))break;
+          if(done.has(id))continue;
+          const cost=node.cost+Math.abs(node.point.x-point.x)+Math.abs(node.point.y-point.y);
+          if(next.has(id) && next.get(id).cost<=cost)continue;
+          const state={i:x,j:y,point,cost,prev:node};
+          next.set(id,state);
+          if(point.x===end.x && point.y===end.y && (!best||best.cost>cost))best=state;
+        }
+      }
+    }
+    if(best){
+      const points=[];
+      for(let node=best;node;node=node.prev)points.unshift(node.point);
+      if(!vertical)points.pop(); // The final horizontal segment continues to the socket.
+      if(usable(points,a,b,cards))return points;
+    }
+    for(const id of next.keys())done.add(id);
+    front=next;
+  }
+  return null;
+}
+
+export function routeConnections(cards,links,gap=32) {
+  const byId=new Map(cards.map(c=>[c.id,{...c,right:c.x+c.w}]));
+  const routes={},unresolved=[];
+  for(const link of links){
+    const from=byId.get(link.from),to=byId.get(link.to);
+    const a={x:from.right,y:from.y+link.outY},b={x:to.x,y:to.y+link.inY};
+    if(!blocked(a,b,cards)){
+      routes[link.key]=[]; // Explicitly clear any old bends on a direct link.
+      continue;
+    }
+    const candidate=route(a,b,cards,from,to,gap);
+    let path=usable(candidate,a,b,cards)?candidate:null;
+    for(const pad of [16,8,2]){
+      if(path)break;
+      path=detour(a,b,cards,pad);
+    }
+    if(path)routes[link.key]=path;
+    else unresolved.push(link.key); // Overlapping endpoints: preserve this link's manual route.
+  }
+  return {routes,unresolved};
 }
 
 export function arrangeGraph(cards,links,options,availableWidth) {
@@ -113,15 +204,9 @@ export function arrangeGraph(cards,links,options,availableWidth) {
     while(!fits(placed) && count<cards.length && 38+count*step<=8000)placed=wrap(++count);
     if(!fits(placed))throw Error('The graph is too large to arrange. Reduce card sizes or collapse a group.');
   }
-  const rights=new Map();
-  for(const c of placed)rights.set(c.x,Math.max(rights.get(c.x)||0,c.x+c.w));
-  const byId=new Map(placed.map(c=>[c.id,{...c,right:rights.get(c.x)}]));
-  const routes={};
-  for(const link of links){
-    const from=byId.get(link.from),to=byId.get(link.to);
-    const a={x:from.x+from.w,y:from.y+link.outY},b={x:to.x,y:to.y+link.inY};
-    const points=route(a,b,placed,from,to,Math.min(32,Math.floor(gapX/2)));
-    if(points.length)routes[link.key]=points;
-  }
+  if(options.snap)placed=placed.map(c=>({...c,x:snap(c.x,20),y:snap(c.y)}));
+  const {routes,unresolved}=routeConnections(placed,links,Math.min(32,Math.floor(gapX/2)));
+  if(unresolved.length)throw Error('Some cards have no free route. Increase spacing or reduce card sizes.');
+  for(const key of Object.keys(routes))if(!routes[key].length)delete routes[key];
   return {positions:placed.map(c=>[c.id,c.x,c.y]),routes};
 }

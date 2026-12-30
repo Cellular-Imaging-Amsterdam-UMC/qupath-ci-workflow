@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import {arrangeGraph, sizeFor} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, snap} from './arrange.mjs';
 
 const cards=['image','check','clean','blue','red','measure','plot','save'].map((id,i)=>({
   id,w:[219,219,320,350,460,219,360,219][i],h:i===4?570:200
@@ -49,4 +49,57 @@ test('card interiors are clear and saved routes fit the canvas at each spacing',
       }
     }
   }
+});
+
+test('snap is in board units and does not change size, preview or the input model',()=>{
+  assert.equal(snap(38),40);
+  assert.equal(snap(1995.2636),2000);
+  assert.equal(snap(2,12),20);
+  assert.equal(snap(8009),8000);
+  for(const layout of ['COLUMNS','ROWS']) {
+    const {positions}=arrangeGraph(cards,links,{layout,limit:3,spacing:'NORMAL',snap:true},1400);
+    for(const [,x,y] of positions)assert.ok(x%20===0 && y%20===0);
+  }
+});
+
+test('routing alone clears stale bends, keeps fractional card positions and avoids staggered obstacles',()=>{
+  const placed=[
+    {id:'a',x:38.2,y:101.75,w:250,h:210},
+    {id:'b',x:381,y:20,w:230,h:340},
+    {id:'c',x:478,y:395,w:280,h:340},
+    {id:'d',x:814.2,y:119.7,w:220,h:320},
+    {id:'e',x:720,y:510,w:315,h:200}
+  ];
+  const before=JSON.stringify(placed);
+  const items=[['a','b'],['a','d'],['d','a'],['b','c']].map(([from,to])=>({
+    from,to,outY:50,inY:60,key:from+to,points:[{x:7000,y:7100}]}));
+  const {routes,unresolved}=routeConnections(placed,items);
+  assert.deepEqual(unresolved,[]);
+  assert.deepEqual(routes.ab,[]);
+  assert.equal(JSON.stringify(placed),before);
+  for(const link of items.slice(1)){
+    const a=placed.find(c=>c.id===link.from), b=placed.find(c=>c.id===link.to);
+    const points=routes[link.key];
+    assert.ok(points.length && points.length<=20);
+    const path=[{x:a.x+a.w,y:a.y+link.outY}, ...points, {x:b.x,y:b.y+link.inY}];
+    for(let i=1;i<path.length;i++){
+      const p=path[i-1],q=path[i];
+      assert.ok(p.x===q.x||p.y===q.y);
+      for(const c of placed)assert.ok(Math.max(p.x,q.x)<=c.x || Math.min(p.x,q.x)>=c.x+c.w ||
+          Math.max(p.y,q.y)<=c.y || Math.min(p.y,q.y)>=c.y+c.h);
+    }
+  }
+});
+
+test('detour threads a narrow gap and flags covered ports rather than moving a card',()=>{
+  const input={id:'a',x:35,y:200,w:215,h:215}, output={id:'b',x:950,y:120,w:215,h:215};
+  const link={key:'wire',from:'a',to:'b',outY:70,inY:70};
+  const walls=[{id:'one',x:300,y:0,w:240,h:360},{id:'two',x:580,y:100,w:320,h:580},
+    {id:'three',x:240,y:455,w:320,h:310}];
+  const result=routeConnections([input,output,...walls],[link]);
+  assert.deepEqual(result.unresolved,[]);
+  assert.ok(result.routes.wire.length>4);
+  const blocked=routeConnections([input,output,{id:'overlap',x:225,y:230,w:100,h:100}],[link]);
+  assert.deepEqual(blocked.unresolved,['wire']);
+  assert.ok(!('wire' in blocked.routes));
 });

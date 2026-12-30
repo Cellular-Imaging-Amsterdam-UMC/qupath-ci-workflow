@@ -1,5 +1,5 @@
 import { NodeEditor, ClassicPreset } from 'rete';
-import {arrangeGraph, sizeFor} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, snap} from './arrange.mjs';
 import stepIcons from './step-icons.json';
 
 const board = document.querySelector('#board');
@@ -9,6 +9,17 @@ const zoomIn = document.querySelector('#zoom-in');
 const zoomOut = document.querySelector('#zoom-out');
 const zoomReset = document.querySelector('#zoom-reset');
 const minZoom = 0.1;
+const maxZoom = 3;
+const snapGrid = document.querySelector('#snap-grid');
+function coord(v,min=0) {
+  return snapGrid.checked ? snap(v,min) : Math.max(min,Math.min(8000,v));
+}
+snapGrid.addEventListener('change',()=>{
+  board.classList.toggle('snap-grid-on',snapGrid.checked);
+  if (!snapGrid.checked || !model || running() || model.historical) return;
+  const aligned=nodes.map(n=>[n.id,coord(n.x,12),coord(n.y)]);
+  command('snap',aligned);
+});
 let zoom = 1;
 let autoFit = true;
 let resizing;
@@ -130,15 +141,15 @@ function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight 
   if (drag || wire?.point || pan) return;
   if(shaping)return;
   const previous = zoom;
-  zoom = Math.max(minZoom, Math.min(1, Math.round(value * 1000) / 1000));
+  zoom = Math.max(minZoom, Math.min(maxZoom, Math.round(value * 1000) / 1000));
   const left = (viewport.scrollLeft + x) * zoom / previous - x;
   const top = (viewport.scrollTop + y) * zoom / previous - y;
   board.style.transform = 'scale(' + zoom + ')';
-  board.style.setProperty('--port-scale', Math.min(1.38, 1 / zoom));
+  board.style.setProperty('--port-scale', Math.max(1, Math.min(1.38, 1 / zoom)));
   board.classList.toggle('compact', zoom < 0.72);
   board.classList.toggle('overview', zoom < 0.55);
   zoomReset.textContent = Math.round(100 * zoom) + '%';
-  zoomIn.disabled = zoom >= 1;
+  zoomIn.disabled = zoom >= maxZoom;
   zoomOut.disabled = zoom <= minZoom;
   layoutBounds(cardHeights());
   viewport.scrollLeft = left;
@@ -148,7 +159,7 @@ function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight 
 function fitGraph() {
   autoFit=true;
   const size = contentSize(cardHeights());
-  setZoom(Math.min((viewport.offsetWidth - 16) / size.w, (viewport.offsetHeight - 16) / size.h), 0, 0);
+  setZoom(Math.min(1, (viewport.offsetWidth - 16) / size.w, (viewport.offsetHeight - 16) / size.h), 0, 0);
   viewport.scrollLeft = viewport.scrollTop = 0;
   paint();
 }
@@ -203,7 +214,8 @@ function curve(context, from, to, color, dashed, turnY = null) {
   if (turnY === null && (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5)) {
     context.lineTo(to.x,to.y);
   } else if (turnY === null) {
-    const pull = Math.max(38, (to.x - from.x) * .5);
+    const dx = to.x - from.x;
+    const pull = dx > 0 ? Math.min(dx, Math.max(38, dx * .5)) : 38;
     context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
   } else {
     const right = from.x + 19;
@@ -311,7 +323,7 @@ function arrange({detail:options}) {
   try{
     // Measure real text wrapping, port heights and preview controls at the proposed size.
     // Restore the DOM immediately. Java commits positions, sizes, groups and routes together.
-    if(options.resize)for(const n of ordered)if(!n.fold){
+    if(!options.routesOnly && options.resize)for(const n of ordered)if(!n.fold){
       const el=elements.get(n.id),box=sizeFor(boxFor(n));
       sizes[n.id]=box;
       set(el,'width',box.width+'px');
@@ -321,7 +333,7 @@ function arrange({detail:options}) {
     const pins=pinPositions();
     const cards=ordered.map(n=>{
       const el=elements.get(n.id);
-      return {id:n.id,w:el.offsetWidth,h:el.offsetHeight};
+      return {id:n.id,x:n.x,y:n.y,w:el.offsetWidth,h:el.offsetHeight};
     });
     const connections=edges.map(e=>{
       const from=e.from.parentBlock||e.from,to=e.to.parentBlock||e.to;
@@ -329,10 +341,18 @@ function arrange({detail:options}) {
         outY:Math.round(pin(pins,e.from,e.sourceOutput,'output').y-from.y),
         inY:Math.round(pin(pins,e.to,e.targetInput,'input').y-to.y)};
     });
-    const {positions,routes}=arrangeGraph(cards,connections,options,(viewport.offsetWidth-16)/zoom);
+    if (options.routesOnly) {
+      const {routes,unresolved}=routeConnections(cards,connections);
+      clearWire();
+      command('route-only',routes).then(()=>{
+        if(unresolved.length)message('Kept '+unresolved.length+' blocked route(s). Separate overlapping cards and try again.');
+      });
+      return;
+    }
+    const {positions,routes}=arrangeGraph(cards,connections,{...options,snap:snapGrid.checked},(viewport.offsetWidth-16)/zoom);
     for(const n of nodes.filter(n=>n.parentBlock)){
       const [,x,y]=positions.find(v=>v[0]===n.parentBlock.id);
-      positions.push([n.id,Math.max(0,Math.min(8000,x+n.x-n.parentBlock.x)),Math.max(0,Math.min(8000,y+n.y-n.parentBlock.y))]);
+      positions.push([n.id,coord(x+n.x-n.parentBlock.x),coord(y+n.y-n.parentBlock.y)]);
     }
     clearWire();
     command('arrange',positions,routes,sizes,options.group);
@@ -354,7 +374,7 @@ function nextLocation() {
 
 function compose(kind, point) {
   if (model?.run?.state !== 'Running' && (!model?.availableKinds || model.availableKinds.includes(kind)))
-    command('add',kind,Math.max(12, point.x),Math.max(0,point.y));
+    command('add',kind,coord(point.x,12),coord(point.y));
 }
 const categoryOrder = ['input', 'prepare', 'segment', 'measure', 'script', 'analysis', 'export'];
 
@@ -590,8 +610,8 @@ viewport.addEventListener('pointermove',event => {
   }
   if (wire?.point) { wire.point=intrinsic(event); paint(); }
   if (!drag) return;
-  const x = Math.max(12, Math.min(8000, drag.x + (event.clientX - drag.cx) / zoom));
-  const y = Math.max(0, Math.min(8000, drag.y + (event.clientY - drag.cy) / zoom));
+  const x = coord(drag.x + (event.clientX - drag.cx) / zoom,12);
+  const y = coord(drag.y + (event.clientY - drag.cy) / zoom);
   if ((Math.abs(x-drag.x)+Math.abs(y-drag.y))*zoom<4 && !drag.moved) return;
   drag.moved=true;
   Object.assign(drag.node,{x,y});
@@ -604,7 +624,9 @@ viewport.addEventListener('pointerup',event => {
     if(moved){const card=drag.card;card.dataset.moved='true';setTimeout(()=>delete card.dataset.moved,150);}
     drag=null;
     if(moved&&node.fold){
-      command('move-group',nodes.map(n=>[n.id,Math.max(0,Math.min(8000,n.x+(n.parentBlock===node?node.x-dragStartX:0))),Math.max(0,Math.min(8000,n.y+(n.parentBlock===node?node.y-dragStartY:0)))]));
+      command('move-group',nodes.map(n=>n.parentBlock===node
+        ?[n.id,coord(n.x+node.x-dragStartX),coord(n.y+node.y-dragStartY)]
+        :[n.id,n.x,n.y]));
     }else if (moved) command('move',node.id,node.x,node.y);
     paint();
   }
@@ -738,6 +760,11 @@ function draw() {
 async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
+  if (!model || next.session!==model.session || next.editorVersion!==model.editorVersion) {
+    snapGrid.checked=false;
+    board.classList.remove('snap-grid-on');
+  }
+  snapGrid.disabled=next.historical || next.run?.state==='Running' || !!next.trial?.busy;
   document.documentElement.classList.toggle('light',!next.dark);
   updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'), next.categories);
   const key=JSON.stringify([next.session,next.workflow]);
@@ -832,7 +859,7 @@ const grouping=mini('Group','Group selected steps · Ctrl-click steps to select'
   command('group','create',[...picked]);
 },'group-selection');
 const insert=mini('Insert','Insert a subworkflow from this project',()=>{
-  const p=nextLocation();command('group','insert',p.x,p.y);
+  const p=nextLocation();command('group','insert',coord(p.x,12),coord(p.y),snapGrid.checked);
 });
 document.querySelector('#group-context').append(grouping);
 document.querySelector('.group-tools').append(insert);
@@ -1065,6 +1092,19 @@ function shapeMove(e){
     s.extra=Math.max(0,Math.min(900,s.box.extra+dh));
     s.left=s.n.x+(west?s.box.width-s.width:0);
     s.top=s.n.y+(north?s.box.extra-s.extra:0);
+    if(snapGrid.checked && !running()){
+      // Snap the moving origin, keeping the opposite side fixed and the box within its limits.
+      if(west){
+        const edge=s.n.x+s.box.width;
+        const x=snap(s.left,Math.max(0,edge-1200),Math.min(8000,edge-width));
+        if(x>=0 && edge-x>=width && edge-x<=1200){s.left=x;s.width=Math.round(edge-x);}
+      }
+      if(north){
+        const edge=s.n.y+s.box.extra;
+        const y=snap(s.top,Math.max(0,edge-900),Math.min(8000,edge));
+        if(y>=0 && edge-y>=0 && edge-y<=900){s.top=y;s.extra=Math.round(edge-y);}
+      }
+    }
     // Resize an outline only. Resampling a large WebKit texture for every
     // pointer event can stall the renderer on high-DPI displays.
     if(!s.outline){

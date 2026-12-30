@@ -121,6 +121,22 @@ try {
         },30);true""")
         Thread.sleep(800)
     }
+    assert !js("document.querySelector('#snap-grid').checked")
+    def positionOfPrep = { js("document.querySelector('[data-node=prep]').style.transform") }
+    def originalPosition=positionOfPrep()
+    click('#snap-grid')
+    assert positionOfPrep()=='translate(320px, 80px)'
+    js("document.querySelector('#zoom-reset').click();for(let i=0;i<8;i++)document.querySelector('#zoom-in').click();true")
+    assert js("document.querySelector('#zoom-reset').textContent")=='300%'
+    simulate('[data-node=prep] .head',69,116)
+    assert positionOfPrep()=='translate(340px, 120px)'
+    js("document.querySelector('#zoom-reset').click();true")
+    click('#snap-grid')
+    simulate('[data-node=prep] .head',7,9)
+    assert positionOfPrep()=='translate(347px, 129px)'
+    for(int i=0;i<3;i++){onFx{win.scene.lookup('#workflow-undo').fire()};Thread.sleep(410)}
+    assert positionOfPrep()==originalPosition
+    println 'SNAP_DRAG_300_OK'
     for(def dir:['n','ne','e','se','s','sw','w','nw']){
         def node="document.querySelector('[data-node=prep]')"
         def width=js(node+".offsetWidth")

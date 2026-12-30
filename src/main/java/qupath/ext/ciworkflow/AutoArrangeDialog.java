@@ -21,7 +21,7 @@ final class AutoArrangeDialog {
         @Override public String toString() { return label(this); }
     }
 
-    record Options(Layout layout, int limit, Spacing spacing, boolean resize, boolean group) {}
+    record Options(Layout layout, int limit, Spacing spacing, boolean resize, boolean group, boolean routesOnly) {}
 
     static Optional<Options> show(Window owner) {
         var dialog = CiUi.<Options>dialog();
@@ -46,16 +46,19 @@ final class AutoArrangeDialog {
                 count, field("Spacing", spacing), resize,
                 note("Enlarge small previews and minimize cards without a preview. Keep larger previews."),
                 group, note("Group adjacent steps in the same category that share an input or a connection. Existing groups stay intact."),
-                new Separator(), note("Replace routing points and draw new bends where needed. Undo restores the previous layout."));
+                new Separator(), note("Route connections only replaces bends without moving, resizing or grouping cards. Undo restores the previous layout."));
         form.setPrefWidth(420);
         form.setPadding(new Insets(0,4,2,4));
         var pane = dialog.getDialogPane();
         pane.setContent(form);
         var apply = new ButtonType("Arrange",ButtonBar.ButtonData.OK_DONE);
-        pane.getButtonTypes().setAll(ButtonType.CANCEL,apply);
+        var route = new ButtonType("Route connections only", ButtonBar.ButtonData.OTHER);
+        pane.getButtonTypes().setAll(ButtonType.CANCEL,route,apply);
+        pane.lookupButton(route).setId("arrange-route-only");
         pane.lookupButton(apply).setId("arrange-apply");
-        dialog.setResultConverter(action -> action == apply ?
-                new Options(layout.getValue(),limit.getValue(),spacing.getValue(),resize.isSelected(),group.isSelected()) : null);
+        dialog.setResultConverter(action -> action == apply || action == route ?
+                new Options(layout.getValue(),limit.getValue(),spacing.getValue(),resize.isSelected(),
+                        group.isSelected(),action == route) : null);
         return dialog.showAndWait();
     }
 

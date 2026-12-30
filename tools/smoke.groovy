@@ -115,8 +115,13 @@ try {
                 return 'wires';
               get('#zoom-fit').click();
               get('#zoom-reset').click();
-              get('#zoom-in').click();
-              return get('#zoom-reset').textContent === '100%' && get('#zoom-in').disabled ? 'ok' : 'reset';
+              if(get('#snap-grid').checked || get('#zoom-in').disabled)return 'initial controls';
+              for(let i=0;i<9;i++)get('#zoom-in').click();
+              if(get('#zoom-reset').textContent!=='300%' || !get('#zoom-in').disabled)return 'max zoom';
+              const enlarged=get('.node').getBoundingClientRect();
+              if(Math.abs(enlarged.width-get('.node').offsetWidth*3)>2)return 'zoom scale';
+              get('#zoom-reset').click();
+              return get('#zoom-reset').textContent === '100%' && !get('#zoom-in').disabled ? 'ok' : 'reset';
             })()
         """)
         assert zoomChecks == 'ok' : zoomChecks
@@ -1503,6 +1508,31 @@ print("GROOVY_MEASUREMENTS_OK")
     }
     sendCommand(['route','images/denoise/IMAGES',[[x:7000,y:6200]]])
     waitFor('manual routing point') { snapshot().workflow.editor.routes.size()==1 }
+    def manualLayout=snapshot().workflow
+    waitFor('visible manual routing point') { onFx { graph.engine.executeScript("!!document.querySelector('.route.point')") } }
+    Platform.runLater { window.scene.lookup('#workflow-auto-arrange').fire() }
+    def onlyDialog=nativeWindow('Auto Arrange')
+    onFx {
+        onlyDialog.scene.lookup('#arrange-groups').selected=true
+        onlyDialog.scene.lookup('#arrange-route-only').fire()
+    }
+    waitFor('route only cleared old points') { snapshot().workflow.editor.routes.isEmpty() }
+    def routedLayout=snapshot().workflow
+    assert manualLayout.steps==routedLayout.steps && manualLayout.links==routedLayout.links
+    assert manualLayout.editor.boxes==routedLayout.editor.boxes && manualLayout.editor.groups==routedLayout.editor.groups
+    onFx {window.scene.lookup('#workflow-undo').fire()}
+    waitFor('undo routing') { snapshot().workflow == manualLayout }
+    // Schedule clicks in WebKit, outside the Java -> JavaScript call stack.
+    def toggleSnap = { boolean wanted ->
+        onFx {graph.engine.executeScript("setTimeout(()=>document.querySelector('#snap-grid').click(),40);true")}
+        waitFor('grid checkbox') { onFx {graph.engine.executeScript("document.querySelector('#snap-grid').checked")==wanted} }
+    }
+    toggleSnap(true)
+    waitFor('align to grid') { snapshot().workflow.steps.every { it.x%20==0 && it.y%20==0 } }
+    toggleSnap(false)
+    onFx {window.scene.lookup('#workflow-undo').fire()}
+    waitFor('undo grid') { snapshot().workflow == manualLayout }
+    println 'WORKFLOW_ROUTE_AND_SNAP_OK'
     arrangeRows()
     def narrow = waitFor('Auto Arrange wrapped the row') {
         def stages = snapshot().workflow.steps

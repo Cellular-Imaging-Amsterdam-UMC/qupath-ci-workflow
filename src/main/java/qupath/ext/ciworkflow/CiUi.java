@@ -279,6 +279,7 @@ final class CiUi {
         return switch (text) {
             case "new" -> "M4 3H11L14 6V15H4Z M9 7V12 M6.5 9.5H11.5";
             case "recent" -> "M9 3A6 6 0 1 1 8.99 3 M9 6V9L12 11";
+            case "route connections only" -> "M3 9H6V14H12V5H15 M2 8H4V10H2Z M14 4H16V6H14Z";
             case "auto arrange", "arrange" -> "M3 7H7V11H3Z M11 3H15V7H11Z M11 11H15V15H11Z M7 9H9 M9 5V13 M9 5H11 M9 13H11";
             case "undo" -> "M7 4L3 8L7 12 M3 8H10Q15 8 15 14";
             case "redo" -> "M11 4L15 8L11 12 M15 8H8Q3 8 3 14";
