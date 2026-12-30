@@ -66,7 +66,6 @@ public final class WorkflowWindow {
     private boolean dirty;
     private final Deque<Workflow> undo=new ArrayDeque<>(), redo=new ArrayDeque<>();
     private Workflow baseline;
-    private final CheckBox reuse=new CheckBox("Reuse unchanged");
     private WorkflowTrial trial;
     private Thread auditor;
     private JsonObject audit;
@@ -74,7 +73,6 @@ public final class WorkflowWindow {
     private boolean trialPanel;
     private boolean trialStale;
     private long editorVersion;
-    private final RunMemory memory=new RunMemory();
     private final Button back=CiUi.button("Undo"), forward=CiUi.button("Redo");
     private final javafx.collections.ListChangeListener<javafx.stage.Window> stepIcons = change -> {
         while (change.next()) {
@@ -135,8 +133,9 @@ public final class WorkflowWindow {
         saveAs.setId("workflow-save-as");
         arrange.setId("workflow-auto-arrange");
         arrange.setOnAction(event -> guard(() -> {
-            if (!isRunning() && endpoint != null)
-                graph.getEngine().executeScript("window.dispatchEvent(new Event('workflow-arrange'))");
+            if (isRunning() || endpoint == null || viewedRun != null) return;
+            AutoArrangeDialog.show(stage).ifPresent(options -> graph.getEngine().executeScript(
+                    "window.dispatchEvent(new CustomEvent('workflow-arrange',{detail:" + Workflow.JSON.toJson(options) + "}))"));
         }));
         var mcp = button("Local MCP…", () -> mcp("show", new Class<?>[]{QuPathGUI.class}, gui));
         var help = button("AI Help", () -> WorkflowHelp.show(gui, stage));
@@ -177,9 +176,10 @@ public final class WorkflowWindow {
         collapse.setAccessibleText("Collapse workflow window");
         var identity = new HBox(9, WorkflowIcon.view(28), heading, name, CiGuide.help(), help, mcp,collapse);
         identity.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
+        back.setId("workflow-undo");
+        forward.setId("workflow-redo");
         back.setOnAction(e -> history(undo,redo));
         forward.setOnAction(e -> history(redo,undo));
-        reuse.setTooltip(new Tooltip("Reuse verified local steps, including after restarting QuPath. Uncheck to run fresh and repeat cleanup."));
         runs.setId("workflow-runs");
         runs.setOnShowing(e->guard(this::refreshRuns));
         CiUi.decorate(runs);
@@ -194,13 +194,7 @@ public final class WorkflowWindow {
         controls.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var header = new VBox(8, identity, controls);
         header.getStyleClass().add("workflow-header");
-        reuse.setId("workflow-reuse");
-        reuse.setOnAction(e->{
-            if(savedName!=null && gui.getProject()!=null)RunMemory.enable(project().getPath(),savedName,reuse.isSelected());
-        });
-        back.setId("workflow-undo");
-        forward.setId("workflow-redo");
-        var actions = new HBox(6, reuse, spacer, results, stop, rerunAnalysis, run);
+        var actions = new HBox(6, spacer, results, stop, rerunAnalysis, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
         run.getStyleClass().add("workflow-run");
         reload.setVisible(false);
@@ -500,7 +494,7 @@ public final class WorkflowWindow {
         resetReview();
         editorVersion++;
         resetMetadata();
-        undo.clear(); redo.clear(); baseline=next; memory.clear();
+        undo.clear(); redo.clear(); baseline=next;
         workflow = next;
         setSavedName(filename);
         previousAnalysis.clear();
@@ -593,7 +587,6 @@ public final class WorkflowWindow {
 
     private void setSavedName(String filename) {
         savedName = filename;
-        if(filename!=null && gui.getProject()!=null)reuse.setSelected(RunMemory.enabled(project().getPath(),filename));
         runs.setDisable(filename==null || isRunning());
         currentFlow.setVisible(viewedRun!=null);
         deleteRun.setVisible(viewedRun!=null);
@@ -801,7 +794,6 @@ public final class WorkflowWindow {
 
     private void refreshAfterRemoval(Set<Path> deleted,Set<ProjectImageEntry<BufferedImage>> removed){
         // Keep unrelated edits, undo history and the currently viewed snapshot.
-        memory.clear();
         images=images.stream().filter(e->!removed.contains(e)).toList();
         if(active!=null){
             var state=active.snapshot();
@@ -1466,14 +1458,12 @@ public final class WorkflowWindow {
             series().close();
         }
         active=nextRun;
-        if(savedName!=null)RunMemory.enable(project.getPath(),savedName,reuse.isSelected());
-        active.enableEditor(memory,reuse.isSelected(),workflow);
         updateProgress();
         active.start();
     }
 
     private void updateProgress() {
-        arrange.setDisable(isRunning());
+        arrange.setDisable(isRunning() || viewedRun != null);
         run.setDisable(isRunning());
         stop.setDisable(!isRunning());
         var state = testing()?trial.state():active == null ? new JsonObject() : active.snapshot();
@@ -1495,7 +1485,6 @@ public final class WorkflowWindow {
         if(endpoint==null || preparing || !stage.isShowing())return;
         back.setDisable(isRunning()||undo.isEmpty());
         forward.setDisable(isRunning()||redo.isEmpty());
-        reuse.setDisable(isRunning());
         boolean inputsMatch=active!=null && active.sameSelection(images) && active.canRerunAnalysis(workflow);
         rerunAnalysis.setDisable(trialPanel || testing() || !inputsMatch);
         if(!isRunning())rerunAnalysis.getTooltip().setText(inputsMatch?
@@ -1648,12 +1637,6 @@ public final class WorkflowWindow {
                 var points=Arrays.asList(Workflow.JSON.fromJson(args.get(2),CanvasLayout.Point[].class));
                 commitEdit(workflow.view(workflow.editor().route(args.get(1).getAsString(),points)),selection);
             }
-            case "until" -> {
-                if(trialPanel)throw new IllegalStateException("Use Run test in the Test panel.");
-                if(viewedRun!=null)throw new IllegalStateException("Use Save As before running a historical version.");
-                var partial=workflow.through(args.get(1).getAsString());
-                start(partial,name.getText(),partial.has(Workflow.Kind.INPUT)?selectedImages():List.of());
-            }
             case "select" -> refreshSteps(workflow.step(args.get(1).getAsString()).id());
             case "configure" -> configure(args.get(1).getAsString());
             case "results" -> openResults(args.get(1).getAsString());
@@ -1681,12 +1664,15 @@ public final class WorkflowWindow {
             });
             case "move" -> updateStep(args.get(1).getAsString(), node ->
                     new Workflow.Step(node.id(), node.kind(), position(args.get(2)), position(args.get(3)), node.settings(), node.bypass()));
-            case "arrange" -> arrangeSteps(args.get(1).getAsJsonArray());
+            case "arrange" -> arrangeSteps(args.get(1).getAsJsonArray(), args.get(2).getAsJsonObject(),
+                    args.get(3).getAsJsonObject(), args.get(4).getAsBoolean());
+            case "move-group" -> arrangeSteps(args.get(1).getAsJsonArray(), null, null, false);
             default -> throw new IllegalArgumentException("Unknown workflow editor action.");
         }
     }
 
-    private void arrangeSteps(JsonArray positions) {
+    private void arrangeSteps(JsonArray positions, JsonObject routes, JsonObject sizes, boolean group) {
+        if (isRunning()) throw new IllegalStateException("Stop the run before editing the graph.");
         var byId = new HashMap<String, JsonArray>();
         for (var item : positions) {
             var coordinates = item.getAsJsonArray();
@@ -1700,8 +1686,29 @@ public final class WorkflowWindow {
             return new Workflow.Step(step.id(), step.kind(), position(point.get(1)), position(point.get(2)),
                     step.settings(), step.bypass());
         }).toList();
-        if (!updated.equals(workflow.steps()))
-            changed(new Workflow(1, updated, workflow.links()), selection);
+        // Preserve manual routes on group drags. Auto Arrange replaces the entire map
+        // even if the cards have not moved. A single undo restores both.
+        var layout = workflow.editor();
+        if (routes != null) {
+            var nextRoutes = new LinkedHashMap<String,List<CanvasLayout.Point>>();
+            for (var link : workflow.links()) {
+                var key = CanvasLayout.key(link);
+                if (!routes.has(key)) continue;
+                var points = Workflow.JSON.fromJson(routes.get(key), CanvasLayout.Point[].class);
+                if (points.length > 0) nextRoutes.put(key,List.of(points));
+            }
+            var boxes = new LinkedHashMap<>(layout.boxes());
+            for (var step : updated) {
+                if (!sizes.has(step.id())) continue;
+                var box = Workflow.JSON.fromJson(sizes.get(step.id()), CanvasLayout.Box.class);
+                var old = boxes.get(step.id());
+                if (box.preview() != (old != null && old.preview()))
+                    throw new IllegalStateException("Preview settings changed. Click Auto Arrange again.");
+                boxes.put(step.id(), box);
+            }
+            layout = new CanvasLayout(boxes, nextRoutes, group ? AutoArrangeDialog.groupRelated(workflow) : layout.groups());
+        }
+        commitEdit(new Workflow(1, updated, workflow.links(), layout), selection);
     }
 
     private void openResults(String id) throws ReflectiveOperationException {

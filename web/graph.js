@@ -1,4 +1,5 @@
 import { NodeEditor, ClassicPreset } from 'rete';
+import {arrangeGraph, sizeFor} from './arrange.mjs';
 import stepIcons from './step-icons.json';
 
 const board = document.querySelector('#board');
@@ -46,7 +47,6 @@ const ports = {
 const sockets = Object.fromEntries(Object.entries(ports).map(([key, [label]]) => [key, new ClassicPreset.Socket(label)]));
 const width = 219;
 const arrangeMargin = 24;
-const horizontalGap = 60;
 let model;
 let nodes = [];
 let edges = [];
@@ -200,7 +200,9 @@ function curve(context, from, to, color, dashed, turnY = null) {
   context.setLineDash(dashed ? [5,4] : []);
   context.beginPath();
   context.moveTo(from.x,from.y);
-  if (turnY === null) {
+  if (turnY === null && (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5)) {
+    context.lineTo(to.x,to.y);
+  } else if (turnY === null) {
     const pull = Math.max(38, (to.x - from.x) * .5);
     context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
   } else {
@@ -293,46 +295,50 @@ function drawEdges() {
   }
   if (wire?.point && !wire.edge) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
 }
-function arrange() {
-  if (!model || model.run?.state === 'Running' || drag || shaping) return;
-  const heights = cardHeights();
-  const ordered = model.arrangeOrder.filter(id=>!nodes.find(n=>n.id===id)?.parentBlock);
-  if (!ordered?.length || ordered.some(id => !heights.has(id))) return;
-  // Reserve room for a vertical scrollbar even if the current layout does not have one.
-  const usableWidth = (viewport.offsetWidth - 16) / zoom - 2 * arrangeMargin;
-  const step = Math.max(...nodes.map(cardWidth)) + horizontalGap;
-  const maxColumns = Math.floor((8000 - arrangeMargin) / step) + 1;
-  let columns = Math.max(1, Math.min(ordered.length, maxColumns, Math.floor((usableWidth + horizontalGap) / step)));
-  const minRowGap = 48;
-  let rows;
-  let rowHeights;
-  let heightAboveLastRow;
-  while (true) {
-    rows = [];
-    for (let i = 0; i < ordered.length; i += columns) rows.push(ordered.slice(i, i + columns));
-    rowHeights = rows.map(row => Math.max(...row.map(id => heights.get(id))));
-    heightAboveLastRow = rowHeights.slice(0, -1).reduce((sum, height) => sum + height, 0);
-    if (arrangeMargin + heightAboveLastRow + minRowGap * (rows.length - 1) <= 8000 || columns >= maxColumns) break;
-    columns++;
+function arrange({detail:options}) {
+  if (!model || running() || model.historical || drag || shaping) return;
+  const byId=new Map(nodes.map(n=>[n.id,n]));
+  const ordered=model.arrangeOrder.map(id=>byId.get(id)).filter(n=>n&&!n.parentBlock);
+  if (!ordered.length) return;
+  const elements=new Map([...board.querySelectorAll('.node')].map(el=>[el.dataset.node,el]));
+  const sizes={},restore=[];
+  function set(el,key,value){
+    if (!el)return;
+    const before=el.style[key];
+    restore.push(()=>el.style[key]=before);
+    el.style[key]=value;
   }
-  const totalHeight = heightAboveLastRow + rowHeights.at(-1);
-  const freeHeight = viewport.clientHeight / zoom - 2 * arrangeMargin - totalHeight;
-  const gaps = Math.max(1, rows.length - 1);
-  const coordinateLimit = Math.floor((8000 - arrangeMargin - heightAboveLastRow) / gaps);
-  const gap = Math.max(minRowGap, Math.min(72, coordinateLimit, Math.floor(freeHeight / gaps)));
-  const positions = [];
-  let y = arrangeMargin;
-  rows.forEach((row, index) => {
-    row.forEach((id, col) => positions.push([id, arrangeMargin + col * step, y]));
-    y += rowHeights[index] + gap;
-  });
-  clearWire();
-  for (const n of nodes.filter(n=>n.parentBlock)){
-    const [,x,y]=positions.find(v=>v[0]===n.parentBlock.id);
-    positions.push([n.id,Math.max(0,Math.min(8000,x+n.x-n.parentBlock.x)),Math.max(0,Math.min(8000,y+n.y-n.parentBlock.y))]);
-  }
-  command('arrange', positions);
-  viewport.scrollLeft = viewport.scrollTop = 0;
+  try{
+    // Measure real text wrapping, port heights and preview controls at the proposed size.
+    // Restore the DOM immediately. Java commits positions, sizes, groups and routes together.
+    if(options.resize)for(const n of ordered)if(!n.fold){
+      const el=elements.get(n.id),box=sizeFor(boxFor(n));
+      sizes[n.id]=box;
+      set(el,'width',box.width+'px');
+      set(el.querySelector('.preview'),'height',(135+box.extra)+'px');
+      set(el.querySelector('.extension-space'),'height',box.extra+'px');
+    }
+    const pins=pinPositions();
+    const cards=ordered.map(n=>{
+      const el=elements.get(n.id);
+      return {id:n.id,w:el.offsetWidth,h:el.offsetHeight};
+    });
+    const connections=edges.map(e=>{
+      const from=e.from.parentBlock||e.from,to=e.to.parentBlock||e.to;
+      return {from:from.id,to:to.id,key:routeKey(e),
+        outY:Math.round(pin(pins,e.from,e.sourceOutput,'output').y-from.y),
+        inY:Math.round(pin(pins,e.to,e.targetInput,'input').y-to.y)};
+    });
+    const {positions,routes}=arrangeGraph(cards,connections,options,(viewport.offsetWidth-16)/zoom);
+    for(const n of nodes.filter(n=>n.parentBlock)){
+      const [,x,y]=positions.find(v=>v[0]===n.parentBlock.id);
+      positions.push([n.id,Math.max(0,Math.min(8000,x+n.x-n.parentBlock.x)),Math.max(0,Math.min(8000,y+n.y-n.parentBlock.y))]);
+    }
+    clearWire();
+    command('arrange',positions,routes,sizes,options.group);
+    viewport.scrollLeft=viewport.scrollTop=0;
+  }catch(error){message(error.message);}
+  finally{restore.forEach(reset=>reset());}
 }
 window.addEventListener('workflow-arrange', arrange);
 function nextLocation() {
@@ -438,7 +444,6 @@ function update(card,node) {
     const settings = card.querySelector('.settings:not(.results)');
     if (settings) settings.disabled = true;
   }
-  for(const until of card.querySelectorAll('.until')) until.disabled=running()||!!model.historical;
   const keepOutput = card.querySelector('.output-retention input');
   if (keepOutput) keepOutput.disabled = node.missing || model.run?.state === 'Running';
   const results = card.querySelector('.results');
@@ -599,7 +604,7 @@ viewport.addEventListener('pointerup',event => {
     if(moved){const card=drag.card;card.dataset.moved='true';setTimeout(()=>delete card.dataset.moved,150);}
     drag=null;
     if(moved&&node.fold){
-      command('arrange',nodes.map(n=>[n.id,Math.max(0,Math.min(8000,n.x+(n.parentBlock===node?node.x-dragStartX:0))),Math.max(0,Math.min(8000,n.y+(n.parentBlock===node?node.y-dragStartY:0)))]));
+      command('move-group',nodes.map(n=>[n.id,Math.max(0,Math.min(8000,n.x+(n.parentBlock===node?node.x-dragStartX:0))),Math.max(0,Math.min(8000,n.y+(n.parentBlock===node?node.y-dragStartY:0)))]));
     }else if (moved) command('move',node.id,node.x,node.y);
     paint();
   }
@@ -930,7 +935,7 @@ function updatePreview(card,n){
   else if(image.getAttribute('src')!==src)image.src=src;
   image.hidden=!src;
   const caption=area.querySelector('small');
-  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':n.kind==='EXPORT'?'Export input':n.kind==='SAVE_RESULTS'?'Saved':view.input?'Input':model.run?.steps?.[n.id]?.state==='Cached'?'Reused':'Output';
+  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':n.kind==='EXPORT'?'Export input':n.kind==='SAVE_RESULTS'?'Saved':view.input?'Input':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src || !metrics.hidden;
   image.nextElementSibling.textContent=n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':
@@ -995,11 +1000,6 @@ function addControls(card,n){
       const eye=button('eye','Toggle preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
       controls.append(eye);
-    }
-    if(!['INPUT','HCS_PLATE'].includes(n.kind)){
-      const until=button('play','Run this step and its upstream dependencies',()=>command('until',n.id),'mini until');
-      until.append(element('span','','Run until here'));
-      controls.append(until);
     }
     if(box.preview){
       const area=element('div','preview');
@@ -1153,7 +1153,6 @@ function timingPanel(target,m){
   if(m.archiveBytes)box.append(pair('Result archive',bytes(m.archiveBytes)));
   if(m.seconds!=null)box.append(pair('Elapsed',duration(m.seconds)));
   target.append(box);
-  if(m.reuse)target.append(element('p','step-detail',m.reuse));
   if(m.objects===0)target.append(element('p','check-note','No objects were recorded for this step. Check the input and selection.'));
   if(m.note)target.append(element('p','check-note',m.note));
   if(m.otherBranches)target.append(element('p','check-note','This step combines different image sets. Check which branch supplied each input.'));
@@ -1455,7 +1454,6 @@ function refreshPanels(){
   document.querySelector('[data-panel="checks"]').classList.toggle('has-warnings',reviewCount>0);
   if(panel==='checks')review();
   if(panel==='trial'){trialForm();trialOutput();}
-  for(const el of board.querySelectorAll('.node:not(.is-bypassed) .until'))el.disabled=running()||panel==='trial'||model.historical;
 }
 panelTo('steps');
 

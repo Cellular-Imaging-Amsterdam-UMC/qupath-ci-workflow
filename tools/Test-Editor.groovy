@@ -11,7 +11,8 @@ import qupath.lib.gui.QuPathGUI
 import qupath.lib.gui.prefs.PathPrefs
 import qupath.lib.images.ImageData
 
-def userDirectory = new File(System.getenv('QUPATH_BASE'), 'QuPathExtensions').canonicalFile
+def userDirectory = (System.getenv('CI_WORKFLOW_USER_PATH') ? new File(System.getenv('CI_WORKFLOW_USER_PATH')) :
+        new File(System.getenv('QUPATH_BASE'), 'QuPathExtensions')).canonicalFile
 PathPrefs.userPathProperty().set(userDirectory.absolutePath)
 
 def onFx = { Closure action ->
@@ -88,72 +89,6 @@ try {
     def extended=layout.insert(graph,graph,graph.editor().groups()[0],20d,420d)
     assert extended.steps().size()==6 && extended.links().size()==3
     assert extended.editor().groups().size()==2
-    def memory=loaderW.loadClass('qupath.ext.ciworkflow.RunMemory')
-    spec.steps[1].settings.channels=['Changed']
-    def different=gson.fromJson(gson.toJson(spec),workflowType)
-    assert memory.key(graph,graph.step('prep'))!=memory.key(different,different.step('prep'))
-    // Forks share a saved object hierarchy, but each step has its own identity.
-    def branchModel=staging.resolve('weights.bin')
-    java.nio.file.Files.write(branchModel,new byte[2])
-    def branchSpec=[version:1,steps:[
-        [id:'src',kind:'INPUT',x:10,y:10,settings:[deleteDetections:true]],
-        [id:'a',kind:'SEGMENTATION',x:240,y:10,settings:[model:branchModel.toString()]],
-        [id:'b',kind:'SEGMENTATION',x:240,y:250,settings:[model:branchModel.toString()]],
-        [id:'m',kind:'EXTRA_MEASUREMENTS',x:520,y:80,settings:[shape:true]]],
-        links:[[source:'src',target:'a',port:'IMAGES'],[source:'src',target:'b',port:'IMAGES'],
-               [source:'a',target:'m',port:'OBJECTS'],[source:'b',target:'m',port:'OBJECTS']]]
-    def fork=gson.fromJson(gson.toJson(branchSpec),workflowType)
-    def cache=memory.getDeclaredConstructor().with{setAccessible(true);newInstance()}
-    def ctor=loaderW.loadClass('qupath.ext.ciworkflow.RunMemory$Pass').declaredConstructors.first()
-    ctor.setAccessible(true)
-    def inputs=[entry,nextEntry]
-    def seed={
-        def first=ctor.newInstance(cache,fork.through('a'),project,fork,'Example')
-        assert !first.resume(inputs)
-        first.store(fork.step('a'),inputs,inputs)
-        first.publish()
-        ctor.newInstance(cache,fork.through('b'),project,fork,'Example')
-    }
-    def right=seed()
-    assert right.resume(inputs)
-    assert right.retained()*.id()==['a']
-    right.store(fork.step('b'),inputs,inputs)
-    right.publish()
-    def combined=ctor.newInstance(cache,fork,project,fork,'Example')
-    assert combined.resume(inputs)
-    for(def id:['a','b'])assert combined.get(fork.step(id),inputs)==inputs
-    assert !combined.get(fork.step('m'),inputs)
-    assert !seed().resume(inputs.reverse())
-    def changedGroup=seed()
-    nextEntry.metadata.put('Image group','Different')
-    assert !changedGroup.resume(inputs)
-    nextEntry.metadata.remove('Image group')
-    def changedModel=seed()
-    java.nio.file.Files.write(branchModel,new byte[3])
-    assert !changedModel.resume(inputs)
-    def changedConfig=seed()
-    fork.step('a').settings().addProperty('expansion',6)
-    assert !changedConfig.resume(inputs)
-    def dirs=loaderW.loadClass('qupath.ext.ciworkflow.WorkflowRunDirectory')
-    def checkpoint=dirs.create(project.path,'Example',java.time.Instant.now())
-    java.nio.file.Files.writeString(checkpoint.resolve('workflow.json'),gson.toJson(fork))
-    def writer=ctor.newInstance(cache,fork.through('a'),project,fork,'Example')
-    writer.begin(false)
-    assert !writer.resume(inputs)
-    writer.store(fork.step('a'),inputs,inputs)
-    writer.persist(checkpoint)
-    def reader=ctor.newInstance(cache,fork.through('b'),project,fork,'Example')
-    reader.begin(true)
-    assert reader.resume(inputs)
-    assert reader.retained()*.id()==['a']
-    def modified=dirs.create(project.path,'Example',java.time.Instant.now())
-    java.nio.file.Files.writeString(modified.resolve('workflow.json'),gson.toJson(fork))
-    reader.persist(modified)
-    java.nio.file.Files.writeString(modified.resolve('reuse-v1.json'),'{}')
-    def invalid=ctor.newInstance(cache,fork,project,fork,'Example')
-    invalid.begin(true)
-    assert !invalid.resume(inputs)
-    println 'OBJECT_BRANCH_CACHE_OK'
     recentType.remember(project.path,'Saved A.json')
     onFx {gui.setProject(project);gui.toolBar.items.find{it.id=='ci-quick-workflow'}.fire()}
     def win=waitFor(12){window('CI Workflow')}
@@ -196,7 +131,7 @@ try {
     }
     assert js("document.querySelectorAll('.eye span,.grip-size,.graph-header').length")==0
     assert js("document.querySelectorAll('.graph-footer #check,.graph-footer .zoom').length")==2
-    assert js("document.querySelector('[data-node=prep] .until .pictogram').offsetWidth")>=18
+    assert js("document.querySelector('[data-node=prep] .eye .pictogram').offsetWidth")>0
     for(def dir:['ne','nw','se','sw'])assert js("getComputedStyle(document.querySelector('[data-node=prep] .resize.${dir}')).cursor")=="${dir}-resize".toString()
     def originalWidth=js("document.querySelector('[data-node=prep]').offsetWidth")
     simulate('[data-node=prep] .resize.se',2400,2400)
@@ -268,32 +203,20 @@ try {
     assert js("document.querySelectorAll('.route.point').length")==1
     println 'RESIZE_ROUTE_OK'
 
-    onFx{win.scene.root.lookup('#workflow-reuse').selected=true}
-    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
-    click('[data-node=prep] .until')
-    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
-    println 'STATUS '+onFx{win.scene.root.lookup('#workflow-status').text};assert waitFor(75){win.scene.root.lookup('#workflow-status').text.startsWith('Finished')||win.scene.root.lookup('#workflow-status').text.startsWith('Failed')}
-    println "RUN1 "+onFx{win.scene.root.lookup('#workflow-status').text}
-
+    click('[data-node=unfinished] .remove')
+    def removePrompt=waitFor(10){window('Remove workflow step')}
+    assert removePrompt
+    onFx {removePrompt.scene.root.lookupButton(javafx.scene.control.ButtonType.OK).fire()}
+    assert waitFor(10){!win.scene.lookup('#workflow-run').disabled}
+    onFx{win.scene.lookup('#workflow-run').fire()}
+    assert waitFor(75){win.scene.lookup('#workflow-status').text.startsWith('Finished')}
     assert waitFor(10){web.engine.executeScript("document.querySelector('[data-node=prep] .preview img')?.naturalWidth || 0")>0}
-    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
-    click('[data-node=prep] .until')
-    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
-    assert waitFor(30){web.engine.executeScript("document.querySelector('[data-node=prep] .state').textContent")=='Cached'}
-    println 'CACHE_OK'
     assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep] .preview-nav input')?.max")=='2'}
     def startIndex=js("document.querySelector('[data-node=prep] .preview-nav input').value")
     click('[data-node=prep] .preview-nav button:nth-of-type(2)')
     assert waitFor(12){web.engine.executeScript("document.querySelector('[data-node=src] .preview-nav input')?.value")!=startIndex}
     assert js("document.querySelector('[data-node=src] .preview-nav input').value===document.querySelector('[data-node=prep] .preview-nav input').value")
     println 'LINKED_PREVIEWS_OK'
-    def before=project.imageList.size()
-    assert file.toFile().setLastModified(System.currentTimeMillis()+1000)
-    assert waitFor(8){web.engine.executeScript("!document.querySelector('[data-node=prep] .until').disabled")}
-    click('[data-node=prep] .until')
-    println 'PROGRESS '+onFx{win.scene.root.lookup('#workflow-status').text}
-    assert waitFor(45){ project.imageList.size()>before && win.scene.root.lookup('#workflow-status').text.startsWith('Finished')}
-    println 'INVALIDATED_OK'
     onFx{
         win.width=1520
         win.height=880
@@ -339,7 +262,7 @@ try {
     assert js("document.querySelectorAll('[data-node=prep] :enabled:not(.bypass)').length")==0
     assert js("document.querySelector('[data-node=prep] .state').textContent")=='Bypassed'
     assert js("document.querySelector('#group-context').hidden")
-    click('[data-node=measure] .until')
+    onFx{win.scene.lookup('#workflow-run').fire()}
     assert waitFor(30){win.scene.root.lookup('#workflow-status').text.startsWith('Finished') && !web.engine.executeScript("document.querySelector('[data-node=prep] .bypass').disabled")}
     click('[data-node=prep] .bypass')
     assert js("document.querySelector('[data-node=prep] .state').textContent")!='Bypassed'
@@ -402,4 +325,10 @@ try {
     println 'RUN_SIZES_AND_BATCH_DELETE_OK'
     onFx{win.hide()}
     println 'EDITOR_OK'
-} finally { Platform.exit() }
+} catch(Throwable t) {
+    t.printStackTrace()
+    throw t
+} finally {
+    try { onFx { Window.windows.toList().reverseEach { it.hide() } } }
+    finally { Platform.exit() }
+}

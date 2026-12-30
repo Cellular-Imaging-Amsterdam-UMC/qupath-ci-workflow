@@ -63,6 +63,15 @@ final class AnimationRecord {
         var hierarchy=entry.readHierarchy();
         var classes=new TreeMap<String,Integer>();
         var stats=new LinkedHashMap<String,DoubleSummaryStatistics>();
+        if (step.kind() == Kind.EXTRA_MEASUREMENTS && !step.bypass() && !countsOnly) {
+            var options = WorkflowExtraMeasurements.settings(step.settings());
+            if (options.distance()) {
+                String unit = entry.getServerBuilder().getMetadata()
+                        .map(meta -> meta.getPixelCalibration().hasPixelSizeMicrons()).orElse(false) ? " (µm)" : " (px)";
+                options.distances().stream().limit(12).forEach(rule ->
+                        stats.put(rule.measurementName()+unit, new DoubleSummaryStatistics()));
+            }
+        }
         List<Mark> marks=new ArrayList<>();
         int count=0, budget=1_200_000;
         boolean dense=hierarchy.nObjects()>5000;

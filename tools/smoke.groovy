@@ -1079,6 +1079,10 @@ print("PIXEL_OBJECTS_OK")
             if (className.endsWith('WorkflowUnmixing'))
                 assert popup.scene.root.lookupAll('.label').any { it.text == 'New Float32 OME-Zarr project image and JSON report' }
             if (className.endsWith('WorkflowPixels')) {
+                def resolution = popup.scene.lookup('#pixel-measurement-mode')
+                assert resolution.value.name() == 'CLASSIFIER'
+                resolution.selectionModel.selectLast()
+                assert resolution.value.name() == 'FULL_RESOLUTION_WITH_ANNOTATIONS'
                 def types = popup.scene.root.lookupAll('.radio-button')
                 assert types*.text.toSet() == ['Annotations', 'Detections'].toSet()
                 assert types.find { it.text == 'Annotations' }.selected
@@ -1093,6 +1097,7 @@ print("PIXEL_OBJECTS_OK")
         onFx { save.fire() }
         def saved = pending.get(35, TimeUnit.SECONDS)
         assert saved?.has(key)
+        if (className.endsWith('WorkflowPixels')) assert saved.get('measurementMode').asString == 'FULL_RESOLUTION_WITH_ANNOTATIONS'
         if (className.endsWith('WorkflowAnalysis')) assert saved.get('scriptName').asString == 'cell-counts-edited.py'
         if (className.endsWith('WorkflowDenoise')) assert saved.get('maxZ').asBoolean
         if (className.endsWith('WorkflowPixels')) {
@@ -1272,6 +1277,25 @@ print("OBJECT_STEP_PIPELINE_OK")
         runExtra(name,[version:1,steps:[objectInput,[id:'objects',kind:kind,x:250,y:90,settings:settings]],
                        links:[[source:'images',target:'objects',port:'IMAGES']]],[entry])
     }
+    def many = [shape:false, intensity:false, distance:true, distances:[
+        boundary + [measurementName:'Boundary together'],
+        nearest + [targetClass:'Positive',measurementName:'Neighbor together'],
+        nearest + [targetClass:'Absent',measurementName:'Absent together']]]
+    def multiResult = runObjectStep('multiple-distance-rules','EXTRA_MEASUREMENTS',many,objectFixture)
+    assert multiResult.state == 'Finished' : multiResult
+    def outputRules = report(Path.of(multiResult.output),'objects/extra-measurements.json').distances
+    assert outputRules*.measurement == ['Boundary together (µm)','Neighbor together (µm)','Absent together (µm)']
+    assert outputRules*.withoutTarget == [2,2,5]
+    objectChecks(objectFixture) { image, cells ->
+        for (def cell : cells.values()) {
+            def ml = cell.measurementList
+            assert !ml.containsKey('Absent together (µm)')
+            assert ml.containsKey('Signed edge (µm)') == ml.containsKey('Boundary together (µm)')
+            if(ml.containsKey('Signed edge (µm)')) assert ml.get('Signed edge (µm)') == ml.get('Boundary together (µm)')
+        }
+        assert nearValue(cells.Inside.measurementList.get('Neighbor together (µm)'),3.6d)
+    }
+    println 'WORKFLOW_MULTIPLE_DISTANCES_OK'
     def unsigned = runObjectStep('unsigned-boundary','SPATIAL_MEASUREMENTS',
             boundary + [mode:'ANNOTATION_BOUNDARY',measurementName:'Edge magnitude'],objectFixture)
     assert unsigned.state == 'Finished'
@@ -1459,23 +1483,39 @@ print("GROOVY_MEASUREMENTS_OK")
     onFx {
         window.scene.root.lookupAll('.button').find { it.text == 'New' }.fire()
         assert workflowLabel().text == 'Untitled'
-        window.width = 900
+        window.width = 980
     }
     waitFor('narrow graph rendered') { onFx {
         graph.engine.executeScript("document.querySelectorAll('.node').length") == 4 &&
             graph.engine.executeScript("document.querySelector('#viewport').offsetWidth") < 850
     } }
-    onFx { window.scene.lookup('#workflow-auto-arrange').fire() }
+    def arrangeRows = {
+        Platform.runLater { window.scene.lookup('#workflow-auto-arrange').fire() }
+        def arrangeDialog=nativeWindow('Auto Arrange')
+        onFx {
+            assert !arrangeDialog.icons.empty && arrangeDialog.scene.root.header.graphic
+            assert arrangeDialog.scene.lookup('#arrange-resize').selected
+            assert !arrangeDialog.scene.lookup('#arrange-groups').selected
+            arrangeDialog.scene.lookup('#arrange-layout').selectionModel.selectLast()
+            arrangeDialog.scene.lookup('#arrange-spacing').selectionModel.selectFirst()
+            arrangeDialog.scene.lookup('#arrange-apply').fire()
+        }
+    }
+    sendCommand(['route','images/denoise/IMAGES',[[x:7000,y:6200]]])
+    waitFor('manual routing point') { snapshot().workflow.editor.routes.size()==1 }
+    arrangeRows()
     def narrow = waitFor('Auto Arrange wrapped the row') {
         def stages = snapshot().workflow.steps
         stages*.y.toSet().size() > 1 && stages.groupBy { it.y }.values().any { it.size() > 1 } ? stages : null
     }
     assert narrow*.id == ['images','denoise','segment','analysis']
-    onFx { window.width = 1550 }
+    assert snapshot().workflow.editor.routes.values().flatten().every { it.x < 7000 && it.y < 6200 }
+    assert snapshot().workflow.editor.routes.size()>=1
+    onFx { window.width = 1640 }
     waitFor('wide graph viewport') { onFx {
         graph.engine.executeScript("document.querySelector('#viewport').offsetWidth") > 1150
     } }
-    onFx { window.scene.lookup('#workflow-auto-arrange').fire() }
+    arrangeRows()
     def wide = waitFor('Auto Arrange placed steps in one row') {
         def stages = snapshot().workflow.steps
         stages*.y.toSet().size() == 1 && stages*.x == stages*.x.sort(false) ? stages : null
@@ -1486,6 +1526,12 @@ print("GROOVY_MEASUREMENTS_OK")
     waitFor('first Save wrote the arranged workflow') { Files.isRegularFile(arrangedFile) }
     def arranged = json.fromJson(Files.readString(arrangedFile), Map)
     assert arranged.steps*.x == wide*.x && arranged.steps*.y == wide*.y
+    assert arranged.editor.routes.isEmpty()
+    assert !Files.exists(runFolder.resolve("reuse-v1.json"))
+    assert onFx { window.scene.lookup('#workflow-reuse') == null && graph.engine.executeScript("!document.querySelector('.until')") }
+    assert arranged.editor.groups.isEmpty()
+    assert arranged.editor.boxes.values().every { !it.preview && it.width == 219 && it.extra == 0 }
+    println 'WORKFLOW_AUTO_ARRANGE_OK'
     onFx { window.scene.root.lookupAll('.button').find { it.text == 'New' }.fire() }
     sendCommand(['move','images',40,70])
     waitFor('unsaved position') { snapshot().workflow.steps.find { it.id == 'images' }.x == 40 }

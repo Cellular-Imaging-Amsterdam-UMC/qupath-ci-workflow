@@ -25,6 +25,17 @@ final class WorkflowInspection {
         String text;
         if(value instanceof JsonArray values){
             if(values.isEmpty())return;
+            if (key.equals("distances")) {
+                int i = 0;
+                for (var entry : values) {
+                    if (info.size() >= 48 || !entry.isJsonObject()) break;
+                    String prefix = "Distance " + (++i) + " · ";
+                    var rule = entry.getAsJsonObject();
+                    for (String field : List.of("measurementName","mode","objectType","sourceClass","targetClass"))
+                        describe(info, prefix + field, rule.get(field), depth + 1);
+                }
+                return;
+            }
             var parts=new ArrayList<String>();
             for(var v:values){
                 if(parts.size()==8){parts.add("+"+(values.size()-8));break;}

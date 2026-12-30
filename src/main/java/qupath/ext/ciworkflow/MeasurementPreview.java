@@ -60,7 +60,9 @@ final class MeasurementPreview {
         var assignment=Set.copyOf(summary.keySet());
         return key->{
             if(assignment.contains(key))return true;
-            if(options.distance() && key.startsWith(options.measurementName()+" ("))return true;
+            if (options.distance()) for (var rule : options.distances()) {
+                if (key.equals(rule.measurementName()+" (µm)") || key.equals(rule.measurementName()+" (px)")) return true;
+            }
             if(!key.startsWith("Extra: "))return false;
             var name=key.substring(7);
             if(name.equals("Object index")||name.endsWith(" index"))return false;

@@ -37,7 +37,6 @@ final class RunStats {
     }
     void beginAdapter(){adapterStart=System.nanoTime();}
     void endAdapter(){if(adapterStart!=0){adapter=(System.nanoTime()-adapterStart)/1e9;adapterStart=0;}}
-    void note(String key,String text){row.addProperty(key,text);}
     void number(String key,long n){row.addProperty(key,n);}
     void end(){
         if(current==null)return;
@@ -133,7 +132,7 @@ final class RunStats {
                     number("files",sizes.getCount());number("bytes",sizes.getSum());
                 }
             }
-        }catch(Exception e){note("note","A detailed result summary is unavailable.");}
+        }catch(Exception e){row.addProperty("note","A detailed result summary is unavailable.");}
     }
     void save(Path folder){
         if(folder==null)return;

@@ -2,7 +2,6 @@ package qupath.ext.ciworkflow;
 
 import com.google.gson.JsonObject;
 import javafx.scene.control.CheckBox;
-import javafx.scene.control.TextField;
 import javafx.scene.layout.VBox;
 import javafx.stage.Window;
 import org.locationtech.jts.geom.Coordinate;
@@ -29,7 +28,7 @@ import java.util.function.BooleanSupplier;
 import static qupath.ext.ciworkflow.WorkflowObjectSettings.*;
 
 public final class WorkflowExtraMeasurements {
-    private enum Mode {
+    enum Mode {
         ANNOTATION_BOUNDARY("Distance to annotation boundary"),
         SIGNED_ANNOTATION_BOUNDARY("Signed distance to annotation boundary"),
         NEAREST_DETECTION("Distance to nearest other detection");
@@ -39,32 +38,67 @@ public final class WorkflowExtraMeasurements {
         @Override public String toString() { return label; }
     }
 
+    record DistanceRule(ObjectType objectType, String sourceClass, Mode mode, String targetClass,
+                        String measurementName) {
+        static DistanceRule read(JsonObject config, String defaultName) {
+            return new DistanceRule(choice(config, "objectType", ObjectType.CELLS), text(config, "sourceClass", ""),
+                    choice(config, "mode", Mode.ANNOTATION_BOUNDARY), text(config, "targetClass", ""),
+                    text(config, "measurementName", defaultName));
+        }
+    }
+
     record Settings(boolean shape, boolean intensity, boolean spatial, double radius, boolean colocalization,
-            boolean relationships, boolean distance, ObjectType objectType, String sourceClass, Mode mode,
-            String targetClass, String measurementName, ObjectAssignment.Options assignment) {
+            boolean relationships, boolean distance, List<DistanceRule> distances, ObjectAssignment.Options assignment) {
         Settings {
+            distances = List.copyOf(distances);
             if (!shape && !intensity && !spatial && !colocalization && !relationships && !distance && !assignment.enabled())
                 throw new IllegalArgumentException("Select at least one group of measurements.");
             if (spatial && (!Double.isFinite(radius) || radius <= 0))
                 throw new IllegalArgumentException("Enter a positive neighbor radius in µm.");
-            if (distance && measurementName.isBlank())
-                throw new IllegalArgumentException("Enter a name for the distance measurement.");
+            if (distance) {
+                if (distances.isEmpty()) throw new IllegalArgumentException("Add at least one distance rule.");
+                var used = new java.util.HashSet<String>();
+                for (var rule : distances) {
+                    if (rule.measurementName().isBlank())
+                        throw new IllegalArgumentException("Enter a name for each distance measurement.");
+                    if (!used.add(rule.measurementName()))
+                        throw new IllegalArgumentException("Use different measurement names for each distance rule.");
+                }
+            }
+        }
+
+        JsonObject toJson() {
+            var json = Workflow.JSON.toJsonTree(this).getAsJsonObject();
+            // Keep the original format for workflows with a single rule.
+            if (distances.size() == 1) {
+                var rule = json.remove("distances").getAsJsonArray().get(0).getAsJsonObject();
+                rule.entrySet().forEach(e -> json.add(e.getKey(), e.getValue()));
+            }
+            return json;
         }
     }
 
     private record Site(PathObject object, Coordinate point) {}
 
     static Settings settings(JsonObject config) {
-        boolean legacy = !config.has("distance") && (config.has("mode") || config.has("measurementName")
+        boolean multiple = config.has("distances");
+        boolean legacy = !multiple && !config.has("distance") && (config.has("mode") || config.has("measurementName")
                 || config.has("targetClass") || config.has("sourceClass") || config.has("objectType"));
-        var assignment=ObjectAssignment.read(config);
-        boolean defaults=!legacy && !assignment.enabled();
+        var rules = new ArrayList<DistanceRule>();
+        if (multiple) {
+            if (!config.get("distances").isJsonArray())
+                throw new IllegalArgumentException("Distances must be a list of rules.");
+            for (var element : config.getAsJsonArray("distances")) {
+                if (!element.isJsonObject()) throw new IllegalArgumentException("Each distance rule must be an object.");
+                rules.add(DistanceRule.read(element.getAsJsonObject(), ""));
+            }
+        } else rules.add(DistanceRule.read(config, "Workflow distance"));
+        var assignment = ObjectAssignment.read(config);
+        boolean defaults = !multiple && !legacy && !assignment.enabled();
         return new Settings(flag(config, "shape", defaults), flag(config, "intensity", defaults),
                 flag(config, "spatial", false), java.util.Objects.requireNonNullElse(number(config, "radius"), 50.0),
-                flag(config, "colocalization", false), flag(config, "relationships", false), flag(config, "distance", legacy),
-                choice(config, "objectType", ObjectType.CELLS), text(config, "sourceClass", ""),
-                choice(config, "mode", Mode.ANNOTATION_BOUNDARY), text(config, "targetClass", ""),
-                text(config, "measurementName", "Workflow distance"),assignment);
+                flag(config, "colocalization", false), flag(config, "relationships", false),
+                flag(config, "distance", multiple || legacy), rules, assignment);
     }
 
     private static CheckBox option(String label, boolean selected, String description) {
@@ -90,29 +124,35 @@ public final class WorkflowExtraMeasurements {
         var radiusField = field("Neighbor radius (µm)", radius);
         radiusField.disableProperty().bind(spatial.selectedProperty().not());
         var distance = option("Distance to a class or annotation", old.distance(),
-                "Measure distances to an annotation boundary or to the nearest other detection.");
-        var type = combo(ObjectType.values(), old.objectType());
-        var source = new TextField(old.sourceClass());
-        var mode = combo(Mode.values(), old.mode());
-        var target = new TextField(old.targetClass());
-        var name = new TextField(old.measurementName());
-        var details = new VBox(7, field("Objects", type), field("Source class (optional)", source),
-                field("Distance", mode), field("Target class (optional)", target), field("Measurement name", name));
-        details.visibleProperty().bind(distance.selectedProperty());
-        details.managedProperty().bind(details.visibleProperty());
+                "Choose the source and target classes for each rule. Only objects on the same Z and time plane are matched.");
+        distance.setId("workflow-distance-enabled");
+        var rules = new DistanceEditor(old.distances());
+        rules.body.visibleProperty().bind(distance.selectedProperty());
+        rules.body.managedProperty().bind(distance.selectedProperty());
         var assignment = new ObjectAssignment.Form(config,old.assignment());
-        var form = new VBox(10, assignment.body, shape, intensity, colocalization, relationships, spatial, radiusField, distance, details);
+        var form = new VBox(10, assignment.body, shape, intensity, colocalization, relationships, spatial, radiusField, distance, rules.body);
         var scroll = new javafx.scene.control.ScrollPane(form);
         scroll.setFitToWidth(true);
-        scroll.setPrefViewportHeight(455);
+        rules.add.setOnAction(event -> {
+            rules.append();
+            javafx.application.Platform.runLater(() -> scroll.setVvalue(scroll.getVmax()));
+        });
+        distance.setOnAction(event -> {
+            if (distance.isSelected()) javafx.application.Platform.runLater(() -> scroll.setVvalue(scroll.getVmax()));
+        });
+        scroll.setPrefViewportHeight(old.distance() && old.distances().size() > 1 ? 545 : 455);
+        VBox.setVgrow(scroll, javafx.scene.layout.Priority.ALWAYS);
+        if (old.distance() && old.distances().size() > 1)
+            scroll.sceneProperty().addListener((obs, previous, scene) -> {
+                if (scene != null) javafx.application.Platform.runLater(() -> scroll.setVvalue(scroll.getVmax()));
+            });
         scroll.setHbarPolicy(javafx.scene.control.ScrollPane.ScrollBarPolicy.NEVER);
         form.setPadding(new javafx.geometry.Insets(8));
         return WorkflowImageSettings.show(owner, "Extra Measurements", new VBox(scroll), () -> {
             Double value = spatial.isSelected() ? optionalNumber(radius, "Neighbor radius") : Double.valueOf(old.radius());
-            return Workflow.JSON.toJsonTree(new Settings(shape.isSelected(), intensity.isSelected(), spatial.isSelected(),
+            return new Settings(shape.isSelected(), intensity.isSelected(), spatial.isSelected(),
                     value == null ? 0 : value, colocalization.isSelected(), relationships.isSelected(), distance.isSelected(),
-                    type.getValue(), source.getText().strip(), mode.getValue(), target.getText().strip(),
-                    name.getText().strip(),assignment.value())).getAsJsonObject();
+                    rules.values(), assignment.value()).toJson();
         });
     }
 
@@ -131,9 +171,15 @@ public final class WorkflowExtraMeasurements {
                     }
                     boolean changed = count > 0;
                     if (settings.distance()) {
-                        var distances = measureDistances(data, settings, cancelled);
-                        metrics.putAll(distances.details());
-                        changed |= distances.changed();
+                        var reports = new ArrayList<Map<String, ?>>();
+                        for (var rule : settings.distances()) {
+                            WorkflowImageSettings.check(cancelled);
+                            var result = measureDistances(data, rule, cancelled);
+                            reports.add(result.details());
+                            changed |= result.changed();
+                        }
+                        if (reports.size() == 1) metrics.putAll(reports.getFirst());
+                        else metrics.put("distances", reports);
                     }
                     if(settings.assignment().enabled()){
                         var result=ObjectAssignment.measure(data.getHierarchy(),settings.assignment(),cancelled);
@@ -144,7 +190,7 @@ public final class WorkflowExtraMeasurements {
                 });
     }
 
-    private static WorkflowImageObjects.Processed measureDistances(ImageData<BufferedImage> data, Settings settings,
+    private static WorkflowImageObjects.Processed measureDistances(ImageData<BufferedImage> data, DistanceRule settings,
             BooleanSupplier cancelled) {
         var hierarchy = data.getHierarchy();
         var calibration = data.getServer().getPixelCalibration();

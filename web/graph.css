@@ -142,7 +142,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .group-tools .mini{flex:1;min-height:27px}
 .node-tools{border-top:1px solid var(--line);padding:5px 7px;margin-top:1px}
 .mini:not(:disabled):hover,.mini[aria-pressed=true]{background:#176d64;color:white;border-color:#66d5bc}
-.node-tools .until{color:var(--text);margin-left:auto}
 .node-tools .eye{padding:1px 3px}
 .node.picked{outline:2px solid #65dfc2;outline-offset:3px}
 .node.member{box-shadow:inset 4px 0 #68c7af}
@@ -174,7 +173,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .node-tools .mini{padding:1px 4px;line-height:1.2}
 .node-tools .pick{min-width:20px}
 .node-tools .eye[aria-pressed=false] .pictogram{opacity:.74}
-.node-tools .until{font-size:10px}
 
 .preview-nav{display:flex;align-items:center;gap:4px;padding:0 7px 6px;flex-wrap:wrap;font-size:11px;color:var(--muted)}
 .preview-nav[hidden],.preview-nav .live[hidden]{display:none}
@@ -208,8 +206,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board[data-reconnect=output][data-wiring=OBJECTS] .output[data-type=OBJECTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 #board[data-reconnect=output][data-wiring=RESULTS] .output[data-type=RESULTS] .socket{box-shadow:0 0 0 3px var(--socket)}
 
-#board .node-tools .eye,#board .node-tools .until{min-height:26px;padding:2px 4px;gap:5px;font-size:11px}
-#board .node-tools .until{padding-right:7px}
+#board .node-tools .eye{min-height:26px;padding:2px 4px;gap:5px;font-size:11px}
 .preview:has(.metrics:not([hidden])){display:block}
 .preview .metrics{width:100%;height:100%;overflow:auto;overscroll-behavior:contain;background:var(--panel);color:var(--text);align-self:stretch}
 .metrics table{border-collapse:collapse;table-layout:fixed;width:100%;font-size:11px;line-height:1.35;font-variant-numeric:tabular-nums}
@@ -220,7 +217,6 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .metrics :is(th,td):last-child{width:27%;font-weight:600}
 .metrics td:first-child{white-space:normal;overflow-wrap:anywhere}
 .preview.previous .metrics{padding-bottom:22px}
-#board .node-tools .until .pictogram{width:18px;height:18px}
 .preview .metrics[hidden]{display:none}
 .preview.previous small{color:#ffdc99;max-width:95%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #board.overview .metrics table{visibility:hidden}

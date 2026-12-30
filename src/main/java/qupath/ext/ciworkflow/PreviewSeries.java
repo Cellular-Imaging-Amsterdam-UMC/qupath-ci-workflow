@@ -74,7 +74,7 @@ final class PreviewSeries {
         }
     }
 
-    synchronized void reuse(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries){
+    private synchronized void copyFrame(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries){
         var id=step.id();
         var frame=frames.get(id);
         if(previous.remove(id) && frame!=null && frame.step.settings().equals(step.settings())
@@ -84,7 +84,7 @@ final class PreviewSeries {
 
     synchronized void copyImagesTo(PreviewSeries next){
         carryTo(next,next.graph);
-        for(var f:frames.values())if(f.archive==null&&!f.input&&!previous.contains(f.step.id()))next.reuse(f.step,f.entries);
+        for(var f:frames.values())if(f.archive==null&&!f.input&&!previous.contains(f.step.id()))next.copyFrame(f.step,f.entries);
     }
 
     synchronized void close(){
