@@ -17,7 +17,14 @@ public final class CIWorkflowExtension implements QuPathExtension {
             if (window == null) window = new WorkflowWindow(qupath);
             window.show();
         });
-        menu.getItems().add(action);
+        var recover = CiUi.item("Recover workflow window");
+        recover.setId("ci-workflow-recover");
+        recover.setAccelerator(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Shift+F5"));
+        recover.setOnAction(event -> {
+            if (window == null) action.fire();
+            else window.recoverWindow();
+        });
+        menu.getItems().addAll(action,recover);
         CiGuide.install(qupath, menu);
         QuickAccess.install(qupath, action);
     }

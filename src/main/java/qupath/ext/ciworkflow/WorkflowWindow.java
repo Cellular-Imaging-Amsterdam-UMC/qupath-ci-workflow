@@ -23,7 +23,7 @@ import java.util.function.BiFunction;
 
 public final class WorkflowWindow {
     private final QuPathGUI gui;
-    private final Stage stage = new Stage();
+    private Stage stage = new Stage();
     private final Label name = new Label("Untitled");
     private String savedName;
     private double expandedHeight;
@@ -37,6 +37,7 @@ public final class WorkflowWindow {
     private String configuring;
     private final Map<String,java.nio.file.Path> previousAnalysis=new LinkedHashMap<>();
     private PreviewSeries restored;
+    private ScriptMeasurements savedMeasurements;
     private int opening;
     private boolean loading;
     private boolean preparing;
@@ -115,11 +116,7 @@ public final class WorkflowWindow {
 
     WorkflowWindow(QuPathGUI gui) {
         this.gui = gui;
-        stage.initOwner(gui.getStage());
-        stage.setTitle("CI Workflow");
-        WorkflowIcon.apply(stage);
-        stage.setMinWidth(510);
-        stage.setMinHeight(390);
+        initializeStage(stage);
         name.setAccessibleText("Workflow name");
         name.setWrapText(false);
         name.setMaxWidth(Double.MAX_VALUE);
@@ -150,7 +147,7 @@ public final class WorkflowWindow {
         run.setId("workflow-run");
         run.setOnAction(event -> guard(() -> start(workflow, savedName == null ? name.getText() : savedName, selectedImages())));
         rerunAnalysis.setId("workflow-rerun-analysis");
-        rerunAnalysis.setTooltip(new Tooltip("Repeat Interactive, Plate or Track Analysis and Save Results using previous inputs."));
+        rerunAnalysis.setTooltip(new Tooltip("Run CI Analysis, Interactive, Plate or Track Analysis and Save Results using saved inputs."));
         rerunAnalysis.setOnAction(event -> guard(this::rerunAnalysis));
         stop.setOnAction(event -> { if(testing())trial.cancel(); else if (active != null) active.cancel(); });
         results.setOnAction(event -> guard(() -> {
@@ -288,7 +285,14 @@ public final class WorkflowWindow {
                 render();
             }
         });
-        stage.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,e->collapse.setSelected(false));
+        // Intercept the recovery chord before the embedded web view can consume it.
+        var recoverKey=javafx.scene.input.KeyCombination.keyCombination("Shortcut+Shift+F5");
+        scene.addEventFilter(javafx.scene.input.KeyEvent.KEY_PRESSED,event->{
+            if (recoverKey.match(event)) {
+                event.consume();
+                Platform.runLater(this::recoverWindow);
+            }
+        });
         CiUi.decorate(root);
         stage.setOnCloseRequest(event -> {
             if (isRunning() || dirty) event.consume();
@@ -350,7 +354,7 @@ public final class WorkflowWindow {
             old.getEngine().load(null);
         };
         watchdog.setCycleCount(javafx.animation.Animation.INDEFINITE);
-        stage.focusedProperty().addListener((o,b,focused)->{if(focused)activatedAt=System.nanoTime();});
+
         idleClose.setOnFinished(event -> {
             if(!stage.isShowing() && endpoint!=null){
                 guard(endpoint::close);
@@ -388,6 +392,55 @@ public final class WorkflowWindow {
         qupath.lib.gui.prefs.QuPathStyleManager.selectedStyleProperty().addListener((obs, before, after) -> render());
         refreshImages();
         replace(workflow, null);
+    }
+
+    private void initializeStage(Stage target) {
+        target.initOwner(gui.getStage());
+        target.setTitle("CI Workflow");
+        WorkflowIcon.apply(target);
+        target.setMinWidth(510);
+        target.setMinHeight(390);
+        target.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,e->collapse.setSelected(false));
+        target.focusedProperty().addListener((o,b,focused)->{if(focused)activatedAt=System.nanoTime();});
+    }
+
+    /** Replace the native window and WebView, keeping the controller, undo stack, and run. */
+    void recoverWindow() {
+        guard(()->{
+            if (!stage.isShowing()) { show(); return; }
+            if (configuring!=null || !settingsWindows.isEmpty() || stage.getScene().getRoot().isDisabled())
+                throw new IllegalStateException("Finish editing settings before recovering the window.");
+            collapse.setSelected(false);
+            var prior=stage;
+            var scene=prior.getScene();
+            var fresh=new Stage();
+            initializeStage(fresh);
+            WorkflowWindowSize.remember(fresh,gui.getStage());
+            fresh.setX(prior.getX());
+            fresh.setY(prior.getY());
+            fresh.setWidth(prior.getWidth());
+            fresh.setHeight(prior.getHeight());
+            fresh.setMaximized(prior.isMaximized());
+            fresh.setOnCloseRequest(prior.getOnCloseRequest());
+            fresh.setOnHidden(prior.getOnHidden());
+            fresh.setOnShowing(prior.getOnShowing());
+            // Bypass normal close cleanup. The replacement owns the same active run and MCP registration.
+            prior.setOnHidden(null);
+            javafx.stage.Window.getWindows().removeListener(stepIcons);
+            watchdog.stop();
+            ready.stop();
+            startup.stop();
+            idleClose.stop();
+            prior.hide();
+            prior.setScene(null);
+            stage=fresh;
+            stage.setScene(scene);
+            stage.show();
+            retries=0;
+            if (endpoint==null || preparing) beginOpen();
+            else loadCanvas(true);
+            stage.toFront();
+        });
     }
 
     private void initializeCanvas(WebView view) {
@@ -430,6 +483,7 @@ public final class WorkflowWindow {
 
     void show() {
         if (stage.isShowing()) {stage.toFront();return;}
+        if (opening>0) rebuildCanvas.run();
         beginOpen();
         stage.show();
     }
@@ -492,7 +546,7 @@ public final class WorkflowWindow {
                 }
                 try{
                     if(saved!=null){
-                        if(dirty||!file.equals(savedName)||active==null){
+                        if(dirty||!file.equals(savedName)||active==null||!saved.equals(workflow)){
                             restoreImages(saved);
                             resetEditor(saved,file);
                         }
@@ -575,6 +629,7 @@ public final class WorkflowWindow {
         workflow = next;
         setSavedName(filename);
         previousAnalysis.clear();
+        savedMeasurements=null;
         if(restored!=null)restored.close();
         restored=null;
         if(filename!=null && gui.getProject()!=null && active==null) restoreArchives(next,filename);
@@ -592,6 +647,8 @@ public final class WorkflowWindow {
         restored=previews;
         Thread.ofVirtual().name("ci-workflow-archives").start(()->{
             var metrics=snapshot==null?RunStats.latest(path,filename,next):RunStats.load(snapshot);
+            var replay=snapshot==null && next.has(Workflow.Kind.ANALYSIS)
+                    ? ScriptMeasurements.latest(path,filename) : null;
             var results=new HashMap<String,java.nio.file.Path>();
             var thumbs=new HashMap<String,Path>();
             var savedOutputs=new HashMap<String,Path>();
@@ -640,6 +697,7 @@ public final class WorkflowWindow {
             Platform.runLater(()->{
                 if(project!=gui.getProject()||restored!=previews||active!=null)return;
                 historicalMetrics=next.equals(workflow)?metrics:null;
+                savedMeasurements=replay;
                 previousAnalysis.putAll(results);
                 if(!refs.isEmpty() && !next.separateFields())for(var entry:project.getImageList())catalog.put(entry.getID(),entry);
                 for(var step:next.steps()){
@@ -874,11 +932,12 @@ public final class WorkflowWindow {
         images=images.stream().filter(e->!removed.contains(e)).toList();
         if(active!=null){
             var state=active.snapshot();
-            if(removed.isEmpty() && (!state.has("output") || !deleted.contains(Path.of(state.get("output").getAsString()))))return;
+            if(!active.usesAny(deleted) && removed.isEmpty() && (!state.has("output") || !deleted.contains(Path.of(state.get("output").getAsString()))))return;
             active.series.close();
             active=null;
         }
         previousAnalysis.clear();
+        savedMeasurements=null;
         if(restored!=null)restored.close();
         restoreArchives(workflow,savedName);
         updateProgress();
@@ -1525,13 +1584,21 @@ public final class WorkflowWindow {
     }
 
 
+    private boolean analysisReady() {
+        if (isRunning() || viewedRun!=null || trialPanel || testing()) return false;
+        if (active!=null) return active.sameSelection(images) && active.canRerunAnalysis(workflow)
+                && active.canUseName(savedName==null?name.getText():savedName);
+        return savedMeasurements!=null && savedName!=null && savedMeasurements.forName(savedName)
+                && savedMeasurements.matches(workflow,images);
+    }
+
     private void rerunAnalysis() {
-        var previous = active;
-        if (previous == null || !previous.sameSelection(images) || !previous.canRerunAnalysis(workflow))
-            throw new IllegalStateException("Configure Interactive, Plate or Track Analysis after running the workflow.");
-        var next=new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
-                List.of(), this::updateProgress, previous);
-        previous.series.close();
+        if (!analysisReady())
+            throw new IllegalStateException("Run the workflow with the current inputs and measurement settings first.");
+        var next=active==null
+                ? new WorkflowRun(gui,project(),workflow,savedName,images,this::updateProgress,null,savedMeasurements)
+                : new WorkflowRun(gui,project(),workflow,savedName==null?name.getText():savedName,images,this::updateProgress,active);
+        if (series()!=null) series().close();
         clearPreviewReferences();
         active=next;
         updateProgress();
@@ -1556,6 +1623,7 @@ public final class WorkflowWindow {
 
     private void clearPreviewReferences(){
         restored=null;
+        savedMeasurements=null;
         previousAnalysis.clear();
         historicalMetrics=null;
         if(endpoint!=null)endpoint.previews(Map.of());
@@ -1585,11 +1653,12 @@ public final class WorkflowWindow {
         if(endpoint==null || preparing || !stage.isShowing())return;
         back.setDisable(isRunning()||undo.isEmpty());
         forward.setDisable(isRunning()||redo.isEmpty());
-        boolean inputsMatch=active!=null && active.sameSelection(images) && active.canRerunAnalysis(workflow);
-        rerunAnalysis.setDisable(trialPanel || testing() || !inputsMatch);
+        boolean inputsMatch=analysisReady();
+        rerunAnalysis.setDisable(!inputsMatch);
         if(!isRunning())rerunAnalysis.getTooltip().setText(inputsMatch?
-                "Reuse saved measurements. Run and first inputs:\n"+active.analysisScope():
-                "Run the current inputs and upstream settings first, then configure an analysis step.");
+                "Run current analysis settings and scripts on saved inputs. Review scripts first.\n"+
+                        (active==null?savedMeasurements.scope():active.analysisScope()):
+                "Use the same selection, groups, tables and upstream settings as the last full run. CI Analysis scripts require CI Analysis 0.5.20.");
         var available = EnumSet.allOf(Workflow.Kind.class);
         available.removeIf(kind -> !WorkflowRun.available(kind, gui));
         var ports = new HashMap<String,EnumSet<Workflow.Port>>();

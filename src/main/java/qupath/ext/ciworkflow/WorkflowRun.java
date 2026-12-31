@@ -56,7 +56,8 @@ final class WorkflowRun {
     private final RunStats stats=new RunStats();
     private final List<String> originalSelection;
     private final String originRun;
-    private static List<String> selection(List<ProjectImageEntry<BufferedImage>> entries){
+    private volatile ScriptMeasurements measurements;
+    static List<String> selection(List<ProjectImageEntry<BufferedImage>> entries){
         return entries.stream().map(e->e.getID()+"|"+e.getImageName()+"|"+ImageGroups.name(e)).toList();
     }
     boolean matchesGraph(Workflow graph) {
@@ -79,7 +80,16 @@ final class WorkflowRun {
         if(!originRun.isBlank())return originRun;
         return output==null?"":output.getFileName().toString();
     }
+    boolean canUseName(String name) {
+        return measurements==null || measurements.forName(name);
+    }
+
+    boolean usesAny(Set<Path> folders) {
+        return measurements!=null && folders.contains(measurements.folder());
+    }
+
     String analysisScope(){
+        if (measurements!=null) return measurements.scope();
         return measurementRun()+"\n"+interactiveInputs.values().stream().flatMap(Collection::stream).distinct().limit(5)
                 .map(e->e.getImageName()+(ImageGroups.name(e).isBlank()?"":" · "+ImageGroups.name(e)))
                 .collect(java.util.stream.Collectors.joining("\n"));
@@ -100,18 +110,32 @@ final class WorkflowRun {
 
     WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
                 List<ProjectImageEntry<BufferedImage>> input, Runnable changed, WorkflowRun previous) {
+        this(gui,project,workflow,workflowName,input,changed,previous,previous==null?null:previous.measurements);
+    }
+
+    WorkflowRun(QuPathGUI gui, Project<BufferedImage> project, Workflow workflow, String workflowName,
+                List<ProjectImageEntry<BufferedImage>> input, Runnable changed, WorkflowRun previous,
+                ScriptMeasurements snapshots) {
         this.gui = gui; this.project = project; this.workflow = workflow;
         this.input = List.copyOf(input); this.changed = changed;
         this.workflowName = WorkflowRunDirectory.name(workflowName);
         series=new PreviewSeries(workflow,changed);
-        analysisOnly = previous != null;
-        originalSelection=analysisOnly?previous.originalSelection:selection(this.input);
-        originRun=analysisOnly?previous.measurementRun():"";
+        analysisOnly = previous != null || snapshots != null;
+        measurements = snapshots;
+        originalSelection=previous!=null?previous.originalSelection:selection(this.input);
+        originRun=previous!=null?previous.measurementRun():snapshots!=null?snapshots.folder().getFileName().toString():"";
+        if (snapshots!=null && (!snapshots.selection().equals(originalSelection)
+                || !snapshots.forName(this.workflowName)))
+            throw new IllegalArgumentException("The saved measurement inputs belong to another selection or workflow.");
         var ordered = workflow.order();
         if (analysisOnly) {
             var rerun = new HashSet<String>();
             for (var step : ordered) {
-                if (!previous.canReuseAnalysis(workflow,step)) continue;
+                if (snapshots!=null && snapshots.eligible(workflow,step)) {
+                    rerun.add(step.id());
+                    continue;
+                }
+                if (previous==null || !previous.canReuseAnalysis(workflow,step)) continue;
                 interactiveInputs.put(step.id(), previous.interactiveInputs(workflow, step.id()));
                 rerun.add(step.id());
             }
@@ -119,7 +143,8 @@ final class WorkflowRun {
             order = ordered.stream().filter(step -> rerun.contains(step.id()) ||
                     step.kind() == Workflow.Kind.SAVE_RESULTS && workflow.links().stream()
                             .anyMatch(link -> link.target().equals(step.id()) && rerun.contains(link.source()))).toList();
-            synchronized (previous) {
+            if (snapshots!=null) earlierArchives.putAll(snapshots.archives());
+            if (previous!=null) synchronized (previous) {
                 earlierArchives.putAll(previous.earlierArchives);
                 earlierArchives.putAll(previous.analysisResults);
             }
@@ -195,6 +220,7 @@ final class WorkflowRun {
                 if(analysisOnly)Files.writeString(output.resolve("analysis-only.txt"),"Measurements from run "+originRun+"\n"+String.join("\n",originalSelection));
             }
             if(trialPreview==null && (provenance==null || HeadlessWorkflow.animate()))animation.start(output);
+            if(analysisOnly) input.forEach(entry -> runInputs.put(entry.getID(),entry));
             if(workflow.separateFields()){
                 fields=WorkflowRunDirectory.fieldProject(project.getPath(),workflowName,true);
                 if(fields==null)throw new java.io.IOException("Cannot open the workflow field project.");
@@ -300,6 +326,35 @@ final class WorkflowRun {
                         hasObjectConnection = true;
                         routed.forEach(entry -> objectInputs.add(entry.getID()));
                     }
+                }
+                if (analysisOnly && step.kind()==Workflow.Kind.ANALYSIS) {
+                    var id=step.id();
+                    var archive=measurements.archives().get(id);
+                    var sourceStats=RunStats.load(measurements.folder());
+                    if (sourceStats!=null && sourceStats.has(id)) {
+                        var row=sourceStats.getAsJsonObject(id);
+                        if(row.has("received"))stats.number("received",row.get("received").getAsLong());
+                    }
+                    var required=workflow.links().stream().filter(l -> l.target().equals(id)
+                            && l.port()==Workflow.Port.RESULTS).map(Workflow.Link::source).distinct().count();
+                    if (incomingResults.size()!=required)
+                        throw new IllegalStateException("A connected Results input is missing. Check the upstream analysis.");
+                    var folder=Files.createDirectory(output.resolve(id));
+                    progress(id,"Running",0,"Reading measurements from "+originRun,-1);
+                    stats.beginAdapter();
+                    BiConsumer<Double,String> notify=(fraction,detail)->progress(id,"Running",fraction,detail,-1);
+                    adapter(step.kind()).getMethod("replay",Project.class,Path.class,Map.class,JsonObject.class,
+                            Path.class,BooleanSupplier.class,BiConsumer.class)
+                            .invoke(null,project,archive,incomingResults,step.adapterSettings(),folder,
+                                    (BooleanSupplier)cancelled::get,notify);
+                    stats.endAdapter();
+                    check();
+                    registerResults(id,folder.resolve("analysis.zip"));
+                    var picture=resultsArchive(id);
+                    stats.files(folder,picture,step.kind());
+                    preview(step,List.of(),picture);
+                    progress(id,"Done",1,"Reanalysed saved measurements from "+originRun,-1);
+                    continue;
                 }
                 stats.routed(workflow,step,selected.keySet());
                 stats.number("received",selected.size());
@@ -494,6 +549,8 @@ final class WorkflowRun {
                     org.slf4j.LoggerFactory.getLogger(WorkflowRun.class).warn("Could not save workflow export summary", e);
                 }
             }
+            if ("Finished".equals(outcome) && !analysisOnly && trialPreview==null)
+                measurements=ScriptMeasurements.completed(workflow,output,originalSelection);
             finish(outcome, summary);
         }
     }
@@ -679,6 +736,8 @@ final class WorkflowRun {
     synchronized Path resultsArchive(String step) { return analysisResults.get(step); }
 
     boolean canRerunAnalysis(Workflow editor) {
+        if (running()) return false;
+        if (measurements!=null && editor.steps().stream().anyMatch(s->measurements.eligible(editor,s))) return true;
         return "Finished".equals(state) && editor.steps().stream().anyMatch(step -> canReuseAnalysis(editor,step));
     }
 

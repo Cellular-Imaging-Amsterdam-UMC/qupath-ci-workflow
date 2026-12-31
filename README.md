@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Run scripts again and recover the editor
+
+**Run analysis only** in CI Workflow 0.1.64 supports CI Analysis scripts with CI Analysis 0.5.20. Run the workflow once, edit your Python script in the CI Analysis settings and apply it. Hover over the button to check the source run. The current script reads archived measurement tables. Connected Save Results steps write a new run. Input cleanup, segmentation, measurements, image export and OMERO uploads are skipped. Scripts still have access to their own files and external resources. Check script changes before starting. Keep the workflow name, image selection and order, image groups, measurement table choices and upstream settings the same. The button also works after reopening when the latest full run has a successful analysis archive and a recorded input selection. Earlier runs can use a selection recorded by Save Results or Export. If the selection cannot be verified or the input tables changed, run the full workflow. For a live image in a Groovy script, use the full workflow.
+
+If a drag sticks, press Escape. If the editor stops drawing, use **Extensions → CI Workflow → Recover workflow window** in QuPath or press **Ctrl+Shift+F5** on Windows. The recovery command replaces the workflow window and embedded web view while retaining the current graph, undo history and running analysis. An unfinished drag is cancelled. It requires a responsive QuPath application thread. **Reload editor** and F5 refresh only the web view. Large previews stay mounted during ordinary resizing. Automatic routing still keeps the socket coordinates independent of grid snapping.
+
 ## Stable step sizes
 
 In CI Workflow 0.1.63, progress messages use a single status line. Hover over the line for the full text. Image and plot navigation share the fixed preview height. **Reload editor** sits beside **Open results** at the bottom right. Press **F5** for the same action.
@@ -510,7 +516,7 @@ Select a step heading to inspect counts, branch differences and time by phase. A
 
 Check inputs before a run. CI HCS 0.1.21 adds per-well field counts including replicates. The estimate uses one example per selected well. Check inputs also identifies missing channels on derived images, unsupported colocalization and absent crop annotations. Image Quality Check uses full coverage unless Quick sample is selected. The decision uses the aggregate fraction per channel. The quality report includes the finite sample count and worst sampled frame.
 
-Run analysis only requires the same source selection, groups and upstream settings. Editing plots alone is supported.
+Run analysis only supports compatible plot and script edits. Review the saved source run in the tooltip before starting.
 
 ## Batch processing in 0.1.46
 

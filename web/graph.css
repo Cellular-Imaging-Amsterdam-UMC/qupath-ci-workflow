@@ -25,7 +25,7 @@ body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clam
 #viewport{overflow:auto;position:relative;touch-action:none}
 #viewport.panning{cursor:grabbing}
 #surface{position:relative;min-width:100%;min-height:100%;overflow:hidden}
-#board{position:absolute;left:0;top:0;transform-origin:0 0;background:radial-gradient(var(--dot) 1px,transparent 1px) 0 0/20px 20px,var(--page)}
+#board{position:absolute;left:0;top:0;transform-origin:0 0;background-color:var(--page);background-size:200px 200px}
 #caption{min-width:0;flex:1}
 .zoom{display:flex;align-items:center;gap:4px;flex-shrink:0}
 .zoom button{min-width:28px;height:26px;font-size:13px;font-weight:600}
@@ -57,7 +57,7 @@ body{margin:0;height:100vh;display:grid;grid-template-columns:minmax(0,1fr) clam
 .light [data-category=script]{--step-bg:#f9e1ef;--step-line:#c18aaa}
 .light [data-category=analysis]{--step-bg:#d3f0f5;--step-line:#80b5c3}
 .light [data-category=export]{--step-bg:#fae3d8;--step-line:#cf9d84}
-canvas.wires{position:absolute;left:0;top:0;z-index:0;pointer-events:none}
+svg.wires{position:absolute;left:0;top:0;width:100%;height:100%;z-index:0;pointer-events:none;overflow:hidden}
 aside{min-width:0;overflow-y:auto;overflow-x:hidden;background:var(--panel);border-left:1px solid var(--line);padding:12px}
 aside h2{font-size:15px;margin:0 0 5px}
 aside p{margin:0 0 10px;color:var(--muted);font-size:12px;line-height:1.4}
@@ -73,7 +73,7 @@ button:disabled{opacity:.55;cursor:default}
 .palette-card{display:flex;align-items:center;gap:6px;min-height:40px;padding:5px 6px;width:100%;min-width:0;text-align:left;font-size:12px;line-height:1.2;cursor:grab}
 .palette-card span{min-width:0;overflow-wrap:break-word}
 .palette-card .grip{margin-left:auto;color:var(--muted)}
-.node{position:absolute;left:0;top:0;width:219px;background:var(--card);border:1px solid var(--line);border-radius:9px;box-shadow:0 5px 18px #10282039}
+.node{position:absolute;left:0;top:0;width:219px;background:var(--card);border:1px solid var(--line);border-radius:9px}
 .node.selected{outline:2px solid #56a893;outline-offset:1px}
 .node[data-quality=error]{border:2px solid var(--err)}
 .node[data-quality=warning]{border:2px solid var(--warn)}
@@ -158,7 +158,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 #board .eye{position:absolute;left:50%;top:42px;transform:translateX(-50%);z-index:2;
   min-height:23px;width:29px;height:23px;padding:1px 3px;background:#176d64;color:white;border:1px solid #66d5bc}
 #board .eye[aria-pressed=false],#board .eye:disabled{background:#104b46;border-color:#337970}
-#board .eye[aria-pressed=false] .pictogram,#board .eye:disabled .pictogram{opacity:.79;filter:brightness(.79)}
+#board .eye[aria-pressed=false] .pictogram,#board .eye:disabled .pictogram{opacity:.66}
 #board .eye:enabled:hover{border-color:#8debd6;background:#1a776d}
 #board .eye:enabled:hover .pictogram{opacity:1;filter:none}
 #board .route.point{z-index:2;cursor:grab}
@@ -232,7 +232,8 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .preview .metrics[hidden]{display:none}
 #board.overview .metrics table{visibility:hidden}
 #board.overview .metrics::before{display:block;content:"≡";font-size:52px;text-align:center;color:var(--muted)}
-.size-outline{position:absolute;top:0;left:0;z-index:100;pointer-events:none;display:flex;justify-content:center;align-items:flex-end;padding:12px;box-sizing:border-box;border:2px dashed var(--accent,#39c89d);border-radius:11px;background:rgba(36,172,140,.12);color:var(--text);font-weight:bold;font-variant-numeric:tabular-nums}
+.size-outline{position:absolute;top:0;left:0;z-index:100;pointer-events:none;display:flex;justify-content:center;align-items:flex-end;padding:12px;box-sizing:border-box;border:2px dashed var(--accent,#39c89d);background:transparent;color:var(--text);font-weight:bold;font-variant-numeric:tabular-nums}
+.size-outline span{background:var(--panel);padding:3px 8px;border-radius:4px}
 #canvas{position:relative}
 #check{border:1px solid var(--line);border-radius:6px;padding:4px 8px;cursor:pointer;background:var(--panel)}
 #check:hover,#check[aria-expanded=true]{border-color:#49b399}

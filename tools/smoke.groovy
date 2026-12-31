@@ -110,9 +110,8 @@ try {
               for (let i=0; i<10; i++) get('#zoom-out').click();
               if (get('.node').getBoundingClientRect().width >= original/2) return 'scale';
               if (getComputedStyle(get('.head strong')).visibility !== 'hidden') return 'labels';
-              const canvas = get('.wires');
-              if (!canvas.getContext('2d').getImageData(0,0,canvas.width,canvas.height).data.some(value => value))
-                return 'wires';
+              const line = get('svg.wires path');
+              if (!line || !line.getAttribute('stroke') || line.getTotalLength()<=0) return 'wires';
               get('#zoom-fit').click();
               get('#zoom-reset').click();
               if(!get('#snap-grid').checked || get('#zoom-in').disabled)return 'initial controls';
@@ -673,6 +672,9 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
         assert Math.abs(fresh.width - 1040) < 2 && Math.abs(fresh.height - 620) < 2
         gui.getMenu('Extensions>CI Workflow', false).items.first().fire()
     }
+    def priorGraph=graph
+    graph=onFx{window.scene.lookup('#workflow-graph')}
+    assert graph!=priorGraph
     baseUrl = waitFor('reopened workflow graph') { onFx {
         def url = graph.engine.location
         url?.startsWith('http://127.0.0.1:') && !graph.disabled && graph.opacity==1 ? url : null
@@ -1623,6 +1625,7 @@ print("GROOVY_MEASUREMENTS_OK")
         Files.isRegularFile(projectFolder.resolve('ci-workflows/Save before closing.json')) && onFx { !window.showing }
     }
     onFx { gui.getMenu('Extensions>CI Workflow', false).items.first().fire() }
+    graph=onFx{window.scene.lookup('#workflow-graph')}
     waitFor('saved workflow reopened with controls enabled') { onFx {
         window.showing && !graph.disabled && graph.opacity==1 && workflowLabel().text=='Save before closing'
     } }

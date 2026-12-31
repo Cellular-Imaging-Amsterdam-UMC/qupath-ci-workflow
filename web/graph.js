@@ -18,6 +18,7 @@ function coord(v,min=0) {
 }
 snapGrid.addEventListener('change',()=>{
   board.classList.toggle('snap-grid-on',snapGrid.checked);
+  updateGrid();
   paint();
   if (!snapGrid.checked || !model || running() || model.historical) return;
   const aligned=nodes.map(n=>[n.id,coord(n.x,12),coord(n.y)]);
@@ -136,6 +137,17 @@ function contentSize(heights) {
     w: Math.max(1, ...nodes.filter(n=>!n.parentBlock).map(node => node.x + cardWidth(node) + arrangeMargin),...edges.flatMap(e=>e.points.map(p=>p.x+24))),
     h: Math.max(1, ...nodes.filter(n=>!n.parentBlock).map(node => node.y + heights.get(node.id) + arrangeMargin),...edges.flatMap(e=>e.points.map(p=>p.y+24)))
   };
+}
+// WebKit otherwise paints a gradient and allocates an offscreen surface per grid dot.
+let gridColor;
+function updateGrid(){
+  const color=getComputedStyle(board).getPropertyValue('--dot').trim();
+  if(color===gridColor)return;
+  gridColor=color;
+  let dots='';
+  for(let y=10;y<200;y+=20)for(let x=10;x<200;x+=20)dots+='<circle cx="'+x+'" cy="'+y+'" r="1"/>';
+  const svg='<svg xmlns="http://www.w3.org/2000/svg" width="200" height="200" fill="'+color+'">'+dots+'</svg>';
+  board.style.backgroundImage='url("data:image/svg+xml,'+encodeURIComponent(svg)+'")';
 }
 function layoutBounds(heights) {
   const size = contentSize(heights);
@@ -266,19 +278,37 @@ function pin(pins, node, type, side) {
     x:node.x + (side === 'output' ? width : 0), y:node.y + 54
   };
 }
-function curve(context, from, to, color, dashed, trace=null, maxWidth=16) {
-  context.strokeStyle = color;
-  context.lineWidth = Math.min(maxWidth,Math.max(2, 1.6 / zoom));
-  context.setLineDash(dashed ? [5,4] : []);
-  context.beginPath();
-  context.moveTo(from.x,from.y);
+// A retained SVG path needs no full-window canvas texture or GPU-to-CPU readback.
+const svgNS='http://www.w3.org/2000/svg';
+function wireLayer(){
+  const layer=document.createElementNS(svgNS,'svg');
+  layer.setAttribute('class','wires');
+  layer.setAttribute('aria-hidden','true');
+  layer.setAttribute('fill','none');
+  return layer;
+}
+function stroke(layer,d,color,width,dashed=false){
+  const index=layer.used++;
+  let path=layer.children[index];
+  if(!path){
+    path=document.createElementNS(svgNS,'path');
+    layer.append(path);
+  }
+  const set=(key,value)=>{if(path.getAttribute(key)!==String(value))path.setAttribute(key,value);};
+  set('d',d);
+  set('stroke',color);
+  set('stroke-width',width);
+  set('stroke-dasharray',dashed?'5 4':'none');
+}
+function curve(layer,from,to,color,dashed,trace=null,maxWidth=16){
+  let d='M'+from.x+' '+from.y;
   if(trace && !trace.length)trace.push(from);
   if (Math.abs(to.x-from.x)<0.5 || Math.abs(to.y-from.y)<0.5) {
-    context.lineTo(to.x,to.y);
+    d+=' L'+to.x+' '+to.y;
   } else {
     const dx = to.x - from.x;
     const pull = curvePull(dx);
-    context.bezierCurveTo(from.x + pull,from.y,to.x - pull,to.y,to.x,to.y);
+    d+=' C'+[from.x+pull,from.y,to.x-pull,to.y,to.x,to.y].join(' ');
     if(trace){
       const samples=Math.min(64,Math.max(8,Math.ceil(Math.hypot(dx,to.y-from.y)/28)));
       for(let i=1;i<samples;i++){
@@ -289,8 +319,7 @@ function curve(context, from, to, color, dashed, trace=null, maxWidth=16) {
     }
   }
   if(trace)trace.push(to);
-  context.stroke();
-  context.setLineDash([]);
+  stroke(layer,d,color,Math.min(maxWidth,Math.max(2,1.6/zoom)),dashed);
 }
 // Use the card border, not the inner half pixel of the socket. Keep bends
 // horizontal at fractional zoom and when a warning changes the border width.
@@ -380,24 +409,8 @@ function drawEdges() {
   const heights = cardHeights();
   visibleRoutes(heights,pinPositions());
   layoutBounds(heights);
-  // Paint only the visible area, even for workflows spanning thousands of pixels.
-  const w = viewport.clientWidth + 4;
-  const h = viewport.clientHeight + 4;
-  const left = viewport.scrollLeft / zoom, top = viewport.scrollTop / zoom;
-  const ratio = Math.min(window.devicePixelRatio || 1, 1.5, Math.sqrt(3200000 / (w * h)), 4096 / w, 4096 / h);
-  const pixelW = Math.round(w * ratio), pixelH = Math.round(h * ratio);
-  if (canvas.width !== pixelW || canvas.height !== pixelH) {
-    canvas.width = pixelW;
-    canvas.height = pixelH;
-  }
-  canvas.style.left = left + 'px';
-  canvas.style.top = top + 'px';
-  canvas.style.width = w / zoom + 'px';
-  canvas.style.height = h / zoom + 'px';
-  const context = canvas.getContext('2d');
-  context.setTransform(1, 0, 0, 1, 0, 0);
-  context.clearRect(0, 0, pixelW, pixelH);
-  context.setTransform(ratio * zoom, 0, 0, ratio * zoom, -left * ratio * zoom, -top * ratio * zoom);
+  // Coordinates use board units, including at fractional zoom. Reuse unchanged paths.
+  canvas.used=0;
   for (const edge of edges) {
     const {from,origin,targetPoint:target}=edge;
     const hidden=edge.blocked && wire?.edge!==edge;
@@ -428,9 +441,7 @@ function drawEdges() {
         const x=p.x+(i?-h.reach:h.reach);
         place(h,{x,y:p.y+dy});
         if(dy && h.reach){
-          context.strokeStyle=edge.color;
-          context.lineWidth=1.5;
-          context.beginPath();context.moveTo(p.x,p.y);context.lineTo(x,p.y+dy);context.stroke();
+          stroke(canvas,'M'+p.x+' '+p.y+' L'+x+' '+(p.y+dy),edge.color,1.5);
         }
       }
     }
@@ -441,7 +452,7 @@ function drawEdges() {
     edge.trace=[];
     for(let i=1;i<path.length;i++){
       const a=path[i-1],b=path[i];
-      curve(context,a,b,edge.color,from.bypass||edge.invalid||wire?.edge===edge,edge.trace,edge.maxWidth);
+      curve(canvas,a,b,edge.color,from.bypass||edge.invalid||wire?.edge===edge,edge.trace,edge.maxWidth);
       const mid={x:(a.x+b.x)/2,y:(a.y+b.y)/2};
       mids.push(mid);
       if(shaping?.edge!==edge){
@@ -461,7 +472,8 @@ function drawEdges() {
       });
     }
   }
-  if (wire?.point && !wire.edge) curve(context,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
+  if (wire?.point && !wire.edge) curve(canvas,pin(pins,wire.from,wire.port,'output'),wire.point,ports[wire.port][1],true);
+  while(canvas.childElementCount>canvas.used)canvas.lastElementChild.remove();
 }
 function arrange({detail:options}) {
   if (!model || running() || model.historical || drag || shaping || marquee) return;
@@ -1083,7 +1095,7 @@ document.addEventListener('keydown',event=>{if(event.key==='Escape' && wire) cle
 
 function draw() {
   hideDataTip();
-  board.replaceChildren(element('canvas','wires'));
+  board.replaceChildren(wireLayer());
   for (const node of nodes) {
     if(node.parentBlock)continue;
     const [label,mark] = kinds[node.kind];
@@ -1193,6 +1205,35 @@ function draw() {
   drawEdges();
 }
 
+// For a card resize, retain the mounted preview images, navigation state and decoded icons.
+// Topology, groups, preview toggles and changes to other settings still take the full render path.
+function resizeInPlace(next){
+  if(!model || model.session!==next.session || model.editorVersion!==next.editorVersion
+      || shaping || drag || wire || next.workflow.editor?.groups?.length)return false;
+  const before=model.workflow,after=next.workflow;
+  if(!before.editor || !after.editor || before.editor.groups?.length)return false;
+  const stripped=g=>JSON.stringify({...g,editor:{...g.editor,boxes:null},steps:g.steps.map(s=>({...s,x:0,y:0}))});
+  if(stripped(before)!==stripped(after))return false;
+  const cards=[...board.querySelectorAll('.node')];
+  const byId=new Map(after.steps.map(n=>[n.id,n]));
+  const changes=[];
+  for(const card of cards){
+    const id=card.dataset.node, n=nodes.find(v=>v.id===id), step=byId.get(id);
+    const box=after.editor.boxes?.[id] || {preview:false,width,extra:0};
+    if(!n || !step || boxFor(n).preview!==box.preview)return false;
+    if(boxFor(n).width!==box.width || boxFor(n).extra!==box.extra || n.x!==step.x || n.y!==step.y)
+      changes.push({card,n,step,box});
+  }
+  if(!changes.length || cards.length!==after.steps.length)return false;
+  for(const {card,n,step,box} of changes){
+    n.x=step.x;n.y=step.y;
+    card.style.transform='translate('+n.x+'px,'+n.y+'px)';
+    card.style.width=box.width+'px';
+    if(box.preview)card.querySelector('.preview-frame').style.height=previewHeight(box);
+    else card.querySelector('.extension-space').style.height=box.extra+'px';
+  }
+  return true;
+}
 async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
@@ -1207,6 +1248,7 @@ async function render(raw) {
   }
   snapGrid.disabled=next.historical || next.run?.state==='Running' || !!next.trial?.busy;
   document.documentElement.classList.toggle('light',!next.dark);
+  updateGrid();
   updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'), next.categories);
   const key=JSON.stringify([next.session,next.workflow]);
   if(model?.run?.token!==next.run?.token || model?.trial?.token!==next.trial?.token){
@@ -1216,7 +1258,7 @@ async function render(raw) {
       delete table.dataset.key;table.replaceChildren();table.hidden=true;
     }
   }
-  if(model?.key===key) {
+  if(model?.key===key || resizeInPlace(next)) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
     updateDataMarks();
@@ -1562,7 +1604,7 @@ function addControls(card,n){
   if(!n.fold){
     const canPreview=n.kind!=='OMERO_RESULTS';
     if(canPreview) {
-      const eye=button('eye',box.preview?'Hide preview':'Show preview',()=>command('box',n.id,!box.preview,box.width,box.extra),'mini eye');
+      const eye=button('eye',box.preview?'Hide preview':'Show preview',()=>command('box',n.id,!box.preview,boxFor(n).width,boxFor(n).extra),'mini eye');
       eye.setAttribute('aria-pressed',String(box.preview));
       card.append(eye);
     }
@@ -1577,7 +1619,7 @@ function addControls(card,n){
       frame.style.height=previewHeight(box);
       frame.append(area,previewControls(n));
       card.append(frame);
-    }else if(box.extra){
+    }else{
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
     }
     function resize(handle,dir){
@@ -1585,8 +1627,10 @@ function addControls(card,n){
       handle.addEventListener('pointerdown',e=>{
         if(e.button!==0)return;
         e.preventDefault();e.stopPropagation();
+        if(shaping)cancelShape();
         handle.setPointerCapture(e.pointerId);
-        shaping={dir,box,n,card,x:e.clientX,y:e.clientY,height:card.offsetHeight,bases:new Map([[box.width,card.offsetHeight-box.extra]])};
+        shaping={dir,box:boxFor(n),n,card,x:e.clientX,y:e.clientY,height:card.offsetHeight,
+          pointerId:e.pointerId,handle};
         handle.addEventListener('lostpointercapture',cancelShape,{once:true});
       });
     }
@@ -1638,44 +1682,59 @@ function shapeMove(e){
     s.pin.classList.toggle('invalid',!s.path);
     place(s.pin,point);
   }else{
-    const measure=w=>{
-      if(!s.bases.has(w)){
-        // A narrower card may wrap status text onto another line.
-        const old=s.card.style.width;
-        s.card.style.width=w+'px';
-        s.bases.set(w,s.card.offsetHeight-s.box.extra);
-        s.card.style.width=old;
-      }
-      return s.bases.get(w);
-    };
+    // Never resize a live WebKit preview just to measure a pointer position.
+    // The status, controls and preview frame have stable heights.
+    const measure=()=>s.height-s.box.extra;
     const next=resizeBox({x:s.n.x,y:s.n.y,...s.box,height:s.height},s.dir,dx,dy,
       snapGrid.checked && !running(),measure);
+    if(s.width===next.width && s.extra===next.extra && s.left===next.left && s.top===next.top)return;
     s.width=next.width;s.extra=next.extra;s.left=next.left;s.top=next.top;
     // Resize an outline only. Resampling a large WebKit texture for every
     // pointer event can stall the renderer on high-DPI displays.
     if(!s.outline){
       s.outline=element('div','size-outline');
+      s.caption=element('span');
+      s.outline.append(s.caption);
       board.append(s.outline);
     }
     const h=next.height;
     s.outline.style.transform='translate('+s.left+'px,'+s.top+'px)';
     s.outline.style.width=s.width+'px';
     s.outline.style.height=h+'px';
-    s.outline.textContent=s.width+' × '+h;
+    s.caption.textContent=s.width+' × '+h;
   }
   s.moved=true;
   if(s.edge)paint();
 }
 function cancelShape(){
   if(!shaping)return;
-  shaping.outline?.remove();
-  shaping.pin?.classList.remove('invalid');
+  const s=shaping;
   shaping=null;
+  if(s.frame)cancelAnimationFrame(s.frame);
+  s.outline?.remove();
+  s.pin?.classList.remove('invalid');
+  if(s.handle?.hasPointerCapture(s.pointerId))s.handle.releasePointerCapture(s.pointerId);
   paint();
 }
-viewport.addEventListener('pointermove',shapeMove);
-viewport.addEventListener('pointerup',()=>{
-  const s=shaping;shaping=null;
+viewport.addEventListener('pointermove',event=>{
+  const s=shaping;
+  if(!s)return;
+  if(s.edge){shapeMove(event);return;}
+  if(event.pointerId!==s.pointerId)return;
+  // Some Windows drivers lose the final mouse-up outside the WebView.
+  if(event.pointerType==='mouse' && !(event.buttons&1)){cancelShape();return;}
+  s.latest={clientX:event.clientX,clientY:event.clientY};
+  if(!s.frame)s.frame=requestAnimationFrame(()=>{
+    s.frame=0;
+    if(shaping===s && s.latest){shapeMove(s.latest);s.latest=null;}
+  });
+});
+window.addEventListener('pointerup',event=>{
+  const s=shaping;
+  if(!s || (s.handle && s.pointerId!==event.pointerId))return;
+  if(s.frame)cancelAnimationFrame(s.frame);
+  if(s.latest)shapeMove(s.latest);
+  shaping=null;
   s?.outline?.remove();
   if(!s?.moved)return;
   if(s.edge){
@@ -1694,7 +1753,8 @@ viewport.addEventListener('pointerup',()=>{
   else if(running()) command('box',s.n.id,s.box.preview,s.width,s.extra);
   else command('box',s.n.id,s.box.preview,s.width,s.extra,s.left,s.top);
 });
-viewport.addEventListener('pointercancel',cancelShape);
+window.addEventListener('pointercancel',cancelShape,true);
+document.addEventListener('visibilitychange',()=>{if(document.hidden)cancelShape();});
 window.addEventListener('blur',cancelShape);
 document.addEventListener('keydown',e=>{if(e.key==='Escape')cancelShape();});
 document.addEventListener('keydown',e=>{
