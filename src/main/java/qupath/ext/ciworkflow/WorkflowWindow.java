@@ -48,7 +48,12 @@ public final class WorkflowWindow {
     private int retries;
     private List<ProjectImageEntry<BufferedImage>> images = List.of();
     private String selection;
-    private final WebView graph = new WebView();
+    private WebView graph = new WebView();
+    private Runnable rebuildCanvas;
+    private final javafx.animation.Timeline watchdog=new javafx.animation.Timeline(
+            new javafx.animation.KeyFrame(javafx.util.Duration.seconds(3),e->checkHeartbeat()));
+    private long recoveredAt;
+    private long activatedAt;
     private final Label status = new Label();
     private final ProgressBar overall = new ProgressBar(0);
     private final Button run = CiUi.button("Run workflow");
@@ -202,6 +207,9 @@ public final class WorkflowWindow {
         run.getStyleClass().add("workflow-run");
         reload.setVisible(false);
         reload.managedProperty().bind(reload.visibleProperty());
+        reload.setId("workflow-reload");
+        reload.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
+        reload.setTooltip(new Tooltip("Reload the editor without restarting the run (F5)"));
         reload.setOnAction(e -> guard(()->{retries=0;loadCanvas(true);}));
         var feedback=new HBox(8,status,reload);
         HBox.setHgrow(status,Priority.ALWAYS);
@@ -229,6 +237,9 @@ public final class WorkflowWindow {
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Z"),back::fire);
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Shift+Z"),forward::fire);
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Y"),forward::fire);
+        scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("F5"),()->{
+            if(!preparing && reload.isVisible())reload.fire();
+        });
         stage.setScene(scene);
         WorkflowWindowSize.remember(stage, gui.getStage());
         collapse.selectedProperty().addListener((obs,old,compact)->{
@@ -315,6 +326,22 @@ public final class WorkflowWindow {
         ready.setOnFinished(e -> checkCanvas());
         controls.disableProperty().bind(graph.disableProperty());
         actions.disableProperty().bind(graph.disableProperty());
+        rebuildCanvas=()->{
+            var old=graph;
+            graph=new WebView();
+            initializeCanvas(graph);
+            graph.setManaged(old.isManaged());
+            graph.setVisible(old.isVisible());
+            graph.setDisable(true);
+            graph.setOpacity(.02);
+            controls.disableProperty().bind(graph.disableProperty());
+            actions.disableProperty().bind(graph.disableProperty());
+            root.setCenter(graph);
+            old.getEngine().setOnError(null);
+            old.getEngine().load(null);
+        };
+        watchdog.setCycleCount(javafx.animation.Animation.INDEFINITE);
+        stage.focusedProperty().addListener((o,b,focused)->{if(focused)activatedAt=System.nanoTime();});
         idleClose.setOnFinished(event -> {
             if(!stage.isShowing() && endpoint!=null){
                 guard(endpoint::close);
@@ -329,6 +356,7 @@ public final class WorkflowWindow {
             opening++;
             startup.stop();
             ready.stop();
+            watchdog.stop();
             loading=false;
             resetMetadata();
             javafx.stage.Window.getWindows().removeListener(stepIcons);
@@ -347,18 +375,48 @@ public final class WorkflowWindow {
             replace(Workflow.example(), null);
             updateProgress();
         });
-        graph.setStyle("-fx-background-color: transparent;");
-        graph.setPageFill(javafx.scene.paint.Color.TRANSPARENT);
-        graph.getEngine().setJavaScriptEnabled(true);
-        graph.setContextMenuEnabled(false);
-        graph.setId("workflow-graph");
-        graph.getEngine().locationProperty().addListener((obs, before, after) -> {
-            if (endpoint != null && !after.isEmpty() && !after.equals(endpoint.page()))
-                graph.getEngine().getLoadWorker().cancel();
-        });
+        initializeCanvas(graph);
         qupath.lib.gui.prefs.QuPathStyleManager.selectedStyleProperty().addListener((obs, before, after) -> render());
         refreshImages();
         replace(workflow, null);
+    }
+
+    private void initializeCanvas(WebView view) {
+        view.setStyle("-fx-background-color: transparent;");
+        view.setPageFill(javafx.scene.paint.Color.TRANSPARENT);
+        view.setContextMenuEnabled(false);
+        view.setId("workflow-graph");
+        var engine=view.getEngine();
+        engine.setJavaScriptEnabled(true);
+        engine.locationProperty().addListener((obs,before,after)->{
+            if(view==graph && endpoint!=null && after!=null && !after.isEmpty() && !after.equals(endpoint.page()))
+                engine.getLoadWorker().cancel();
+        });
+        engine.setOnError(event->Platform.runLater(()->{
+            if(view==graph)recoverCanvas("Web view error");
+        }));
+        engine.getLoadWorker().stateProperty().addListener((o,b,after)->{
+            if(after==javafx.concurrent.Worker.State.FAILED)
+                Platform.runLater(()->{if(view==graph)recoverCanvas("Editor page failed");});
+        });
+    }
+
+    private void checkHeartbeat(){
+        if(!stage.isFocused() || stage.isIconified() || !graph.isVisible() || endpoint==null ||
+                System.nanoTime()-activatedAt<10_000_000_000L)return;
+        if(endpoint.silentSeconds()>=12)recoverCanvas("No response from the editor");
+    }
+
+    private void recoverCanvas(String reason){
+        if(!stage.isShowing() || loading || preparing || !graph.isVisible())return;
+        if(recoveredAt!=0 && System.nanoTime()-recoveredAt<60_000_000_000L){
+            status.setText(reason+". Press F5 or choose Reload editor.");
+            return;
+        }
+        recoveredAt=System.nanoTime();
+        status.setText(reason+". Reloading the editor…");
+        org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).warn("Reloading workflow editor: {}",reason);
+        guard(()->{retries=0;loadCanvas(true);});
     }
 
     void show() {
@@ -441,7 +499,12 @@ public final class WorkflowWindow {
 
     private void loadCanvas(boolean force){
         if(endpoint==null){beginOpen();return;}
+        watchdog.stop();
         loading=true;
+        if(force){
+            opening++;
+            rebuildCanvas.run();
+        }
         graph.setDisable(true);
         reload.setVisible(false);
         loadTime=System.nanoTime();
@@ -463,9 +526,11 @@ public final class WorkflowWindow {
             if (mcpRegistration == null) guard(this::register);
             graph.setOpacity(1);
             graph.setDisable(false);
-            reload.setVisible(false);
-            if(status.getText().startsWith("Opening workflow"))status.setText("");
-            render();
+            reload.setVisible(true);
+            watchdog.playFromStart();
+            if(status.getText().startsWith("Opening workflow") || status.getText().contains("Reloading the editor") ||
+                    status.getText().startsWith("The editor did not respond"))status.setText("");
+            updateProgress();
         }else if(System.nanoTime()-loadTime>12_000_000_000L){
             if(retries++==0){loadCanvas(true);return;}
             status.setText("The editor did not respond. Reload to try again.");
@@ -1457,8 +1522,8 @@ public final class WorkflowWindow {
             throw new IllegalStateException("Configure Interactive, Plate or Track Analysis after running the workflow.");
         var next=new WorkflowRun(gui, project(), workflow, savedName == null ? name.getText() : savedName,
                 List.of(), this::updateProgress, previous);
-        previous.series.copyImagesTo(next.series);
         previous.series.close();
+        clearPreviewReferences();
         active=next;
         updateProgress();
         active.start();
@@ -1473,13 +1538,18 @@ public final class WorkflowWindow {
             throw new IllegalStateException("Save the active image before starting the workflow.");
         cancelAudit();
         var nextRun=new WorkflowRun(gui,project,graph,workflowName,entries,this::updateProgress);
-        if(series()!=null){
-            series().carryTo(nextRun.series,workflow);
-            series().close();
-        }
+        if(series()!=null)series().close();
+        clearPreviewReferences();
         active=nextRun;
         updateProgress();
         active.start();
+    }
+
+    private void clearPreviewReferences(){
+        restored=null;
+        previousAnalysis.clear();
+        historicalMetrics=null;
+        if(endpoint!=null)endpoint.previews(Map.of());
     }
 
     private void updateProgress() {
@@ -1495,7 +1565,8 @@ public final class WorkflowWindow {
             status.setText("Test · "+report.get("state").getAsString()+" · "+report.get("detail").getAsString());
         }else if (state.has("state")) {
             String detail = state.get("message").getAsString();
-            status.setText(state.get("state").getAsString() + " · " + Math.round(overall.getProgress() * 100) + "%"
+            long percent=Math.min("Running".equals(state.get("state").getAsString())?99:100,Math.round(overall.getProgress()*100));
+            status.setText(state.get("state").getAsString()+" · "+percent+"%"
                     + (detail.isBlank() ? "" : " · " + detail));
         }
         render();
@@ -1628,6 +1699,7 @@ public final class WorkflowWindow {
         if (!stage.isShowing()) return;
         var args = JsonParser.parseString(message).getAsJsonArray();
         switch (args.get(0).getAsString()) {
+            case "editor-fault" -> recoverCanvas("The editor could not update");
             case "guide" -> QuPathGUI.openInBrowser(CiGuide.BASE + "workflow.html#step-" +
                     workflow.step(args.get(1).getAsString()).kind().name().toLowerCase(java.util.Locale.ROOT).replace('_','-'));
             case "preview" -> {

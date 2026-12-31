@@ -225,9 +225,7 @@ progress{display:block;height:4px;width:calc(100% - 16px);margin:0 8px 7px;accen
 .metrics :is(th,td):nth-child(2){width:17%}
 .metrics :is(th,td):last-child{width:27%;font-weight:600}
 .metrics td:first-child{white-space:normal;overflow-wrap:anywhere}
-.preview.previous .metrics{padding-bottom:22px}
 .preview .metrics[hidden]{display:none}
-.preview.previous small{color:#ffdc99;max-width:95%;white-space:nowrap;overflow:hidden;text-overflow:ellipsis}
 #board.overview .metrics table{visibility:hidden}
 #board.overview .metrics::before{display:block;content:"≡";font-size:52px;text-align:center;color:var(--muted)}
 .size-outline{position:absolute;top:0;left:0;z-index:100;pointer-events:none;display:flex;justify-content:center;align-items:flex-end;padding:12px;box-sizing:border-box;border:2px dashed var(--accent,#39c89d);border-radius:11px;background:rgba(36,172,140,.12);color:var(--text);font-weight:bold;font-variant-numeric:tabular-nums}
@@ -376,3 +374,15 @@ body[data-panel=trial] .preview small{background:#176d64;color:white}
 .step-menu hr{border:0;border-top:1px solid var(--line);margin:4px}
 .step-menu .menu-count{padding:5px 10px 7px;font-size:11px;font-weight:600;color:var(--muted)}
 #viewport:focus{outline:none}
+.node[data-running] .state{font-variant-numeric:tabular-nums}
+.run-phase{margin:0 8px 7px;font-size:11px;line-height:1.35;color:var(--text);overflow-wrap:anywhere;max-height:4.1em;overflow:hidden}
+.preview-progress{font-size:13px;font-weight:600;color:#d0f9ee;text-align:center;padding:12px;overflow-wrap:anywhere}
+.node:has(.preview-progress:not([hidden])) .run-phase{display:none}
+.preview.failed-preview{display:block;background:var(--panel)}
+.preview.failed-preview>:not(.preview-error){display:none!important}
+.preview-error{background:var(--panel);color:var(--text);border-left:3px solid var(--err);border-radius:5px;margin:0 7px 7px;overflow:auto;max-height:210px;
+  padding:0 10px 10px;overflow-wrap:anywhere;font-size:12px;line-height:1.45;user-select:text;-webkit-user-select:text;overscroll-behavior:contain}
+.preview-error strong{position:sticky;display:block;top:0;padding:9px 0 6px;background:var(--panel);color:var(--err)}
+.preview-error pre{margin:0;font:12px/1.45 Consolas,monospace;white-space:pre-wrap;overflow-wrap:anywhere}
+.preview .preview-error{margin:0;height:100%;max-height:none}
+#board.compact .node[data-running] .state{visibility:visible}

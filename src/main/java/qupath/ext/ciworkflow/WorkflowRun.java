@@ -35,6 +35,7 @@ final class WorkflowRun {
     private final List<ProjectImageEntry<BufferedImage>> input;
     private final Runnable changed;
     private final AtomicBoolean cancelled = new AtomicBoolean();
+    private final AtomicBoolean updatePending = new AtomicBoolean();
     private final Map<String, Progress> states = new LinkedHashMap<>();
     private final List<Workflow.Step> order;
     private final Map<String, Path> analysisResults = new LinkedHashMap<>();
@@ -48,6 +49,10 @@ final class WorkflowRun {
     private String stoppedAt;
     private OutputCleanup outputCleanup;
     private long lastUpdate;
+    private final Map<String,Long> stepStart=new HashMap<>();
+    private final Map<String,Long> sampledAt=new HashMap<>();
+    private final String runToken=UUID.randomUUID().toString();
+    private String errorDetail;
     private final RunStats stats=new RunStats();
     private final List<String> originalSelection;
     private final String originRun;
@@ -149,7 +154,20 @@ final class WorkflowRun {
         if (stoppedAt != null) json.addProperty("step", stoppedAt);
         json.addProperty("overall", states.values().stream().mapToDouble(Progress::fraction).average().orElse(0));
         if (output != null) json.addProperty("output", output.toString());
-        json.add("steps", Workflow.JSON.toJsonTree(states));
+        json.addProperty("token",runToken);
+        var steps=Workflow.JSON.toJsonTree(states).getAsJsonObject();
+        long now=System.nanoTime();
+        for(var item:states.entrySet()){
+            var id=item.getKey();
+            var data=steps.getAsJsonObject(id);
+            if("Running".equals(item.getValue().state())){
+                data.addProperty("elapsedSeconds",Math.max(0,now-stepStart.getOrDefault(id,now))/1_000_000_000L);
+                long eta=item.getValue().etaSeconds()-(now-sampledAt.getOrDefault(id,now))/1_000_000_000L;
+                data.addProperty("etaSeconds",eta>0?eta:-1);
+            }
+            if(errorDetail!=null && id.equals(stoppedAt))data.addProperty("errorDetail",errorDetail);
+        }
+        json.add("steps",steps);
         var results = new LinkedHashSet<>(analysisResults.keySet());
         results.addAll(qualityResults.keySet());
         json.add("results", Workflow.JSON.toJsonTree(results));
@@ -188,6 +206,7 @@ final class WorkflowRun {
             for (var step : order) {
                 check();
                 current = step.id();
+                synchronized(this){stepStart.put(current,System.nanoTime());}
                 stats.begin(step);
                 if(step.kind().isSource())stats.beginAdapter();
                 if (step.kind() == Workflow.Kind.INPUT) {
@@ -326,8 +345,9 @@ final class WorkflowRun {
                 BiConsumer<Double, String> notify = (fraction, detail) -> {
                     if(gui!=null)series.progress(id,fraction);
                     var elapsed = (System.nanoTime() - start) / 1_000_000_000.0;
-                    var eta = selected.size() > 1 && fraction > 0 && fraction < 1
-                            ? Math.round(elapsed * (1 - fraction) / fraction) : -1;
+                    // A script processes combined tables in phases of unknown duration.
+                    // Estimate time only from completed images of comparable work.
+                    var eta=estimateRemaining(step.kind(),selected.size(),elapsed,fraction);
                     progress(id, "Running", fraction, detail, eta);
                 };
                 var sources=List.copyOf(selected.values());
@@ -579,10 +599,23 @@ final class WorkflowRun {
         return error;
     }
 
+    static long estimateRemaining(Workflow.Kind kind,int images,double elapsed,double fraction){
+        if(kind.analysisArchive() || kind==Workflow.Kind.SAVE_RESULTS || images<2 || elapsed<2 ||
+                !(fraction>0 && fraction<1) || !Double.isFinite(elapsed))return -1;
+        double done=fraction*images;
+        if(done<1 || Math.abs(done-Math.rint(done))>1e-6)return -1;
+        long estimate=Math.round(elapsed*(1-fraction)/fraction);
+        return estimate>0?estimate:-1;
+    }
+
     private synchronized String stopAt(String current, boolean cancelled, String reason) {
         stoppedAt = current;
+        if(!cancelled){
+            var original=reason.strip();
+            errorDetail=original.length()<=8000?original:original.substring(0,500)+"\n…\n"+original.substring(original.length()-7400);
+        }
         var detail = reason.replaceAll("\\s+", " ").strip();
-        if (detail.length() > 400) detail = detail.substring(0, 397) + "…";
+        if (detail.length() > 400) detail = detail.substring(0,120)+" … "+detail.substring(detail.length()-276);
         if (current != null) {
             var old = states.get(current);
             states.put(current, new Progress(cancelled ? "Stopped" : "Failed", old.fraction(), detail, -1));
@@ -595,9 +628,17 @@ final class WorkflowRun {
     private synchronized void progress(String id, String status, double fraction, String detail, long eta) {
         if(!"Running".equals(status))stats.end();
         var old = states.get(id);
-        states.put(id, new Progress(status, Math.min(1, Math.max(old.fraction(), fraction)), detail, eta));
         long now = System.nanoTime();
-        if (!status.equals("Running") || now - lastUpdate >= 80_000_000L) {
+        boolean running="Running".equals(status);
+        if(!Double.isFinite(fraction))fraction=old.fraction();
+        states.put(id,new Progress(status,Math.min(running?.99:1,Math.max(old.fraction(),fraction)),
+                Objects.toString(detail,""),eta));
+        sampledAt.put(id,now);
+        if(running)message=workflow.step(id).kind().label+" · "+Objects.toString(detail,"");
+        // Do not lose a phase change just before a long operation with no callbacks.
+        boolean phaseChanged = running && workflow.step(id).kind().analysisArchive()
+                && !Objects.equals(old.message(), detail);
+        if (!running || !"Running".equals(old.state()) || phaseChanged || now - lastUpdate >= 80_000_000L) {
             lastUpdate = now;
             notifyChanged();
         }
@@ -610,7 +651,13 @@ final class WorkflowRun {
     }
 
     private void notifyChanged() {
-        if (gui == null) changed.run(); else Platform.runLater(changed);
+        if (gui == null) changed.run();
+        else if (updatePending.compareAndSet(false, true)) {
+            Platform.runLater(() -> {
+                updatePending.set(false);
+                changed.run();
+            });
+        }
     }
 
     JsonObject executeHeadless() {

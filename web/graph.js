@@ -75,6 +75,15 @@ let paletteKey;
 function send(route, body) {
   return fetch(route, { method:'POST', headers:{ 'Content-Type':'text/plain' }, body });
 }
+let faultSent=false;
+function reportFault(){
+  if(faultSent)return;
+  faultSent=true;
+  send('command',JSON.stringify(['editor-fault'])).catch(()=>{});
+  setTimeout(()=>{faultSent=false;},30000);
+}
+window.addEventListener('error',event=>{if(event.error)reportFault();});
+window.addEventListener('unhandledrejection',reportFault);
 function command(...args) {
   return send('command', JSON.stringify(args)).catch(() => message('QuPath connection unavailable.'));
 }
@@ -173,7 +182,7 @@ zoomOut.addEventListener('click', () => setZoom(zoom / 1.2));
 zoomReset.addEventListener('click', () => setZoom(1));
 document.querySelector('#zoom-fit').addEventListener('click', fitGraph);
 viewport.addEventListener('wheel', event => {
-  const table=event.target.closest('.metrics');
+  const table=event.target.closest('.metrics,.preview-error');
   if (!event.deltaY || event.shiftKey || table && table.scrollHeight>table.clientHeight) return;
   event.preventDefault();
   const bounds = viewport.getBoundingClientRect();
@@ -567,18 +576,35 @@ function progressFor(node) {
   const entry=runView()?.steps?.[node.id];
   return node.bypass || entry?.state==='Bypassed' ? null : entry;
 }
+function clockText(seconds){
+  const n=Math.max(0,Math.floor(seconds));
+  return n<60?n+'s':Math.floor(n/60)+'m '+n%60+'s';
+}
+function timeStatus(current){
+  const since=Math.max(0,Math.floor((performance.now()-current.receivedAt)/1000));
+  const elapsed=(current.elapsedSeconds||0)+since;
+  const left=(current.etaSeconds??-1)-since;
+  const percent=Math.max(0,Math.min(99,Math.floor(current.fraction*100)));
+  return percent+'% · '+clockText(elapsed)+' elapsed'+(left>0?' · ~'+clockText(left)+' left':'');
+}
+// Keep time moving during a long script without requesting or rebuilding the graph every second.
+setInterval(()=>{
+  if(!model || !running())return;
+  for(const card of board.querySelectorAll('.node[data-running]')){
+    const current=runView()?.steps?.[card.dataset.node];
+    if(current?.state==='Running')card.querySelector('.state').textContent=timeStatus(current);
+  }
+},1000);
 function labelStatus(node) {
   if(node.bypass)return 'Bypassed';
   if (node.missing) return 'Missing';
   const current = progressFor(node);
-  const percent = Math.round((current?.fraction || 0)*100);
-  const format = seconds => seconds < 60 ? seconds+'s' : Math.floor(seconds/60)+'m '+seconds%60+'s';
-  if (node.kind === 'DECONVOLVE' && current?.state === 'Running' && current.message?.startsWith('Checking metadata')) return current.message;
-  if (current?.state === 'Running') return percent+'%' + (current.etaSeconds >= 0 ? ' · '+format(current.etaSeconds)+' left' : '');
+  if(current?.state==='Running')return timeStatus(current);
+  if(current?.state==='Failed')return 'Step failed';
   if(testView() && current?.state==='Done' && node.kind==='INPUT')return 'Test copy';
   if(testView() && model.trial.excluded?.some(v=>v.endsWith(' · '+node.id)))return 'Excluded from test';
   if (current?.state === 'Deferred') return node.configured ? 'Ready for next run' : current.message;
-  if (current?.state === 'Failed' || current?.state === 'Skipped') return current.message;
+  if (current?.state === 'Skipped') return current.message;
   if (current?.state === 'Done' && ['INPUT','HCS_PLATE','HCS_PLATE_QUALITY','CONFLUENCE','IMAGE_CHECK','EXPORT','OBJECT_CLASSIFIER','GROOVY','SAVE_RESULTS','OMERO_RESULTS'].includes(node.kind)) return current.message;
   if (current) return current.state;
   if (node.kind === 'INPUT') {
@@ -597,6 +623,18 @@ function update(card,node) {
   const current = progressFor(node);
   const label=card.querySelector('.state');
   label.textContent=labelStatus(node);
+  card.toggleAttribute('data-running',current?.state==='Running');
+  const footer=card.querySelector('.node-footer');
+  let phase=card.querySelector('.run-phase');
+  const detail=current?.state==='Running'?current.message:'';
+  if(detail && !phase){
+    phase=element('div','run-phase');
+    footer.after(phase);
+  }
+  if(phase){
+    phase.hidden=!detail;
+    phase.title=phase.textContent=detail||'';
+  }
   label.setAttribute('aria-label',[label.textContent,...node.issues.map(issue=>issue.message)].join('. '));
   card.querySelector('progress').value = Math.round((current?.fraction || 0)*100);
   card.classList.toggle('selected',model.selection === node.id);
@@ -1161,6 +1199,7 @@ function draw() {
 async function render(raw) {
   const next=JSON.parse(raw);
   if(!next.workflow)return;
+  for(const run of [next.run,next.trial])for(const step of Object.values(run?.steps||{}))step.receivedAt=performance.now();
   next.displayLinks=visibleLinks(next.workflow.links,next.workflow.editor?.routes);
   if (!model || next.session!==model.session || next.editorVersion!==model.editorVersion) {
     picked.clear();
@@ -1173,6 +1212,13 @@ async function render(raw) {
   document.documentElement.classList.toggle('light',!next.dark);
   updatePalette(next.availableKinds ?? Object.keys(kinds), next.workflow.steps.some(step => step.kind === 'INPUT'), next.categories);
   const key=JSON.stringify([next.session,next.workflow]);
+  if(model?.run?.token!==next.run?.token || model?.trial?.token!==next.trial?.token){
+    hideDataTip();
+    for(const n of board.querySelectorAll('.preview img'))n.removeAttribute('src');
+    for(const table of board.querySelectorAll('.preview .metrics')){
+      delete table.dataset.key;table.replaceChildren();table.hidden=true;
+    }
+  }
   if(model?.key===key) {
     model={...next,key};
     for(const card of board.querySelectorAll('.node'))update(card,nodes.find(n=>n.id===card.dataset.node));
@@ -1239,16 +1285,21 @@ async function render(raw) {
 }
 window.addEventListener('resize', paint);
 new ResizeObserver(()=>{paint();scheduleFit();}).observe(viewport);
+let pollFailures=0;
 async function poll() {
   try{
     const requested=stateRevision;
     const response=await fetch(requested===null?'state':'state?since='+requested,{cache:'no-store'});
-    if (response.status===204) return;
+    if (response.status===204){pollFailures=0;return;}
     if(!response.ok)throw new Error('QuPath connection unavailable');
     const raw=await response.text();
     await render(raw);
+    pollFailures=0;
     if(requested===stateRevision)stateRevision=response.headers.get('X-CI-Revision');
-  }catch(error){message(String(error.message));}
+  }catch(error){
+    message(String(error.message));
+    if(++pollFailures===3)reportFault();
+  }
   finally{setTimeout(poll,200);}
 }
 const findStep = document.querySelector('#find');
@@ -1383,7 +1434,32 @@ function updateMetrics(container,view){
 
 function updatePreview(card,n){
   const area=card.querySelector('.preview');
+  const current=progressFor(n);
+  let failure=card.querySelector('.preview-error');
+  if(current?.state==='Failed'){
+    const detail=current.errorDetail || current.message || 'No details are available.';
+    if(!failure){
+      failure=element('div','preview-error');
+      failure.tabIndex=0;
+      failure.setAttribute('role','alert');
+      const heading=n.customScript?'Script error':'Step error';
+      failure.append(element('strong','',heading),element('pre','',detail));
+      if(area)area.append(failure);
+      else card.querySelector('.node-footer').after(failure);
+      // The final traceback line usually contains the actual Python exception.
+      if(n.customScript)requestAnimationFrame(()=>{failure.scrollTop=failure.scrollHeight;});
+    }
+    if(area){
+      area.classList.add('failed-preview');
+      area.querySelector('img').removeAttribute('src');
+      area.title='Step failed · scroll for details';
+      card.querySelector('.preview-nav').hidden=true;
+    }
+    return;
+  }
+  failure?.remove();
   if(!area)return;
+  area.classList.remove('failed-preview');
   const image=area.querySelector('img');
   const row=testView() && model.trial.previews.find(p=>p.id===n.id);
   const view=n.bypass?null:testView() ? (row ? {url:row.photo?'preview/'+row.photo:null,name:'Test · '+row.label,
@@ -1391,23 +1467,38 @@ function updatePreview(card,n){
   const src=view?.url;
   const metrics=area.querySelector('.metrics');
   updateMetrics(metrics,view);
-  area.classList.toggle('previous',!!view?.previous);
-  if(!src) image.removeAttribute('src');
-  else if(image.getAttribute('src')!==src)image.src=src;
+  if(!src){
+    image.removeAttribute('src');
+    area.title='Step preview';
+  }else if(image.getAttribute('src')!==src){
+    image.onerror=()=>{
+      if(image.getAttribute('src')!==src)return;
+      image.hidden=true;
+      image.nextElementSibling.hidden=false;
+      image.nextElementSibling.textContent='Preview unavailable. Browse to another page or press F5.';
+    };
+    image.src=src;
+  }
   image.hidden=!src;
   const caption=area.querySelector('small');
-  caption.textContent=testView() && view?'Test':view?.previous?'Previous · '+view.name:!src?'':n.kind==='EXPORT'?'Export input':n.kind==='SAVE_RESULTS'?'Saved':view.input?'Input':'Output';
+  caption.textContent=testView() && view?'Test':!src?'':n.kind==='EXPORT'?'Export input':n.kind==='SAVE_RESULTS'?'Saved':view.input?'Input':'Output';
   if(src && view.channel)caption.textContent+=' · '+view.channel;
   image.nextElementSibling.hidden=!!src || !metrics.hidden;
-  image.nextElementSibling.textContent=n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':
+  image.nextElementSibling.classList.toggle('preview-progress',!src && current?.state==='Running');
+  image.nextElementSibling.textContent=current?.state==='Running' && !src && !view?.loading?
+      current.message || 'Processing…':view?.previewError?'Preview unavailable · '+view.previewError:n.bypass?'Enable step to preview':testView() && !running()?'Outside test scope':view?.loading?'Loading…':
       view?.notice || (view?.rows?'No measured objects':view?'No preview available':running()?'Waiting for output…':
       model.run?.steps?.[n.id]?.state==='Skipped'?'Step skipped':'Preview on next run');
   const strip=card.querySelector('.preview-nav');
-  strip.hidden=!view || view.previous || view.count<2;
-  if(!view)return;
+  strip.hidden=!view || view.count<2;
+  if(!view){
+    strip.querySelector('input').value='';
+    strip.querySelector('.field-name').textContent='';
+    return;
+  }
   area.title=view.name+(view.plot?'':view.rows?' · n = measured objects · flags shown as percentages':' · Z1, T1 · thumbnail for display');
   const field=strip.querySelector('input');
-  if(document.activeElement!==field)field.value=String(view.index+1);
+  if(document.activeElement!==field && !strip.pending)field.value=String(view.index+1);
   field.max=view.count;
   strip.querySelector('.total').textContent='/ '+view.count;
   const title=strip.querySelector('.field-name');
@@ -1424,9 +1515,22 @@ function updatePreview(card,n){
 function previewControls(n){
   const strip=element('div','preview-nav');
   strip.hidden=true;
+  const sendPage=index=>{
+    const token=model.run?.token;
+    strip.pending=index+1;
+    entry.value=String(index+1);
+    clearTimeout(strip.delay);
+    strip.delay=setTimeout(()=>{
+      strip.pending=null;
+      if(!strip.isConnected || model.run?.token!==token || !model.previews?.[n.id])return;
+      command('preview',n.id,index);
+    },100);
+  };
   const move=delta=>{
     const v=model.previews?.[n.id];
-    if(v?.count) command('preview',n.id,(v.index+delta+v.count)%v.count);
+    if(!v?.count)return;
+    const start=strip.pending!=null?strip.pending-1:v.index;
+    sendPage((start+delta+v.count)%v.count);
   };
   const entry=element('input');
   entry.type='text';entry.inputMode='numeric';
@@ -1437,8 +1541,10 @@ function previewControls(n){
   entry.addEventListener('click',e=>e.stopPropagation());
   entry.addEventListener('keydown',e=>{e.stopPropagation();if(e.key==='Enter')entry.blur()});
   entry.addEventListener('change',()=>{
-    entry.value=String(entry.value ? Math.min(+entry.max,Math.max(1,Number(entry.value))) : model.previews[n.id].index+1);
-    command('preview',n.id,Number(entry.value)-1);
+    const v=model.previews?.[n.id];
+    if(!v?.count)return;
+    const number=Number(entry.value);
+    sendPage(Number.isFinite(number)&&number>0?Math.min(v.count,Math.round(number))-1:v.index);
   });
   const live=mini('Live','Follow the latest completed field',()=>command('preview',n.id,-1),'live browse-preview');
   strip.append(mini('‹','Previous image',()=>move(-1),'browse-preview'),entry,element('span','total'),

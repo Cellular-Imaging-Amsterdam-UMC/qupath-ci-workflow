@@ -37,7 +37,10 @@ final class StepPreview {
             var reader = readers.next();
             try {
                 reader.setInput(data);
-                int scale = Math.max(1, Math.max(reader.getWidth(0), reader.getHeight(0)) / 720);
+                int width=reader.getWidth(0),height=reader.getHeight(0);
+                if(width<1 || height<1 || (long)width*height>24_000_000L)
+                    throw new IOException("Preview exceeds the 24-megapixel limit.");
+                int scale=Math.max(1,(Math.max(width,height)+719)/720);
                 var opts = reader.getDefaultReadParam();
                 opts.setSourceSubsampling(scale, scale, 0, 0);
                 return reader.read(0, opts);

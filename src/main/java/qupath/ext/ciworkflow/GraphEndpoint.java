@@ -16,6 +16,8 @@ final class GraphEndpoint implements AutoCloseable {
     private record Snapshot(long revision, byte[] bytes) {}
     private volatile Snapshot state = new Snapshot(0, "{}".getBytes(StandardCharsets.UTF_8));
     private volatile int rendered;
+    private volatile long lastPoll=System.nanoTime();
+    long silentSeconds(){return (System.nanoTime()-lastPoll)/1_000_000_000L;}
     private volatile java.util.Map<String,byte[]> images=java.util.Map.of();
     private volatile java.util.Map<String,byte[]> trialImages=java.util.Map.of();
     void trialImages(java.util.Map<String,byte[]> images){trialImages=images;}
@@ -43,6 +45,7 @@ final class GraphEndpoint implements AutoCloseable {
     synchronized void resetRendered(int generation) {
         this.generation=generation;
         rendered=0;
+        lastPoll=System.nanoTime();
     }
     private synchronized void acknowledge(String payload){
         var fields=payload.split(":",2);
@@ -91,6 +94,7 @@ final class GraphEndpoint implements AutoCloseable {
                 if(image==null) response(out,"404 Not Found","text/plain",new byte[0]);
                 else response(out,"200 OK","image/jpeg",image);
             } else if (first[0].equals("GET") && (first[1].equals(base + "state") || first[1].startsWith(base+"state?since="))) {
+                lastPoll=System.nanoTime();
                 var current = state;
                 if (first[1].equals(base+"state?since="+current.revision()))
                     response(out,"204 No Content","application/json",new byte[0]);
