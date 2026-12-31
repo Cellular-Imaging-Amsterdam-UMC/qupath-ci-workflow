@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Plot previews in CI Workflow 0.1.66
+
+Turn on the eye on CI Analysis or Save Results. Drag a corner and release it, or zoom the canvas. The editor fits a PNG from the saved result to the available space and display scale in the background. The current plot stays visible while it resizes. Use the arrows or enter a result number to browse. Resizing does not run the analysis or change the saved figure.
+
+Previews stop at the original resolution or 2560 pixels on either side. Use Results for the original figure. The editor keeps at most four compressed plots of up to 2 MB each in its navigation cache.
+
 ## Automatic input saving in CI Workflow 0.1.65
 
 **Run workflow** saves changed QuPath project data for selected open images before applying the Project images deletion options. Unselected images are left alone. Check the deletion options before starting. If a save fails, the workflow stops before cleanup and the image remains marked as changed. Save any edits made during processing yourself. **Run analysis only** reads archived measurements and leaves open images alone. Save edits before using **Test** on a copy.

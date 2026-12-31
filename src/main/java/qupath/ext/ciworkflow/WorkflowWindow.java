@@ -400,6 +400,9 @@ public final class WorkflowWindow {
         WorkflowIcon.apply(target);
         target.setMinWidth(510);
         target.setMinHeight(390);
+        target.outputScaleXProperty().addListener((o,b,scale)->{
+            if(target==stage && target.isShowing())render();
+        });
         target.addEventHandler(javafx.stage.WindowEvent.WINDOW_HIDDEN,e->collapse.setSelected(false));
         target.focusedProperty().addListener((o,b,focused)->{if(focused)activatedAt=System.nanoTime();});
     }
@@ -1684,6 +1687,7 @@ public final class WorkflowWindow {
                 first!=null ? new Tooltip(first.message()) : missingSetup==null ? null : new Tooltip("Configure "+missingSetup.kind().label+" first."));
         var data = new JsonObject();
         data.addProperty("historical", viewedRun!=null);
+        data.addProperty("outputScale",stage.getOutputScaleX());
         data.addProperty("editorVersion",editorVersion);
         data.addProperty("pasteVersion",pasteVersion);
         data.add("pastedSteps",Workflow.JSON.toJsonTree(pastedSteps));
@@ -1781,6 +1785,10 @@ public final class WorkflowWindow {
             case "preview" -> {
                 if(series()!=null)series().select(args.get(1).getAsString(),args.get(2).getAsInt());
                 render();
+            }
+            case "plot-size" -> {
+                if(series()!=null && args.get(1).getAsInt()==opening)
+                    series().fitPlot(args.get(2).getAsString(),args.get(3).getAsInt(),args.get(4).getAsInt());
             }
             case "check-inputs" -> checkInputs();
             case "cancel-check" -> {cancelAudit();render();}

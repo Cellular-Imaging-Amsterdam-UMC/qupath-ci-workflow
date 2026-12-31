@@ -92,7 +92,7 @@ final class GraphEndpoint implements AutoCloseable {
                 var image=images.get(key);
                 if(image==null)image=trialImages.get(key);
                 if(image==null) response(out,"404 Not Found","text/plain",new byte[0]);
-                else response(out,"200 OK","image/jpeg",image);
+                else response(out,"200 OK",image.length>0 && image[0]==(byte)0x89 ? "image/png" : "image/jpeg",image);
             } else if (first[0].equals("GET") && (first[1].equals(base + "state") || first[1].startsWith(base+"state?since="))) {
                 lastPoll=System.nanoTime();
                 var current = state;

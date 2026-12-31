@@ -75,8 +75,11 @@ time.sleep(3)
 if Path(r'${folder.resolve('failure.flag')}').exists():
     sys.tracebacklimit=0
     raise ValueError('Signal channel is missing from the test image')
-Image.new('RGB',(800,480),'#157766').save(out/'signal.png')
-(out/'results.json').write_text(json.dumps({'version':1,'items':[{'kind':'plot','path':'signal.png','title':'Example'}]}))
+items=[]
+for i, (name, color) in enumerate([('signal.png','#157766'),('second.png','#364692'),('third.png','#ca6133')]):
+    Image.new('RGB',(2000,1200),color).save(out/name)
+    items.append({'kind':'plot','path':name,'title':f'Example {i+1}'})
+(out/'results.json').write_text(json.dumps({'version':1,'items':items}))
 """
     def spec=[version:1,steps:[
         [id:'src',kind:'INPUT',x:20,y:20,settings:[projectImages:[[id:entry.ID,name:entry.imageName]]]],
@@ -114,6 +117,32 @@ Image.new('RGB',(800,480),'#157766').save(out/'signal.png')
     recoverWindow()
     assert waitFor(30){owner.scene.lookup('#workflow-status').text.startsWith('Finished')}
     assert waitFor(12){!rerun().disabled && checkJS(readable)}
+
+    // Two clicks spanning the navigation debounce must arrive at the third plot.
+    def canvas=onFx{owner.scene.lookup('#workflow-graph')}
+    def act={code->onFx{canvas.engine.executeScript(code+';true')}}
+    def pageReady={page->checkJS(readable+" && document.querySelector('[data-node=analysis] .field-name').textContent==='Example "+page+"'")}
+    assert waitFor(10){pageReady(1)}
+    2.times{
+        act("document.querySelector('[data-node=analysis] .preview-nav button:nth-of-type(2)').click()")
+        Thread.sleep(140)
+    }
+    assert waitFor(10){pageReady(3)}
+    act("""(()=>{
+      const b=document.querySelector('[data-node=analysis] .resize.se'),r=b.getBoundingClientRect();
+      b.setPointerCapture=()=>{};
+      const fire=(type,d)=>b.dispatchEvent(new PointerEvent(type,{bubbles:true,button:0,buttons:type==='pointerup'?0:1,
+        pointerId:6,pointerType:'mouse',clientX:r.left+d,clientY:r.top+d}));
+      fire('pointerdown',0);fire('pointermove',550);
+      window.releaseCorner=()=>fire('pointerup',550);
+    })()""")
+    assert waitFor(5){checkJS("document.querySelector('.size-outline')")}
+    act('window.releaseCorner()')
+    assert waitFor(10){pageReady(3) && checkJS("document.querySelector('[data-node=analysis] .preview img').naturalWidth>720")}
+    assert onFx{owner.scene.lookup('#workflow-graph')==canvas && owner.showing}
+    onFx{owner.scene.lookup('#workflow-undo').fire()}
+    assert waitFor(8){checkJS("document.querySelector('[data-node=analysis]').offsetWidth===424")}
+    println 'RESIZE_AND_PAGE_OK'
 
     def dirs={Files.list(folder.resolve('ci-workflows/Signal example/runs')).withCloseable{stream->stream.sorted().toList()}}
     def full=dirs().first()

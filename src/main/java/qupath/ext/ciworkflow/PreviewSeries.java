@@ -11,10 +11,10 @@ import java.util.concurrent.atomic.AtomicBoolean;
 /** Keep references in routing order, never one bitmap per plate field. */
 final class PreviewSeries {
     private record Frame(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input) {}
-    private record Request(Frame frame,int index,long serial) {}
-    private record Picture(Request request,byte[] jpeg,List<MeasurementPreview.Row> rows,String error) {}
-    private record Page(Path archive,String path){}
-    // Bounded JPEG cache. Never retain a decoded full-size figure.
+    private record Request(Frame frame,int index,long serial,StepPreview.PlotSize size) {}
+    private record Picture(Request request,byte[] bytes,List<MeasurementPreview.Row> rows,String error) {}
+    private record Page(Path archive,String path,StepPreview.PlotSize size){}
+    // At most four compressed plots of up to 2 MB each. Never retain decoded figures.
     private final Map<Page,byte[]> cache=new LinkedHashMap<>(8,.75f,true){
         @Override protected boolean removeEldestEntry(Map.Entry<Page,byte[]> e){return size()>4;}
     };
@@ -139,7 +139,21 @@ final class PreviewSeries {
         for(var id:enabled)if(frames.containsKey(id))request(id);
     }
 
+    synchronized void fitPlot(String id,int width,int height) {
+        var old=current.get(id);
+        if(closed || old==null || old.frame.archive==null || !enabled.contains(id))return;
+        var items=charts.get(id);
+        if(items==null || old.index>=items.size() || items.get(old.index).path()==null)return;
+        var size=new StepPreview.PlotSize(width,height);
+        if(!size.equals(old.size))request(id,size);
+    }
+
     private void request(String id){
+        var old=current.get(id);
+        request(id,old==null ? StepPreview.PlotSize.DEFAULT : old.size);
+    }
+
+    private void request(String id,StepPreview.PlotSize size){
         var frame=frames.get(id);
         int index=plotIndex.getOrDefault(id,0);
         if(frame.archive==null && !frame.entries.isEmpty()){
@@ -151,9 +165,9 @@ final class PreviewSeries {
         if(follow && frame.archive==null && !frame.entries.isEmpty() && liveIndex.containsKey(id))
             index=Math.min(frame.entries.size()-1,liveIndex.get(id));
         var old=current.get(id);
-        if(old!=null && old.frame==frame && old.index==index && !frame.input &&
+        if(old!=null && old.frame==frame && old.index==index && old.size.equals(size) && !frame.input &&
                 (pictures.get(id)==null || pictures.get(id).error==null))return;
-        var req=new Request(frame,index,++serial);
+        var req=new Request(frame,index,++serial,size);
         current.put(id,req);
         pending.put(id,req);
         if(!working&&!closed){working=true;Thread.ofVirtual().name("ci-workflow-previews").start(this::render);}
@@ -204,7 +218,7 @@ final class PreviewSeries {
                         if(closed || current.get(id)!=request)continue;
                         charts.put(id,list);
                         if(request.index<list.size())plot=list.get(request.index).path();
-                        if(plot!=null)data=cache.get(new Page(frame.archive,plot));
+                        if(plot!=null)data=cache.get(new Page(frame.archive,plot,request.size));
                     }
                 }
                 if(frame.step.kind().producesProjectImages() && frame.archive!=null && frame.archive.endsWith("preview.jpg")){
@@ -212,9 +226,9 @@ final class PreviewSeries {
                 }else if(MeasurementPreview.supports(frame.step)){
                     if(!input && entry!=null)rows=MeasurementPreview.read(entry,frame.step);
                 }else if(data==null && (entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)){
-                    data=StepPreview.render(entry,frame.archive,frame.step,input,plot);
-                    if(plot!=null && data!=null){
-                        synchronized(this){if(!closed)cache.put(new Page(frame.archive,plot),data);}
+                    data=StepPreview.render(entry,frame.archive,frame.step,input,plot,request.size);
+                    if(plot!=null && data!=null && data.length<=2_000_000){
+                        synchronized(this){if(!closed)cache.put(new Page(frame.archive,plot,request.size),data);}
                     }
                     if(plot!=null && data==null)error="The selected plot could not be decoded.";
                 }
@@ -263,10 +277,16 @@ final class PreviewSeries {
             view.addProperty("follow",follow);
             view.addProperty("input",f.input&&req.index>=completed.getOrDefault(id,0));
             view.addProperty("loading",pic==null||pic.request!=req);
-            if(pic!=null&&pic.request==req&&pic.jpeg!=null){
-                var key=token+"-"+req.serial;
-                buffers.put(key,pic.jpeg);
+            // While refining a resize keep this exact plot mounted, never the previous page or run.
+            if(pic!=null && pic.bytes!=null && (pic.request==req ||
+                    plot && pic.request.frame==f && pic.request.index==req.index)){
+                var key=token+"-"+pic.request.serial;
+                buffers.put(key,pic.bytes);
                 view.addProperty("url","preview/"+key);
+                if(plot && req.index<items.size() && items.get(req.index).path()!=null){
+                    view.addProperty("plotWidth",req.size.width());
+                    view.addProperty("plotHeight",req.size.height());
+                }
             }
             urls.add(id,view);
         }

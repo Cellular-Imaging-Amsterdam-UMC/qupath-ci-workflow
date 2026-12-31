@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+In CI Workflow 0.1.66, use the eye on CI Analysis or Save Results to browse saved plots. Drag a corner and release it or zoom the canvas to refresh the PNG preview at the display size. Use Results for the original resolution. These actions require no new analysis.
+
 In CI Workflow 0.1.65, **Run workflow** saves changed QuPath project data for selected open images before applying the Project images deletion options. Unselected images are left alone. Check the deletion options before starting. If a save fails, the workflow stops before cleanup and the image remains marked as changed. Save any edits made during processing yourself. **Run analysis only** reads archived measurements and leaves open images alone. Save edits before using **Test** on a copy.
 
 In CI Workflow 0.1.63, progress messages use a single status line. Hover over the line for the full text. Image and plot navigation share the fixed preview height. **Reload editor** sits beside **Open results** at the bottom right. Press **F5** for the same action.

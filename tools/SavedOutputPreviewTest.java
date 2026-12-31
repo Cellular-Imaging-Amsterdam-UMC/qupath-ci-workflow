@@ -31,9 +31,14 @@ public class SavedOutputPreviewTest {
                     continue;
                 }
                 var bytes = StepPreview.render(null,manifest,step,false,item.path());
+                assert bytes[0]==(byte)0x89 && bytes[1]=='P' : "Expected a PNG";
                 var image = ImageIO.read(new ByteArrayInputStream(bytes));
                 assert image != null && Math.max(image.getWidth(),image.getHeight()) <= 720;
                 System.out.println(step.id()+" "+item.title()+" "+image.getWidth()+"x"+image.getHeight());
+                var resized=StepPreview.render(null,manifest,step,false,item.path(),new StepPreview.PlotSize(1400,950));
+                var fit=ImageIO.read(new ByteArrayInputStream(resized));
+                assert fit.getWidth()<=1400 && fit.getHeight()<=950;
+                assert fit.getWidth()>=image.getWidth() && fit.getHeight()>=image.getHeight();
             }
             tested++;
         }

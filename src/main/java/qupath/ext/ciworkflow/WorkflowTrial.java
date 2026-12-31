@@ -202,8 +202,8 @@ final class WorkflowTrial {
                 detections=tree.getDetectionObjects().size();annotations=tree.getAnnotationObjects().size();
             }
             if(entry!=null && MeasurementPreview.supports(step))rows=MeasurementPreview.read(entry,step).stream().limit(12).toList();
-            var jpg=StepPreview.render(entry,archive,step,step.kind().isSource(),null);
-            if(jpg!=null)images.put(key,jpg);
+            var preview=StepPreview.render(entry,archive,step,step.kind().isSource(),null);
+            if(preview!=null)images.put(key,preview);
         }catch(Exception e){org.slf4j.LoggerFactory.getLogger(WorkflowTrial.class).debug("No trial preview",e);}
         previews.add(new Preview(step.id(),step.kind().label,entries.size(),detections,annotations,images.containsKey(key)?key:null,rows));
     }

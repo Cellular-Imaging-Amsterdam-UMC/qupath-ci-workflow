@@ -170,6 +170,7 @@ function setZoom(value, x = viewport.clientWidth / 2, y = viewport.clientHeight 
   const left = (viewport.scrollLeft + x) * zoom / previous - x;
   const top = (viewport.scrollTop + y) * zoom / previous - y;
   board.style.transform = 'scale(' + zoom + ')';
+  schedulePlotSizes();
   board.style.setProperty('--port-scale', Math.max(1, Math.min(1.38, 1 / zoom)));
   board.classList.toggle('compact', zoom < 0.72);
   board.classList.toggle('overview', zoom < 0.55);
@@ -1472,6 +1473,24 @@ function updateMetrics(container,view){
   container.scrollTop=0;
 }
 
+// Measure only settled layout, including the space taken by navigation and the CSS zoom.
+// Keep image dimensions out of the workflow and undo history.
+let plotTimer;
+function schedulePlotSizes(){
+  clearTimeout(plotTimer);
+  plotTimer=setTimeout(()=>{
+    if(!model || testView())return;
+    for(const card of board.querySelectorAll('.node')){
+      const id=card.dataset.node, view=model.previews?.[id];
+      if(!view?.plotWidth)continue;
+      const rect=card.querySelector('.preview')?.getBoundingClientRect();
+      if(!rect?.width || !rect.height)continue;
+      const pixels=value=>Math.min(2560,Math.ceil(value*(model.outputScale || window.devicePixelRatio || 1)));
+      const w=pixels(rect.width),h=pixels(rect.height);
+      if(w!==view.plotWidth || h!==view.plotHeight)command('plot-size',model.session,id,w,h);
+    }
+  },120);
+}
 function updatePreview(card,n){
   const area=card.querySelector('.preview');
   const current=progressFor(n);
@@ -1531,6 +1550,11 @@ function updatePreview(card,n){
       model.run?.steps?.[n.id]?.state==='Skipped'?'Step skipped':'Preview on next run');
   const strip=card.querySelector('.preview-nav');
   strip.hidden=!view || view.count<2;
+  if(strip.pending && (!view || strip.runToken!==model.run?.token || (strip.sent && strip.pending===view.index+1))){
+    clearTimeout(strip.delay);
+    clearTimeout(strip.expiry);
+    strip.pending=null;
+  }
   if(!view){
     strip.querySelector('input').value='';
     strip.querySelector('.field-name').textContent='';
@@ -1545,6 +1569,7 @@ function updatePreview(card,n){
   title.title=title.textContent=view.name;
   strip.querySelector('.live').hidden=view.plot||!running()||(!view.input && model.run?.steps?.[n.id]?.state!=='Running' && n.kind!=='INPUT');
   if(view.plot){
+    if(view.plotWidth)schedulePlotSizes();
     field.title='Jump to result';
     field.setAttribute('aria-label','Result number');
     strip.querySelector('button').title='Previous result';
@@ -1557,12 +1582,21 @@ function previewControls(n){
   strip.hidden=true;
   const sendPage=index=>{
     const token=model.run?.token;
+    strip.runToken=token;
+    strip.sent=false;
     strip.pending=index+1;
     entry.value=String(index+1);
     clearTimeout(strip.delay);
+    clearTimeout(strip.expiry);
     strip.delay=setTimeout(()=>{
-      strip.pending=null;
       if(!strip.isConnected || model.run?.token!==token || !model.previews?.[n.id])return;
+      // Retain the requested page until the next snapshot acknowledges it. Clicks
+      // between the debounce and the next poll must advance from that page too.
+      strip.sent=true;
+      strip.expiry=setTimeout(()=>{
+        strip.pending=null;
+        if(strip.isConnected && model.previews?.[n.id])entry.value=String(model.previews[n.id].index+1);
+      },3000);
       command('preview',n.id,index);
     },100);
   };

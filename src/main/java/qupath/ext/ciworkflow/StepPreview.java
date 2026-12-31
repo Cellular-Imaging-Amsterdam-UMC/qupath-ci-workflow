@@ -29,7 +29,16 @@ final class StepPreview {
         }
     }
 
-    private static BufferedImage readThumbnail(InputStream in) throws IOException {
+    // Fit the visible area in physical pixels. Also bound requests from a zoomed-in canvas.
+    record PlotSize(int width, int height) {
+        static final PlotSize DEFAULT = new PlotSize(720,720);
+        PlotSize {
+            width = Math.clamp(width, 1, 2560);
+            height = Math.clamp(height, 1, 2560);
+        }
+    }
+
+    private static byte[] readPlot(InputStream in, PlotSize size) throws IOException {
         try (var data = ImageIO.createImageInputStream(in)) {
             if (data == null) return null;
             var readers = ImageIO.getImageReaders(data);
@@ -40,31 +49,52 @@ final class StepPreview {
                 int width=reader.getWidth(0),height=reader.getHeight(0);
                 if(width<1 || height<1 || (long)width*height>24_000_000L)
                     throw new IOException("Preview exceeds the 24-megapixel limit.");
-                int scale=Math.max(1,(Math.max(width,height)+719)/720);
-                var opts = reader.getDefaultReadParam();
-                opts.setSourceSubsampling(scale, scale, 0, 0);
-                return reader.read(0, opts);
+                // Decimating at decode time erases thin strokes and small type. Reduce in
+                // filtered stages instead, then send only the fitted PNG to the WebView.
+                double scale=Math.min(1, Math.min((double)size.width/width, (double)size.height/height));
+                int w=Math.max(1,(int)Math.round(width*scale)), h=Math.max(1,(int)Math.round(height*scale));
+                BufferedImage image=reader.read(0);
+                do {
+                    width=Math.max(w,(width+1)/2);
+                    height=Math.max(h,(height+1)/2);
+                    var scaled=new BufferedImage(width,height,BufferedImage.TYPE_INT_RGB);
+                    var g=scaled.createGraphics();
+                    try {
+                        g.setRenderingHint(RenderingHints.KEY_INTERPOLATION,
+                            width==w && height==h ? RenderingHints.VALUE_INTERPOLATION_BICUBIC
+                                                  : RenderingHints.VALUE_INTERPOLATION_BILINEAR);
+                        g.drawImage(image,0,0,width,height,Color.WHITE,null);
+                    } finally { g.dispose(); }
+                    image=scaled;
+                } while(width>w || height>h);
+                var bytes=new ByteArrayOutputStream();
+                ImageIO.write(image,"png",bytes);
+                return bytes.toByteArray();
             } finally { reader.dispose(); }
         }
     }
 
     static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input, String plot) throws Exception {
-        BufferedImage image=null;
+        return render(entry,archive,step,input,plot,PlotSize.DEFAULT);
+    }
+
+    static byte[] render(ProjectImageEntry<BufferedImage> entry, Path archive, Workflow.Step step, boolean input, String plot, PlotSize size) throws Exception {
         if (archive != null && step.kind() == Workflow.Kind.SAVE_RESULTS) {
             var selected = plot == null ? SavedOutputPreview.read(archive).getFirst().path() : plot;
             var file = SavedOutputPreview.png(archive, selected);
-            if (file != null) try (var in = Files.newInputStream(file)) { image = readThumbnail(in); }
+            if (file != null) try (var in = Files.newInputStream(file)) { return readPlot(in,size); }
         } else if(archive!=null && Files.isRegularFile(archive) && archive.getFileName().toString().endsWith(".png")){
-            image=ImageIO.read(archive.toFile());
+            try(var in=Files.newInputStream(archive)){return readPlot(in,size);}
         } else if (archive!=null && Files.isRegularFile(archive)) {
             try(var zip=new ZipFile(archive.toFile())) {
                 var png=zip.stream().filter(z->(plot==null || plot.equals(z.getName())) && z.getName().endsWith(".png") && z.getSize()>0 && z.getSize()<16_000_000).findFirst();
-                if(png.isPresent())try(var in=zip.getInputStream(png.get())){image=readThumbnail(in);}
+                if(png.isPresent())try(var in=zip.getInputStream(png.get())){return readPlot(in,size);}
             }
         }
-        boolean overlay=image==null && !input && !step.kind().isSource() && !step.bypass()
+        BufferedImage image=null;
+        boolean overlay=!input && !step.kind().isSource() && !step.bypass()
                 && step.outputs().contains(Workflow.Port.OBJECTS);
-        if(image==null && entry!=null) {
+        if(entry!=null) {
             var channel=channel(step);
             if(channel!=null) {
                 try(var server=entry.getServerBuilder().build()){
