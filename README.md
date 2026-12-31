@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Automatic input saving in CI Workflow 0.1.65
+
+**Run workflow** saves changed QuPath project data for selected open images before applying the Project images deletion options. Unselected images are left alone. Check the deletion options before starting. If a save fails, the workflow stops before cleanup and the image remains marked as changed. Save any edits made during processing yourself. **Run analysis only** reads archived measurements and leaves open images alone. Save edits before using **Test** on a copy.
+
 ## Run scripts again and recover the editor
 
 **Run analysis only** in CI Workflow 0.1.64 supports CI Analysis scripts with CI Analysis 0.5.20. Run the workflow once, edit your Python script in the CI Analysis settings and apply it. Hover over the button to check the source run. The current script reads archived measurement tables. Connected Save Results steps write a new run. Input cleanup, segmentation, measurements, image export and OMERO uploads are skipped. Scripts still have access to their own files and external resources. Check script changes before starting. Keep the workflow name, image selection and order, image groups, measurement table choices and upstream settings the same. The button also works after reopening when the latest full run has a successful analysis archive and a recorded input selection. Earlier runs can use a selection recorded by Save Results or Export. If the selection cannot be verified or the input tables changed, run the full workflow. For a live image in a Groovy script, use the full workflow.
@@ -320,7 +324,7 @@ the run folder. Cleanup also runs after a failure or a stop. An open
 temporary image with unsaved edits is retained and reported.
 The Save Results node writes into its step folder under `results/`.
 Stopping a run preserves
-the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Save edits to the active image before running.
+the outputs already saved. A step failure stops the run, shows its error in the status, and writes the trace to error.txt in the run folder. Check any configured deletion options before starting a full run.
 
 ### Results in a workflow
 

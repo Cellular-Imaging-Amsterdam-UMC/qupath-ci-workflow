@@ -158,8 +158,8 @@ final class CiUi {
 
     static Optional<ImageChoice> chooseImages(QuPathGUI gui, Window owner,
             List<ProjectImageEntry<BufferedImage>> available, List<ProjectImageEntry<BufferedImage>> selected,
-            WorkflowImageObjects.Options cleanup, boolean rememberSelection, String title, String hint) {
-        var pane = ProjectDialogs.createImageChoicePane(gui, available, selected, hint);
+            WorkflowImageObjects.Options cleanup, boolean rememberSelection, String title) {
+        var pane = ProjectDialogs.createImageChoicePane(gui, available, selected, null);
         pane.setId("workflow-image-picker");
         var groups = new LinkedHashMap<ProjectImageEntry<BufferedImage>, String>();
         for (var entry : available) groups.put(entry, ImageGroups.name(entry));
@@ -208,7 +208,10 @@ final class CiUi {
         remember.setId("workflow-remember-images");
         remember.setSelected(rememberSelection);
         remember.setTooltip(new Tooltip("Restore this ordered selection by project ID and name. Leave off to use the current image when reopening."));
-        var options = new VBox(6, remember, new Label("Delete objects from the chosen images at the start of each run"),
+        var autosave = new Label("Run workflow saves edits to selected open images before applying the deletion options below.");
+        autosave.setId("workflow-input-autosave");
+        autosave.setWrapText(true);
+        var options = new VBox(6, remember, autosave,
                 new HBox(16, detections, annotations));
         VBox.setVgrow(pane, Priority.ALWAYS);
         var dialog = CiUi.<ImageChoice>dialog();

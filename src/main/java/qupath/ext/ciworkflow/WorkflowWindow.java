@@ -1451,8 +1451,8 @@ public final class WorkflowWindow {
     private void chooseImages(Workflow.Step step) {
         var current = project();
         var cleanup = WorkflowImageObjects.Options.read(step.settings());
-        CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, step.settings().has("projectImages"), "Workflow images",
-                "Save open images before starting the workflow.").ifPresent(chosen -> {
+        CiUi.chooseImages(gui, stage, current.getImageList(), images, cleanup, step.settings().has("projectImages"),
+                "Workflow images").ifPresent(chosen -> {
             if (gui.getProject() != current || !workflow.steps().contains(step)) return;
             if (isRunning())
                 throw new IllegalStateException("Wait for the current operation before choosing images.");
@@ -1610,8 +1610,6 @@ public final class WorkflowWindow {
         if (isRunning()) throw new IllegalStateException("A workflow is already running.");
         if (trialPanel) throw new IllegalStateException("Close Test before running on the project.");
         var project = project();
-        if (gui.getImageData() != null && gui.getImageData().isChanged() && entries.contains(project.getEntry(gui.getImageData())))
-            throw new IllegalStateException("Save the active image before starting the workflow.");
         cancelAudit();
         var nextRun=new WorkflowRun(gui,project,graph,workflowName,entries,this::updateProgress);
         if(series()!=null)series().close();

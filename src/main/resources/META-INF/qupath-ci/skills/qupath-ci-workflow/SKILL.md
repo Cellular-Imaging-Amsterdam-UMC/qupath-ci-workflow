@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+In CI Workflow 0.1.65, **Run workflow** saves changed QuPath project data for selected open images before applying the Project images deletion options. Unselected images are left alone. Check the deletion options before starting. If a save fails, the workflow stops before cleanup and the image remains marked as changed. Save any edits made during processing yourself. **Run analysis only** reads archived measurements and leaves open images alone. Save edits before using **Test** on a copy.
+
 In CI Workflow 0.1.63, progress messages use a single status line. Hover over the line for the full text. Image and plot navigation share the fixed preview height. **Reload editor** sits beside **Open results** at the bottom right. Press **F5** for the same action.
 
 A new run clears previous previews. Only results produced during that run populate output cards. Archived runs remain available under Runs. A failed step shows the error on its card, including the end of a script traceback. Use the elapsed time for long analyses. Batch estimates disappear when they expire. Press **F5** or choose **Reload editor** to rebuild the canvas without starting another run. The editor also attempts recovery after a page error or a missed heartbeat while focused. Recovery requires a responsive JavaFX application thread.

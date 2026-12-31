@@ -237,6 +237,13 @@ final class WorkflowRun {
                 if(step.kind().isSource())stats.beginAdapter();
                 if (step.kind() == Workflow.Kind.INPUT) {
                     var cleanup = WorkflowImageObjects.Options.read(step.settings());
+                    int autosaved = 0;
+                    if (gui != null && !analysisOnly) {
+                        progress(current, "Running", 0, "Checking open inputs for unsaved changes", -1);
+                        autosaved = WorkflowImageObjects.autosaveInputs(gui, project, input, cancelled::get);
+                        check();
+                        if (autosaved > 0) stats.number("autosavedImages", autosaved);
+                    }
                     var detail = input.size() + (input.size() == 1 ? " image" : " images");
                     if (cleanup.enabled()) {
                         var id = current;
@@ -245,6 +252,7 @@ final class WorkflowRun {
                                 (fraction, message) -> progress(id, "Running", fraction, message, -1));
                         detail = removed.summary();
                     }
+                    if (autosaved > 0) detail += " · Autosaved " + autosaved;
                     ImageGroups.updateObjects(gui, project, input, cancelled::get);
                     input.forEach(entry -> runInputs.putIfAbsent(entry.getID(), entry));
                     outputs.put(current, input);

@@ -519,12 +519,22 @@ Image.new("RGB",(18,24),(48,92,70)).save(output/"overlay.png")
     selectRunImages([originals[0]])
     def tooMany = rpc('tools/call',[name:'workflow_run',arguments:[name:'integration',image_ids:originals*.ID]])
     assert tooMany.isError && tooMany.content[0].text.contains('Run workflow')
-    assert tool('workflow_save',[name:'cleanup-unsaved',workflow:cleanupGraph(true,true)]).saved
-    onFx { gui.imageData.setChanged(true) }
-    def refused = rpc('tools/call',[name:'workflow_run',arguments:[name:'cleanup-unsaved', image_ids:[originals[0].ID]]])
-    assert refused.isError && refused.content[0].text.contains('Save the active image')
+    // An unselected edited viewer must stay dirty. The next full run must persist its edits.
+    onFx {
+        gui.imageData.hierarchy.annotationObjects.first().setName('Open image edit')
+        gui.imageData.setChanged(true)
+    }
+    def otherRun = cleanupRun('skip-open-image',false,false,[originals[1]])
+    assert otherRun.state == 'Finished' && onFx { gui.imageData.isChanged() }
+    assert originals[0].readHierarchy().annotationObjects.first().name != 'Open image edit'
+    def savedInput = cleanupRun('autosave-open-image',false,false,[originals[0]])
+    assert savedInput.state == 'Finished' && !onFx { gui.imageData.isChanged() }
+    assert savedInput.metrics.images.autosavedImages == 1
+    assert originals[0].readHierarchy().annotationObjects.first().name == 'Open image edit'
     assert originals.collect(objectCounts) == [[1,1],[1,1]]
-    onFx { gui.imageData.setChanged(false) }
+    def savedAgain = cleanupRun('unchanged-open-image',false,false,[originals[0]])
+    assert savedAgain.state == 'Finished' && !savedAgain.metrics.images.containsKey('autosavedImages')
+    println "WORKFLOW_AUTOSAVE_OK"
 
     def cleaned = cleanupRun('cleanup-detections',true,false,[originals[0]])
     assert cleaned.state == 'Finished' && cleaned.steps.finish.state == 'Bypassed'

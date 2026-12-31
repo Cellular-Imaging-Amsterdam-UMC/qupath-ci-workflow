@@ -51,15 +51,56 @@ final class WorkflowImageObjects {
         }
     }
 
-    static List<ImageData<BufferedImage>> requireSaved(QuPathGUI gui, Project<BufferedImage> project,
-            List<ProjectImageEntry<BufferedImage>> entries, String operation) {
+    private static List<ImageData<BufferedImage>> openInputs(QuPathGUI gui, Project<BufferedImage> project,
+            List<ProjectImageEntry<BufferedImage>> entries) {
         if (gui.getProject() != project)
             throw new IllegalStateException("The active project changed.");
-        var open = gui.getViewerManager().getAllViewers().stream()
+        var selected = new java.util.HashSet<>(entries);
+        return gui.getViewerManager().getAllViewers().stream()
                 .map(QuPathViewer::getImageData)
-                .filter(data -> data != null && entries.contains(project.getEntry(data)))
+                .filter(data -> data != null && selected.contains(project.getEntry(data)))
                 .distinct()
                 .toList();
+    }
+
+    /** Save only the open project inputs, once before cleanup. Later edits still require review. */
+    static int autosaveInputs(QuPathGUI gui, Project<BufferedImage> project,
+            List<ProjectImageEntry<BufferedImage>> entries, BooleanSupplier cancelled) throws Exception {
+        if (gui == null || entries.isEmpty()) return 0;
+        // Serialize the live hierarchy on the UI thread, as with a normal project save.
+        return applyOnFx(() -> {
+            var open = openInputs(gui, project, entries);
+            var pending = new LinkedHashMap<ProjectImageEntry<BufferedImage>, ImageData<BufferedImage>>();
+            for (var data : open) {
+                if (!data.isChanged()) continue;
+                var entry = project.getEntry(data);
+                if (pending.putIfAbsent(entry, data) != null)
+                    throw new IOException("Multiple edited copies of " + entry.getImageName()
+                            + " are open. Resolve the conflicting edits before running.");
+            }
+            for (var edit : pending.entrySet()) {
+                WorkflowImageSettings.check(cancelled);
+                saveInput(edit.getKey(), edit.getValue());
+            }
+            return pending.size();
+        });
+    }
+
+    static void saveInput(ProjectImageEntry<BufferedImage> entry, ImageData<BufferedImage> data) throws IOException {
+        try {
+            entry.saveImageData(data);
+            data.setChanged(false);
+        } catch (IOException | RuntimeException error) {
+            // Some project implementations clear the changed flag before they finish writing.
+            data.setChanged(true);
+            throw new IOException("Could not save " + entry.getImageName() + " before processing. "
+                    + java.util.Objects.toString(error.getMessage(), error.getClass().getSimpleName()), error);
+        }
+    }
+
+    static List<ImageData<BufferedImage>> requireSaved(QuPathGUI gui, Project<BufferedImage> project,
+            List<ProjectImageEntry<BufferedImage>> entries, String operation) {
+        var open = openInputs(gui, project, entries);
         if (open.stream().anyMatch(ImageData::isChanged))
             throw new IllegalStateException("Save the selected open images before " + operation + ".");
         return open;
