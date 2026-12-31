@@ -43,7 +43,7 @@ public final class WorkflowWindow {
     private final javafx.animation.PauseTransition idleClose=new javafx.animation.PauseTransition(javafx.util.Duration.seconds(1));
     private final javafx.animation.PauseTransition startup = new javafx.animation.PauseTransition(javafx.util.Duration.millis(120));
     private final javafx.animation.PauseTransition ready = new javafx.animation.PauseTransition(javafx.util.Duration.millis(120));
-    private final Button reload = new Button("Reload editor");
+    private final Button reload = CiUi.button("Reload editor");
     private long loadTime;
     private int retries;
     private List<ProjectImageEntry<BufferedImage>> images = List.of();
@@ -162,7 +162,10 @@ public final class WorkflowWindow {
         results.setDisable(true);
         var heading = new Label("CI Workflow");
         heading.getStyleClass().add("workflow-title");
-        status.setWrapText(true);
+        // Do not resize the canvas as long filenames and phase messages arrive.
+        status.setWrapText(false);
+        status.setMinWidth(0);
+        status.setMaxWidth(Double.MAX_VALUE);
         status.setId("workflow-status");
         overall.setMaxWidth(Double.MAX_VALUE);
         overall.setId("workflow-progress");
@@ -202,7 +205,8 @@ public final class WorkflowWindow {
         controls.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
         var header = new VBox(8, identity, controls);
         header.getStyleClass().add("workflow-header");
-        var actions = new HBox(6, spacer, results, stop, rerunAnalysis, run);
+        // Keep recovery available even when a failed WebView disables graph actions.
+        var actions = new HBox(6, results, stop, rerunAnalysis, run);
         actions.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
         run.getStyleClass().add("workflow-run");
         reload.setVisible(false);
@@ -211,15 +215,18 @@ public final class WorkflowWindow {
         reload.setMinWidth(javafx.scene.layout.Region.USE_PREF_SIZE);
         reload.setTooltip(new Tooltip("Reload the editor without restarting the run (F5)"));
         reload.setOnAction(e -> guard(()->{retries=0;loadCanvas(true);}));
-        var feedback=new HBox(8,status,reload);
-        HBox.setHgrow(status,Priority.ALWAYS);
-        var footer = new VBox(7, overall, feedback, actions);
+        reload.setAccessibleText("Reload editor");
+        var buttons = new HBox(6, spacer, reload, actions);
+        buttons.setAlignment(javafx.geometry.Pos.CENTER_RIGHT);
+        var footer = new VBox(7, overall, status, buttons);
         footer.getStyleClass().add("workflow-footer");
         var root = new BorderPane(graph, header, null, footer, null);
         var layers = new StackPane(root);
         var scene = new Scene(layers, 1210, 690);
         scene.getStylesheets().add(WorkflowWindow.class.getResource("workspace.css").toExternalForm());
         CiUi.decorate(recent);
+        reload.contentDisplayProperty().bind(javafx.beans.binding.Bindings.when(scene.widthProperty().lessThan(1120))
+                .then(ContentDisplay.GRAPHIC_ONLY).otherwise(ContentDisplay.LEFT));
         for (var b : List.of(newButton, load, recent, save, saveAs, portable, arrange, back, forward, runs, currentFlow, deleteRun, results, stop, rerunAnalysis, help, mcp)) {
             b.setTooltip(new Tooltip(b.getText()));
             b.setAccessibleText(b.getText());
@@ -230,9 +237,11 @@ public final class WorkflowWindow {
         portable.setAccessibleText("Export for Bilayers / BIOMERO");
         header.spacingProperty().bind(javafx.beans.binding.Bindings.when(scene.heightProperty().lessThan(540)).then(2).otherwise(9));
         footer.spacingProperty().bind(header.spacingProperty());
-        status.maxHeightProperty().bind(scene.heightProperty().multiply(0.13));
+        status.setTextOverrun(OverrunStyle.ELLIPSIS);
         var details = new Tooltip();
         details.textProperty().bind(status.textProperty());
+        details.setWrapText(true);
+        details.setMaxWidth(620);
         status.setTooltip(details);
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Z"),back::fire);
         scene.getAccelerators().put(javafx.scene.input.KeyCombination.keyCombination("Shortcut+Shift+Z"),forward::fire);
@@ -1840,15 +1849,9 @@ public final class WorkflowWindow {
             return new Workflow.Step(step.id(), step.kind(), position(point.get(1)), position(point.get(2)),
                     step.settings(), step.bypass());
         }).toList();
-        // Align existing points on grid activation. Auto Arrange replaces the entire map
-        // even if the cards have not moved. A single undo restores both.
+        // Grid activation aligns cards. Leave stored bends at their exact socket and lane coordinates.
         var layout = workflow.editor();
-        if (routes == null) {
-            var aligned=new LinkedHashMap<String,List<CanvasLayout.Point>>();
-            layout.routes().forEach((key,points)->aligned.put(key,points.stream().map(p->
-                    new CanvasLayout.Point(Math.round(p.x()/20)*20,Math.round(p.y()/20)*20)).toList()));
-            layout=new CanvasLayout(layout.boxes(),aligned,layout.groups());
-        } else {
+        if (routes != null) {
             var nextRoutes = routesFrom(routes, Map.of());
             var boxes = new LinkedHashMap<>(layout.boxes());
             for (var step : updated) {

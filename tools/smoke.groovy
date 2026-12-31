@@ -1572,6 +1572,7 @@ print("GROOVY_MEASUREMENTS_OK")
     toggleSnap(false)
     toggleSnap(true)
     waitFor('align to grid') { snapshot().workflow.steps.every { it.x%20==0 && it.y%20==0 } }
+    assert snapshot().workflow.editor.routes == manualLayout.editor.routes
     toggleSnap(false)
     onFx {window.scene.lookup('#workflow-undo').fire()}
     waitFor('undo grid') { snapshot().workflow == manualLayout }

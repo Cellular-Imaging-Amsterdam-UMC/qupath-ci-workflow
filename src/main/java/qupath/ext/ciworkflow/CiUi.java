@@ -304,7 +304,7 @@ final class CiUi {
         if (text.matches(".*(settings|configure|advanced|preset).*")) return "M4 6H14 M4 12H14 M7 4V8 M11 10V14";
         if (text.matches(".*(mcp|connect).*")) return "M4 4H9V9H4Z M9 9H14V14H9Z";
         if (text.matches(".*(save|export|download).*")) return "M4 4H12L14 6V14H4Z M7 4V7H11V4 M7 14V10H11V14";
-        if (text.matches(".*(choose|select|open|browse|import|load).*")) return "M3 7V4H8L10 6H14V8 M3 7V14H14L16 8H6L4 13";
+        if (!text.contains("reload") && text.matches(".*(choose|select|open|browse|import|load).*")) return "M3 7V4H8L10 6H14V8 M3 7V14H14L16 8H6L4 13";
         if (text.matches(".*(help|documentation).*")) return "M4 4H14V14H4Z M7 7H11 M7 10H11";
         if (text.matches(".*(refresh|restore|reset|undo|reload).*")) return "M14 8A5 5 0 1 0 13 12 M14 4V8H10";
         if (text.matches(".*(copy|duplicate).*")) return "M7 7H14V14H7Z M5 11H4V4H11V5";

@@ -61,7 +61,10 @@ test('snap is in board units and does not change size, preview or the input mode
     for(const [,x,y] of positions)assert.ok(x%20===0 && y%20===0);
     const out=arrangeGraph(cards,links,{layout,limit:3,spacing:'NORMAL',snap:true},1400);
     assert.ok(Object.values(out.routes).flat().length);
-    assert.ok(Object.values(out.routes).flat().every(p=>p.x%20===0 && p.y%20===0));
+    const placed=positions.map(([id,x,y])=>({...cards.find(c=>c.id===id),x,y}));
+    const auto=routeConnections(placed,links);
+    assert.deepEqual(out.routes,Object.fromEntries(Object.entries(auto.routes).filter(([,v])=>v.length)));
+    assert.ok(Object.values(out.routes).flat().some(p=>p.x%20!==0 || p.y%20!==0));
   }
 });
 
@@ -184,13 +187,16 @@ test('dragging a bend keeps the exact requested position, including around a blo
   assert.equal(routeVia(a,b,Array(21).fill({x:280,y:186}),nodes,'top','bottom'),null);
 });
 
-test('routing alone snaps newly generated bends and retains off-grid card positions',()=>{
+test('automatic bends preserve exact socket heights and off-grid card positions',()=>{
   const cards=[{id:'one',x:38.2,y:21.5,w:219,h:125},{id:'two',x:38.2,y:205.1,w:219,h:125}];
   const links=[{from:'one',to:'two',key:'wire',outY:55,inY:55}];
-  const result=routeConnections(cards,links,32,true);
+  const result=routeConnections(cards,links);
   assert.deepEqual(result.unresolved,[]);
   assert.ok(result.routes.wire.length>0);
-  assert.ok(result.routes.wire.every(p=>p.x%20===0 && p.y%20===0));
+  assert.equal(result.routes.wire[0].y,76.5);
+  assert.equal(result.routes.wire.at(-1).y,260.1);
+  assert.equal(result.routes.wire[0].x,result.routes.wire[1].x);
+  assert.equal(result.routes.wire.at(-1).x,result.routes.wire.at(-2).x);
   assert.equal(cards[0].x,38.2);
   assert.ok(routeVia({x:257.2,y:76.5},{x:38.2,y:260.1},result.routes.wire,cards,'one','two'));
 });

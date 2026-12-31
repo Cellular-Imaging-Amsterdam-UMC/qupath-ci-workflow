@@ -241,31 +241,8 @@ export function routeVia(a,b,points,cards,from,to) {
   return clearRoute(a,b,result,cards,from,to)?result:null;
 }
 
-// Snap editable anchors. Socket coordinates and the temporary elbow needed
-// to leave a narrow gutter are determined by the actual card geometry.
-export function gridBends(path,a,b,cards,from,to) {
-  const anchors=[];
-  for(const p of path){
-    const x=snap(p.x,0,9000),y=snap(p.y,0,9000);
-    const candidates=[];
-    for(const dx of [0,-gridStep,gridStep])for(const dy of [0,-gridStep,gridStep]){
-      const q={x:x+dx,y:y+dy};
-      if(q.x<0||q.x>9000||q.y<0||q.y>9000)continue;
-      if(cards.some(c=>q.x>=c.x-5 && q.x<=c.x+c.w+5 && q.y>=c.y-5 && q.y<=c.y+c.h+5))continue;
-      candidates.push(q);
-    }
-    const distance=q=>Math.hypot(q.x-p.x,q.y-p.y);
-    const best=candidates.sort((u,v)=>distance(u)-distance(v))[0];
-    const last=anchors.at(-1);
-    if(best && (!last || last.x!==best.x || last.y!==best.y))anchors.push(best);
-  }
-  if(anchors.length && routeVia(a,b,anchors,cards,from,to))return anchors;
-  // A passage can be narrower than one grid cell. Keep a safe transient
-  // detour in that case, without storing an off-grid point.
-  return [];
-}
-
-export function routeConnections(cards,links,gap=32,grid=false) {
+// Automatic bends follow port heights and free lanes, independently of manual grid snapping.
+export function routeConnections(cards,links,gap=32) {
   const byId=new Map(cards.map(c=>[c.id,{...c,right:c.x+c.w}]));
   const routes={},unresolved=[];
   for(const link of links){
@@ -282,7 +259,7 @@ export function routeConnections(cards,links,gap=32,grid=false) {
       path=detour(a,b,cards,pad,link.from,link.to);
     }
     if(!path && clearRoute(a,b,[],cards,link.from,link.to))path=[];
-    if(path)routes[link.key]=grid?gridBends(path,a,b,cards,link.from,link.to):path;
+    if(path)routes[link.key]=path;
     else unresolved.push(link.key); // Overlapping endpoints: preserve this link's manual route.
   }
   return {routes,unresolved};
@@ -308,7 +285,7 @@ export function arrangeGraph(cards,links,options,availableWidth) {
     if(!fits(placed))throw Error('The graph is too large to arrange. Reduce card sizes or collapse a group.');
   }
   if(options.snap)placed=placed.map(c=>({...c,x:snap(c.x,20),y:snap(c.y)}));
-  const {routes,unresolved}=routeConnections(placed,links,Math.min(32,Math.floor(gapX/2)),options.snap);
+  const {routes,unresolved}=routeConnections(placed,links,Math.min(32,Math.floor(gapX/2)));
   if(unresolved.length)throw Error('Some cards have no free route. Increase spacing or reduce card sizes.');
   for(const key of Object.keys(routes))if(!routes[key].length)delete routes[key];
   return {positions:placed.map(c=>[c.id,c.x,c.y]),routes};

@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+In CI Workflow 0.1.63, progress messages use a single status line. Hover over the line for the full text. Image and plot navigation share the fixed preview height. **Reload editor** sits beside **Open results** at the bottom right. Press **F5** for the same action.
+
 A new run clears previous previews. Only results produced during that run populate output cards. Archived runs remain available under Runs. A failed step shows the error on its card, including the end of a script traceback. Use the elapsed time for long analyses. Batch estimates disappear when they expire. Press **F5** or choose **Reload editor** to rebuild the canvas without starting another run. The editor also attempts recovery after a page error or a missed heartbeat while focused. Recovery requires a responsive JavaFX application thread.
 
 Use CI Analysis 0.5.19 or later for script progress. In a CI Analysis workflow step, print a line such as `print("CI_PROGRESS 35 Measuring regions", flush=True)` in Python. Use whole percentages from 0 to 100 in ascending order, followed by a short phase or item count. The editor reserves part of the step for collecting inputs, reading output and saving the archive. Scripts without markers still show these phases. Keep sensitive information out of progress messages and exception text.
@@ -70,7 +72,7 @@ Drag a solid point to move a saved bend. A hollow point inserts a new bend. The 
 
 In 0.1.60 right-click a step for its context menu. Ctrl+C and Ctrl+V use a private clipboard within the workflow editor. Ctrl+D duplicates the selection without changing the clipboard. The new steps are selected. Delete removes all selected steps and their incident links after one confirmation. Undo restores one complete edit. The last source must remain. Project images is a singleton. A pasted branch can reuse that source when its settings match. Settings, bypass state, complete groups, preview boxes, internal typed links and bends are copied. Object assignment IDs inside the selection are remapped. Review literal step IDs in scripts and reconnect external data before running.
 
-Snap to grid applies to manual route points, Auto Arrange and Route connections only. Endpoints remain attached to the sockets and temporary corners can leave the grid to avoid a card. Opening an existing graph preserves the saved locations.
+Snap to grid aligns cards and applies to manual bend insertion and dragging. Automatic paths in Auto Arrange, Route connections only and on-screen detours follow the exact port heights and available space. Turning the grid on preserves saved bends. Use Route connections only to recalculate old routes without moving steps.
 
 ## Script-free object assignment
 

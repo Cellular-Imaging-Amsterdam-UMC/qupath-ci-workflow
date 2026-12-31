@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Stable step sizes
+
+In CI Workflow 0.1.63, progress messages use a single status line. Hover over the line for the full text. Image and plot navigation share the fixed preview height. **Reload editor** sits beside **Open results** at the bottom right. Press **F5** for the same action.
+
 ## Run feedback in CI Workflow 0.1.62
 
 A new run clears previous previews. Only results produced during that run populate output cards. Archived runs remain available under Runs. A failed step shows the error on its card, including the end of a script traceback. Use the elapsed time for long analyses. Batch estimates disappear when they expire. Press **F5** or choose **Reload editor** to rebuild the canvas without starting another run. The editor also attempts recovery after a page error or a missed heartbeat while focused. Recovery requires a responsive JavaFX application thread.
@@ -14,7 +18,7 @@ Choose one named channel on a 2D image. Select Manual for a fixed raw threshold 
 
 Right-click a card to open its menu. Ctrl+C and Ctrl+V copy and paste a selection inside the editor. Ctrl+D duplicates it without changing the clipboard. Delete asks once for the selection. Undo reverses each change in one operation. Copied steps keep settings, preview sizes, complete groups, internal links and bends. Each copy gets a fresh ID. Check literal IDs in custom scripts. Existing Project images sources with the same settings are shared.
 
-Snap to grid now applies to route points when dragging, inserting, using Auto Arrange or choosing Route connections only. Toggle it off for free placement. The socket endpoints and temporary detours stay attached to the visible card edges.
+Snap to grid aligns cards and applies to manual bend insertion and dragging. Automatic paths in Auto Arrange, Route connections only and on-screen detours follow the exact port heights and available space. Turning the grid on preserves saved bends. Use Route connections only to recalculate old routes without moving steps.
 
 ## Selection and manual routes in CI Workflow 0.1.59
 

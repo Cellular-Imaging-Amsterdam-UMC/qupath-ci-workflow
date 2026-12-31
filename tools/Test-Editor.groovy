@@ -205,7 +205,7 @@ try {
     def rerouted="document.querySelector('.end-grip[data-source=src][data-target=unfinished]').edge"
     // The old bend remains in the graph. The visible line detours around prep and measure.
     assert js(rerouted+".savedPoints.length")==1
-    assert js(rerouted+".savedPoints[0].x")==260
+    assert js(rerouted+".savedPoints[0].x")==267
     assert js(rerouted+".points.length")>=2
     assert !js(rerouted+".blocked")
     onFx {win.scene.root.lookup('#workflow-undo').fire()}
@@ -260,24 +260,24 @@ try {
     def prepBefore=atPrep()
     def stationary=js("document.querySelector('[data-node=measure]').style.transform")
     def manualX={js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.savedPoints[0].x")}
-    assert manualX()==260
+    assert manualX()==267
     simulate('[data-node=src] .head',23,46)
-    assert manualX()==283
+    assert manualX()==290
     assert js("document.querySelector('[data-node=src]').style.transform")=='translate(43px, 126px)'
     assert atPrep()==[prepBefore[0]+23,prepBefore[1]+46]
     assert js("document.querySelector('[data-node=measure]').style.transform")==stationary
     assert js("document.querySelectorAll('.node.picked').length")==2
     onFx{win.scene.lookup('#workflow-undo').fire()}
     Thread.sleep(700)
-    assert groupView()==oldPositions && manualX()==260
+    assert groupView()==oldPositions && manualX()==267
     selectRect(5,20,5,20)
     assert js("document.querySelectorAll('.node.picked').length")==0
     println 'SELECTION_TRANSLATION_UNDO_OK'
     simulate('.route.point',18,2)
-    assert manualX()!=260 && js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.points.some(p=>p.x>265)")
+    assert manualX()!=267 && js("document.querySelector('.end-grip[data-source=src][data-target=prep]').edge.points.some(p=>p.x>272)")
     onFx{win.scene.lookup('#workflow-undo').fire()}
     Thread.sleep(650)
-    assert manualX()==260
+    assert manualX()==267
     println 'ROUTE_DRAG_UNDO_OK'
     click('#snap-grid')
     simulate('.route.point',18,12)
@@ -306,6 +306,27 @@ try {
     assert waitFor(75){win.scene.lookup('#workflow-status').text.startsWith('Finished')}
     assert waitFor(10){web.engine.executeScript("document.querySelector('[data-node=prep] .preview img')?.naturalWidth || 0")>0}
     assert waitFor(8){web.engine.executeScript("document.querySelector('[data-node=prep] .preview-nav input')?.max")=='2'}
+    assert js("""(()=>{
+        const card=document.querySelector('[data-node=prep]');
+        const state=card.querySelector('.state'),nav=card.querySelector('.preview-nav');
+        const rect=()=>[card.offsetWidth,card.offsetHeight].join(',');
+        const initial=rect(), old=state.textContent;
+        state.textContent='71% · 11m 3s elapsed · '+('long recording name '.repeat(24));
+        const active=rect();
+        nav.hidden=true;
+        const single=rect();
+        nav.hidden=false;
+        state.textContent=old;
+        return initial===active && active===single && initial===rect();
+    })()""")
+    onFx{
+        def reload=win.scene.lookup('#workflow-reload')
+        def results=win.scene.root.lookupAll('.button').find{it.text=='Open results'}
+        assert reload.visible && !reload.disabled && results.visible
+        def a=reload.localToScene(reload.boundsInLocal), b=results.localToScene(results.boundsInLocal)
+        assert b.minX>=a.maxX-2 && b.minX-a.maxX<12 && Math.abs(a.minY-b.minY)<4
+    }
+    println 'FIXED_PROGRESS_AND_RELOAD_OK'
     def startIndex=js("document.querySelector('[data-node=prep] .preview-nav input').value")
     click('[data-node=prep] .preview-nav button:nth-of-type(2)')
     assert waitFor(12){web.engine.executeScript("document.querySelector('[data-node=src] .preview-nav input')?.value")!=startIndex}

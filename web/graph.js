@@ -1,6 +1,6 @@
 import { NodeEditor, ClassicPreset } from 'rete';
 import {rectangle, inRectangle, translation, shiftPoints, pastePosition} from './selection.mjs';
-import {arrangeGraph, sizeFor, routeConnections, routeVia, gridBends, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
+import {arrangeGraph, sizeFor, routeConnections, routeVia, clearRoute, curvePull, resizeBox, snap} from './arrange.mjs';
 import {visibleLinks, visiblePorts, visualType, dataLines, accepts} from './data-ports.mjs';
 import stepIcons from './step-icons.json';
 
@@ -350,7 +350,7 @@ function visibleRoutes(heights,pins) {
     e.origin={x:from.x+from.w,y:from.y+link.outY};
     e.targetPoint={x:to.x,y:to.y+link.inY};
     if(shaping?.edge===e || wire?.edge===e)continue;
-    const key=geometry+':'+link.outY+':'+link.inY+':'+snapGrid.checked;
+    const key=geometry+':'+link.outY+':'+link.inY;
     if(e.lastGeometry===key)continue;
     e.lastGeometry=key;
     e.blocked=false;
@@ -369,10 +369,6 @@ function visibleRoutes(heights,pins) {
       edge.blocked=!routes[link.key];
       edge.points=routes[link.key]||[];
       edge.anchors=edge.points;
-      if(snapGrid.checked && edge.points.length){
-        edge.anchors=gridBends(edge.points,edge.origin,edge.targetPoint,cards,link.from,link.to);
-        if(edge.anchors.length)edge.points=routeVia(edge.origin,edge.targetPoint,edge.anchors,cards,link.from,link.to);
-      }
       prepare(edge,link);
     }
   }
@@ -487,7 +483,7 @@ function arrange({detail:options}) {
       const el=elements.get(n.id),box=sizeFor(boxFor(n));
       sizes[n.id]=box;
       set(el,'width',box.width+'px');
-      set(el.querySelector('.preview'),'height',(135+box.extra)+'px');
+      set(el.querySelector('.preview-frame'),'height',previewHeight(box));
       set(el.querySelector('.extension-space'),'height',box.extra+'px');
     }
     const pins=pinPositions();
@@ -497,7 +493,7 @@ function arrange({detail:options}) {
     });
     const connections=edges.map(e=>connectionGeometry(e,pins));
     if (options.routesOnly) {
-      const {routes,unresolved}=routeConnections(cards,connections,32,snapGrid.checked);
+      const {routes,unresolved}=routeConnections(cards,connections);
       clearWire();
       if(unresolved.length){
         message('No clear route for '+unresolved.map(k=>k.split('/').slice(0,2).join(' → ')).join(', ')+'. Separate the steps and retry. Layout unchanged.');
@@ -592,9 +588,17 @@ setInterval(()=>{
   if(!model || !running())return;
   for(const card of board.querySelectorAll('.node[data-running]')){
     const current=runView()?.steps?.[card.dataset.node];
-    if(current?.state==='Running')card.querySelector('.state').textContent=timeStatus(current);
+    if(current?.state==='Running')setRunningStatus(card,current);
   }
 },1000);
+function setRunningStatus(card,current){
+  const label=card.querySelector('.state');
+  const clock=timeStatus(current);
+  const detail=current.message||'';
+  const inPreview=card.querySelector('.preview-progress:not([hidden])');
+  label.textContent=detail && !inPreview ? clock+' · '+detail : clock;
+  label.title=[clock,detail].filter(Boolean).join('\n');
+}
 function labelStatus(node) {
   if(node.bypass)return 'Bypassed';
   if (node.missing) return 'Missing';
@@ -609,7 +613,7 @@ function labelStatus(node) {
   if (current) return current.state;
   if (node.kind === 'INPUT') {
     const selection = model.imageCount ? model.imageCount + ' selected' : 'Choose images';
-    return [selection, inputCleanup(node)].filter(Boolean).join(' · ');
+    return selection;
   }
   if (node.issues.length) return node.issues[0].level === 'error' ? 'Check inputs' : node.issues[0].level==='setup' ? 'Set parameters' : 'Review order';
   if (node.metadataStatus && node.configured) return node.metadataStatus;
@@ -622,20 +626,11 @@ function update(card,node) {
   updatePreview(card,node);
   const current = progressFor(node);
   const label=card.querySelector('.state');
-  label.textContent=labelStatus(node);
-  card.toggleAttribute('data-running',current?.state==='Running');
-  const footer=card.querySelector('.node-footer');
-  let phase=card.querySelector('.run-phase');
-  const detail=current?.state==='Running'?current.message:'';
-  if(detail && !phase){
-    phase=element('div','run-phase');
-    footer.after(phase);
-  }
-  if(phase){
-    phase.hidden=!detail;
-    phase.title=phase.textContent=detail||'';
-  }
-  label.setAttribute('aria-label',[label.textContent,...node.issues.map(issue=>issue.message)].join('. '));
+  const active=current?.state==='Running';
+  card.toggleAttribute('data-running',active);
+  if(active)setRunningStatus(card,current);
+  else label.title=label.textContent=labelStatus(node);
+  label.setAttribute('aria-label',[label.title,...node.issues.map(issue=>issue.message)].join('. '));
   card.querySelector('progress').value = Math.round((current?.fraction || 0)*100);
   card.classList.toggle('selected',model.selection === node.id);
   card.classList.toggle('is-bypassed',node.bypass);
@@ -1154,6 +1149,8 @@ function draw() {
     meter.max=100;
     meter.setAttribute('aria-label',label+' progress');
     card.append(foot);
+    // Keep destructive source settings legible even when the status is truncated.
+    if(node.kind==='INPUT' && inputCleanup(node))card.append(element('div','cleanup-warning',inputCleanup(node)));
     if (typeof node.keepOutputInProject === 'boolean') {
       const option = element('label','output-retention');
       const plate=node.kind==='HCS_PLATE';
@@ -1407,6 +1404,7 @@ function updateFold(card,n){
   const done=progress.filter(v=>v?.fraction===1).length;
   card.querySelector('.state').textContent=active>=0?n.fold[active].label+' · '+progress[active].state:
     done?done+' / '+progress.length+' complete':n.fold.length+' steps';
+  card.querySelector('.state').title=card.querySelector('.state').textContent;
   card.querySelector('progress').value=100*progress.reduce((s,v)=>s+(v?.fraction||0),0)/progress.length;
   card.title=n.group.title+'\n'+n.fold.map(c=>c.label+' · '+labelStatus(c)).join('\n');
   card.dataset.quality=progress.some(v=>v?.state==='Failed')||n.fold.some(c=>c.issues.some(i=>i.level==='error'))?'error':n.fold.some(c=>c.issues.length)?'warning':'';
@@ -1551,6 +1549,8 @@ function previewControls(n){
     mini('›','Next image',()=>move(1),'browse-preview'),live,element('span','field-name'));
   return strip;
 }
+// The previous single-image preview occupied 135px plus a 5px bottom gap.
+function previewHeight(box){return (140+box.extra)+'px';}
 function addControls(card,n){
   const box=boxFor(n);
   const controls=element('div','node-tools');
@@ -1573,8 +1573,10 @@ function addControls(card,n){
       const metrics=element('div','metrics');
       metrics.hidden=true;
       area.append(photo,element('span'),element('small'),metrics);
-      area.style.height=(135+box.extra)+'px';
-      card.append(area,previewControls(n));
+      const frame=element('div','preview-frame');
+      frame.style.height=previewHeight(box);
+      frame.append(area,previewControls(n));
+      card.append(frame);
     }else if(box.extra){
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);
     }
