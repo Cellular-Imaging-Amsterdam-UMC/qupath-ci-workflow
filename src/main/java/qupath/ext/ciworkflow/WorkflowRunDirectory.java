@@ -49,6 +49,47 @@ final class WorkflowRunDirectory {
                 && Files.isRegularFile(p.resolve("workflow.json"),LinkOption.NOFOLLOW_LINKS);
     }
 
+    /** A run folder can be shared by two filenames after normalisation or truncation.
+     * Refuse ambiguous ownership, linked paths and incomplete histories before deleting anything. */
+    static void checkRemoval(Path project,String filename,Workflow expected,java.util.List<Path> selection) throws IOException {
+        var file=Workflow.file(project,filename);
+        if(!Files.isRegularFile(file,LinkOption.NOFOLLOW_LINKS) || !file.toRealPath().equals(file)
+                || !Workflow.read(file).equals(expected))
+            throw new IOException("The saved workflow changed. Reopen it before deleting.");
+        var root=file.getParent();
+        var flow=root.resolve(name(filename));
+        if(!Files.notExists(flow,LinkOption.NOFOLLOW_LINKS)){
+            if(!regularFolder(flow))throw new IOException("The workflow output folder is not a regular directory.");
+            try(var paths=Files.list(root)){
+                if(paths.anyMatch(p->!p.equals(file) && p.getFileName().toString().endsWith(".json")
+                        && name(p.getFileName().toString()).equalsIgnoreCase(name(filename))))
+                    throw new IOException("Two workflow names share this run folder. Rename one before deleting.");
+            }
+            var runs=flow.resolve("runs");
+            if(!Files.notExists(runs,LinkOption.NOFOLLOW_LINKS)){
+                if(!regularFolder(runs))throw new IOException("The runs folder is not a regular directory.");
+                try(var paths=Files.list(runs)){
+                    if(paths.anyMatch(p->!isRun(p)))
+                        throw new IOException("Unexpected or incomplete entries in the runs folder. Review them before deleting.");
+                }
+            }
+        }
+        if(!history(project,filename).equals(selection))
+            throw new IOException("The run list changed. Check Runs again.");
+    }
+
+    static void deleteDefinition(Path project,String filename,Workflow expected) throws IOException {
+        checkRemoval(project,filename,expected,java.util.List.of());
+        var file=Workflow.file(project,filename);
+        var flow=file.getParent().resolve(name(filename));
+        // Never recursively delete the project, a field project or unrelated files beside runs.
+        if(regularFolder(flow)){
+            Files.deleteIfExists(flow.resolve("runs"));
+            try { Files.delete(flow); } catch(DirectoryNotEmptyException ignored) { /* Keep independent files. */ }
+        }
+        Files.delete(file);
+    }
+
     static void requireRun(Path project,String filename,Path run)throws IOException{
         var flow=Workflow.projectDirectory(project).resolve(name(filename));
         var runs=flow.resolve("runs");

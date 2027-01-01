@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Remove a saved workflow in CI Workflow 0.1.67
+
+Open the saved workflow in its project. Return from a historical run with **Current workflow** and resolve any unsaved edits first. Choose **Runs → Delete workflow…**. Review the filename, run count, size and any project images backed by those runs. Cancel is the default.
+
+Confirmation permanently removes the definition, its dated run folders and the listed project entries that depend on those files. Independent source images, files outside the runs and other workflows stay in place. Check other projects for shared files first. For individual runs, choose **Runs → Manage runs…**.
+
 ## Plot previews in CI Workflow 0.1.66
 
 Turn on the eye on CI Analysis or Save Results. Drag a corner and release it, or zoom the canvas. The editor fits a PNG from the saved result to the available space and display scale in the background. The current plot stays visible while it resizes. Use the arrows or enter a result number to browse. Resizing does not run the analysis or change the saved figure.

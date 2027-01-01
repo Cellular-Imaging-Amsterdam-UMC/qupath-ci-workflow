@@ -29,6 +29,11 @@ final class WorkflowRecent {
         PathPrefs.getUserPreferences().put(key(project), Workflow.JSON.toJson(entries.stream().limit(8).toArray(String[]::new)));
     }
 
+    static void forget(Path project, String file) {
+        var kept=read(project).stream().filter(name -> !file.equals(name)).toArray(String[]::new);
+        PathPrefs.getUserPreferences().put(key(project),Workflow.JSON.toJson(kept));
+    }
+
     private static String key(Path project) {
         try {
             var digest = MessageDigest.getInstance("SHA-256").digest(project.toAbsolutePath().normalize().toString().getBytes(StandardCharsets.UTF_8));
