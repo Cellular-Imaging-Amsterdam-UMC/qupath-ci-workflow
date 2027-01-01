@@ -105,6 +105,12 @@ try{
     def cancel=ask(true)
     assert fx{cancel.scene.lookup('#runs-confirm-dates').items.size()==3 && cancel.scene.lookup('#runs-confirm-images').items.size()==1}
     snap(cancel,'delete-workflow')
+    assert fx{
+        ['#runs-confirm-message','#runs-confirm-warning'].every{key->
+            def label=cancel.scene.lookup(key)
+            label.height>=label.prefHeight(label.width)-1 && label.lookup('.text').text==label.text
+        }
+    }
     answer(cancel,false)
     assert paths.every{Files.isDirectory(it)} && project.imageList.size()==2 && Files.exists(workflow.file(project.path,saved))
     println 'CANCEL_OK'

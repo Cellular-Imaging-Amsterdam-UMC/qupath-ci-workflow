@@ -793,6 +793,7 @@ public final class WorkflowWindow {
         var ask=new Alert(Alert.AlertType.CONFIRMATION,"",ButtonType.CANCEL,confirm);
         ask.initOwner(stage);
         ask.setTitle(title);
+        ask.setResizable(true);
         if(whole)CiUi.stepHeader(ask,"Delete workflow and all runs?");
         else ask.setHeaderText(filename+"  ·  "+(many?folders.size()+" runs":folders.getFirst().getFileName())
                     +(total==null||total.equals("Calculating…")?"":"  ·  "+total));
@@ -803,8 +804,12 @@ public final class WorkflowWindow {
                 :many?"Permanently delete these workflow snapshots and all files in their run folders?"
                 :"Permanently delete the workflow snapshot and all files in this run folder?\n"+folders.getFirst());
         message.setWrapText(true);
+        message.setId("runs-confirm-message");
+        message.setPrefWidth(480);
+        message.setMinHeight(Region.USE_PREF_SIZE);
         var content=new VBox(10,message);
         content.setPrefWidth(490);
+        content.setMinHeight(Region.USE_PREF_SIZE);
         if(many || whole && !folders.isEmpty()){
             var dates=new ListView<String>();
             dates.setId("runs-confirm-dates");
@@ -816,6 +821,9 @@ public final class WorkflowWindow {
             var warning=new Label((affected.size()==1?"One project image uses":affected.size()+" project images use")+
                     " files in these runs. Deleting the runs also removes the listed entries and their saved annotations, detections and measurements.");
             warning.setWrapText(true);
+            warning.setId("runs-confirm-warning");
+            warning.setPrefWidth(480);
+            warning.setMinHeight(Region.USE_PREF_SIZE);
             warning.setStyle("-fx-font-weight: bold;");
             var list=new ListView<String>();
             list.setId("runs-confirm-images");
@@ -824,6 +832,8 @@ public final class WorkflowWindow {
             content.getChildren().addAll(warning,list);
         }
         ask.getDialogPane().setContent(content);
+        ask.getDialogPane().setMinHeight(Region.USE_PREF_SIZE);
+        ask.setOnShown(e->ask.getDialogPane().getScene().getWindow().sizeToScene());
         CiUi.decorate(ask.getDialogPane());
         var remove=(Button)ask.getDialogPane().lookupButton(confirm);
         if(whole){remove.setId("workflow-confirm-delete");remove.setStyle("-fx-background-color:#963b36; -fx-text-fill:white;");}
