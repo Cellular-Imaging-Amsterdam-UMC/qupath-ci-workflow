@@ -1,5 +1,9 @@
 # CI Workflow for QuPath 0.7
 
+## Synchronized spot previews in CI Workflow 0.1.71
+
+Connect Spot Detection directly to Spot Tracking. When both previews show the same movie and processed frame range, either Play button starts the pair. Pause on either step or drag either slider to inspect a time point. Both card overlays advance together after loading. Open Settings and choose Preview to join the same timeline on a private copy. A different movie or a separate detector branch has its own timeline. Seeking and playback leave the saved settings and measurements unchanged.
+
 ## Spot movie previews in CI Workflow 0.1.70
 
 On a Spot Detection or Spot Tracking card, use the time slider to inspect individual frames. Play loops through the processed range and Pause holds the current frame. The image controls below the slider select the movie.

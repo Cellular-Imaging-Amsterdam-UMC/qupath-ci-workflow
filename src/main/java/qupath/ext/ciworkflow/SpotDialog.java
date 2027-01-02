@@ -11,6 +11,11 @@ import java.util.function.Supplier;
 
 final class SpotDialog {
     static JsonObject show(Window owner,ImageData<BufferedImage> sample,JsonObject config,boolean tracking){
+        return show(owner,sample,config,tracking,m->new SpotTimeline(m.count,m.initial));
+    }
+
+    static JsonObject show(Window owner,ImageData<BufferedImage> sample,JsonObject config,boolean tracking,
+                           java.util.function.Function<SpotFrames,SpotTimeline> link){
         var kind=tracking?Workflow.Kind.SPOT_TRACKING:Workflow.Kind.SPOT_DETECTION;
         var options=WorkflowSpots.settings(config,tracking);
         var body=new VBox(9);
@@ -45,7 +50,7 @@ final class SpotDialog {
             checked.remove("tracking");
             return checked;
         };
-        var player=new SpotPlayer(sample,tracking,read);
+        var player=new SpotPlayer(sample,tracking,read,link);
         if(sample!=null)controls.forEach((key,input)->input.textProperty().addListener((o,b,a)->
                 player.edited(key.equals("previewFrame")||key.equals("frames"))));
         var hint=new Label(tracking?"A new run replaces links and trails for this spot set.":"A new run replaces detections and trails for this spot set.");

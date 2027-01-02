@@ -84,16 +84,47 @@ try{
     for(key in ['detect','link']){
         assert waitFor(15){checkJS("document.querySelector('[data-node="+key+"] .preview img')?.naturalWidth>100")}
     }
+
+    def both={int t->
+        checkJS("Array.from(document.querySelectorAll('.spot-position')).filter(b=>b.textContent==='"+t+" / 60').length===2")
+    }
+    def same={->
+        checkJS("new Set([...document.querySelectorAll('.spot-position')].map(b=>b.textContent)).size===1")
+    }
+    def syncButtons={boolean active->
+        checkJS("Array.from(document.querySelectorAll('.spot-play')).filter(b=>b.getAttribute('aria-pressed')==='"+active+"').length===2")
+    }
+    assert waitFor(8){both(36)}
+    for(def pair:[['detect','link'],['link','detect']]){
+        def a="[data-node="+pair[0]+"] ",b="[data-node="+pair[1]+"] "
+        click(a+'.spot-play')
+        assert waitFor(10){syncButtons(true)&&same()&&!both(36)}
+        click(b+'.spot-play')
+        assert waitFor(8){syncButtons(false)&&same()}
+        Thread.sleep(400)
+        def pausedAt=js("document.querySelector('"+a+".spot-position').textContent")
+        Thread.sleep(400)
+        assert js("document.querySelector('"+b+".spot-position').textContent")==pausedAt
+        def seekBoth={String sel,int t->js("(()=>{const s=document.querySelector('"+sel+".spot-time');s.value="+t+";s.dispatchEvent(new Event('input'));return true})()")}
+        seekBoth(a,1)
+        assert waitFor(8){both(1)}
+        seekBoth(b,60)
+        assert waitFor(8){both(60)}
+        click(a+'.spot-play')
+        assert waitFor(8){same()&&!both(60)}
+        click(b+'.spot-play')
+        seekBoth(b,36)
+        assert waitFor(8){both(36)&&syncButtons(false)}
+        println 'BIDIRECTIONAL_CARD_SYNC_OK '+pair
+    }
     for(def key:['detect','link']){
         def sel="[data-node="+key+"] "
         def pos="document.querySelector('"+sel+".spot-position').textContent"
         def seek={int t->js("(()=>{let s=document.querySelector('"+sel+".spot-time');s.value="+t+";s.dispatchEvent(new Event('input'));return true})()")}
-        println 'CARD_INITIAL '+js(pos)
         assert js(pos)=='36 / 60'
         click(sel+'.spot-play')
         assert waitFor(8){checkJS(pos+"!=='36 / 60'")}
         click(sel+'.spot-play')
-        println 'PAUSED '+js(pos)
         def paused=js(pos)
         Thread.sleep(400)
         assert js(pos)==paused
@@ -113,7 +144,12 @@ try{
     println "RESULTS "+ids.size()+" "+linked.size()+" trails="+before.count{it.ROI.isLine()}
     assert ids.size()==16 && linked.size()==960
     click('#zoom-reset')
+    click('[data-node=detect] .spot-play')
+    assert waitFor(8){syncButtons(true)&&same()}
     snap(owner,'spot-workflow')
+    click('[data-node=link] .spot-play')
+    js("(()=>{const s=document.querySelector('[data-node=detect] .spot-time');s.value=36;s.dispatchEvent(new Event('input'));return true})()")
+    assert waitFor(8){both(36)&&syncButtons(false)}
     5.times{click('#zoom-out')}
     assert js("document.querySelector('#board').classList.contains('overview')")
     snap(owner,'spot-overview')
@@ -144,7 +180,7 @@ try{
         Thread.sleep(300)
         assert onFx{frame()==paused}
         onFx{[2,59,15,1,60].each{slider.value=it}}
-        assert waitFor(8){frame()=='60 / 60'}
+        assert waitFor(8){frame()=='60 / 60' && both(60)}
         onFx{play.fire()}
         assert waitFor(8){frame()!='60 / 60'}
         onFx{play.fire();slider.value=36}
@@ -163,6 +199,32 @@ try{
         }
         onFx{setup.scene.root.lookupAll('.button').find{it.text=='Save step'}.fire()}
         assert waitFor(5){!setup.showing}
+    }
+
+    def dialogs=[]
+    for(String key:['detect','link']){
+        click("[data-node="+key+"] .settings")
+        def dlg=waitFor(10){Window.windows.find{it instanceof Stage && it.showing && !dialogs.contains(it) && it.scene.lookup('#spot-preview')}}
+        assert dlg
+        dialogs<<dlg
+        onFx{dlg.scene.lookup('#spot-preview').fire()}
+        assert waitFor(45){!dlg.scene.lookup('#spot-play').disabled}
+    }
+    def allAt={int t->both(t)&&dialogs.every{it.scene.lookup('#spot-position').text==t+' / 60'}}
+    onFx{dialogs[0].scene.lookup('#spot-time').value=4}
+    assert waitFor(8){allAt(4)}
+    onFx{dialogs[1].scene.lookup('#spot-play').fire()}
+    assert waitFor(10){syncButtons(true)&&dialogs.every{it.scene.lookup('#spot-position').text!='4 / 60'}}
+    onFx{dialogs[0].scene.lookup('#spot-play').fire()}
+    assert waitFor(8){syncButtons(false)&&allAt((int)dialogs[0].scene.lookup('#spot-time').value)}
+    click('[data-node=detect] .spot-play')
+    assert waitFor(10){dialogs.every{it.scene.lookup('#spot-play').accessibleText=='Pause preview'}}
+    onFx{dialogs[1].scene.lookup('#spot-time').value=17}
+    assert waitFor(10){allAt(17)&&syncButtons(false)}
+    println 'CARDS_AND_DIALOGS_SYNC_OK'
+    dialogs.reverseEach{dlg->
+        onFx{dlg.scene.root.lookupAll('.button').find{it.text=='Cancel'}.fire()}
+        assert waitFor(5){!dlg.showing}
     }
     def after=entry.readHierarchy().getDetectionObjects()
     assert before*.ID.toSet()==after*.ID.toSet()

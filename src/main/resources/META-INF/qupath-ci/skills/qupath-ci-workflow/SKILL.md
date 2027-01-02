@@ -5,6 +5,8 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+In CI Workflow 0.1.71, Spot Detection and its directly connected Spot Tracking step share playback on the same project image and frame range. Play, Pause or scrub either preview to move the pair. Settings previews join after Preview finishes. Separate detector branches and other movies retain independent timelines. No workflow JSON change is needed.
+
 In CI Workflow 0.1.70, use the time slider and Play or Pause on either spot card or in Settings. Time is independent of the movie selector. Settings uses the movie displayed on the card. Choose Preview to compute the selected range once on a private copy. Preview frame is the starting position, with zero selecting the middle. Seeking leaves workflow parameters unchanged. Recompute the preview after editing detection or tracking controls. The question-mark icon opens the step guide.
 
 CI Workflow 0.1.69 adds two built-in steps for single-Z spot movies. Use them instead of per-image Groovy for Gaussian peak detection and adaptive linking. Both require NumPy, OpenCV and SciPy available to the isolated Python interpreter (QUPATH_FULL_PYTHON or python on Windows, python3 elsewhere). Check the image dimensions, time range and calibration before running. Preview the selected range in Settings without saving. A rerun replaces the matching spot set.

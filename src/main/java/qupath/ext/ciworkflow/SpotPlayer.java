@@ -1,7 +1,6 @@
 package qupath.ext.ciworkflow;
 
 import com.google.gson.JsonObject;
-import javafx.animation.PauseTransition;
 import javafx.application.Platform;
 import javafx.geometry.Insets;
 import javafx.geometry.Pos;
@@ -9,13 +8,13 @@ import javafx.scene.control.*;
 import javafx.scene.image.Image;
 import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
-import javafx.util.Duration;
 import qupath.lib.images.ImageData;
 
 import java.awt.image.BufferedImage;
 import java.io.ByteArrayInputStream;
 import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
+import java.util.function.Function;
 
 /** Settings-only playback. All mutable player state belongs to the FX thread. */
 final class SpotPlayer implements AutoCloseable {
@@ -24,15 +23,17 @@ final class SpotPlayer implements AutoCloseable {
     private final Label status=new Label(),position=new Label();
     private final Slider time=new Slider(1,1,1);
     private final ImageView image=new ImageView();
-    private final PauseTransition tick=new PauseTransition(Duration.millis(125));
+    private final Function<SpotFrames,SpotTimeline> link;
+    private SpotTimeline timeline;
     private final boolean tracking;
     private SpotFrames movie;
     private AtomicBoolean stop;
     private int wanted=-1,shown=-1;
-    private boolean loading,playing,updating;
+    private boolean loading,playing,updating,startEdited;
     final VBox panel;
 
-    SpotPlayer(ImageData<BufferedImage> sample,boolean tracking,Supplier<JsonObject> read){
+    SpotPlayer(ImageData<BufferedImage> sample,boolean tracking,Supplier<JsonObject> read,Function<SpotFrames,SpotTimeline> link){
+        this.link=link;
         this.tracking=tracking;
         preview.setId("spot-preview");
         preview.setDisable(sample==null);
@@ -73,14 +74,11 @@ final class SpotPlayer implements AutoCloseable {
         VBox.setVgrow(picture,Priority.ALWAYS);
         play.setMinWidth(75);
         setPlaying(false);
-        play.setOnAction(e->setPlaying(!playing));
-        tick.setOnFinished(e->{
-            if(playing && movie!=null && !loading)time.setValue((shown+1)%movie.count+1);
-        });
-        time.setOnMousePressed(e->setPlaying(false));
-        time.setOnKeyPressed(e->setPlaying(false));
+        play.setOnAction(e->{if(playing)timeline.pause();else timeline.play();});
+        time.setOnMousePressed(e->{if(timeline!=null)timeline.pause();});
+        time.setOnKeyPressed(e->{if(timeline!=null)timeline.pause();});
         time.valueProperty().addListener((o,old,value)->{
-            if(!updating && movie!=null)seek((int)Math.round(value.doubleValue())-1);
+            if(!updating && timeline!=null)timeline.seek((int)Math.round(value.doubleValue())-1);
         });
         preview.setOnAction(e->{
             try{prepare(sample,WorkflowSpots.settings(read.get(),tracking));}
@@ -90,10 +88,18 @@ final class SpotPlayer implements AutoCloseable {
 
     private void setPlaying(boolean value){
         playing=value;
-        tick.stop();
         play.setText(value?"Ⅱ  Pause":"▶  Play");
         play.setAccessibleText(value?"Pause preview":"Play preview");
-        if(value && !loading)tick.playFromStart();
+    }
+
+    boolean showing(int frame){return !loading && shown==frame;}
+
+    void follow(SpotTimeline.State state){
+        setPlaying(state.playing());
+        updating=true;
+        time.setValue(state.frame()+1);
+        updating=false;
+        seek(state.frame());
     }
 
     private void prepare(ImageData<BufferedImage> sample,JsonObject cfg){
@@ -113,10 +119,12 @@ final class SpotPlayer implements AutoCloseable {
                     movie=next;
                     updating=true;
                     time.setMax(next.count);
-                    int t=wanted<0?next.initial:Math.min(wanted,next.count-1);
-                    time.setValue(t+1);
                     updating=false;
-                    seek(t);
+                    timeline=link.apply(next);
+                    if(startEdited)timeline.seek(next.initial);
+                    else if(wanted>=0)timeline.seek(Math.min(wanted,next.count-1));
+                    startEdited=false;
+                    timeline.join(this);
                 });
             }catch(Exception|LinkageError ex){fail(flag,ex);}
         });
@@ -125,10 +133,7 @@ final class SpotPlayer implements AutoCloseable {
     private void seek(int t){
         wanted=t;
         if(loading || movie==null)return;
-        if(shown==t){
-            if(playing)tick.playFromStart();
-            return;
-        }
+        if(shown==t){timeline.schedule();return;}
         loading=true;
         var source=movie;
         var flag=stop;
@@ -148,7 +153,7 @@ final class SpotPlayer implements AutoCloseable {
                     play.setDisable(source.count<2);
                     time.setDisable(source.count<2);
                     preview.setDisable(false);
-                    if(playing)tick.playFromStart();
+                    timeline.schedule();
                 });
             }catch(Exception|LinkageError ex){fail(flag,ex);}
         });
@@ -163,13 +168,14 @@ final class SpotPlayer implements AutoCloseable {
     }
 
     void edited(boolean rangeChange){
-        if(rangeChange)wanted=-1;
+        if(rangeChange){wanted=-1;startEdited=true;}
         reset();
         status.setText("Settings changed. Choose Preview to update.");
     }
 
     private void reset(){
         setPlaying(false);
+        if(timeline!=null){timeline.leave(this);timeline=null;}
         if(stop!=null)stop.set(true);
         if(movie!=null)movie.close();
         movie=null;

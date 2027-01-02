@@ -1491,7 +1491,71 @@ function schedulePlotSizes(){
     }
   },120);
 }
-// Load only the requested time point. A slow reader never queues a movie of pending frames.
+// One clock for each connected detector/tracker pair on the same movie.
+// Fetch both overlays concurrently and swap them together, even during scrubbing.
+let spotPolling=false,spotRevision=-1;
+const spotGroups=new Map();
+function spotBars(id){
+  return [...board.querySelectorAll('.spot-timebar:not([hidden])')].filter(b=>b.clock===id);
+}
+// Keep seeks, transport changes and acknowledgements in gesture order.
+let spotTransport=Promise.resolve();
+function spotCommand(id,action,value=0){
+  spotTransport=spotTransport.then(()=>command('spot-time',id,action,value));
+  return spotTransport;
+}
+async function presentSpots(group){
+  if(group.loading)return;
+  const state=group.state,bars=spotBars(state.id);
+  if(!bars.length)return;
+  const sources=bars.map(b=>b.source);
+  const current=()=>group.state===state&&bars.every((b,i)=>b.isConnected&&b.source===sources[i]);
+  group.loading=true;
+  try{
+    const frames=await Promise.all(bars.map(b=>b.prepare(state.frame)));
+    if(!current())return;
+    bars.forEach((b,i)=>b.present(state.frame,frames[i]));
+    if(state.playing)spotCommand(state.id,'painted',state.revision);
+  }catch(e){
+    if(current()){
+      spotCommand(state.id,'pause');
+      message('Spot preview unavailable. Select another frame or movie.');
+    }
+  }finally{
+    group.loading=false;
+    if(!current()&&spotGroups.get(state.id)===group)presentSpots(group);
+  }
+}
+function syncSpots(state,force=false){
+  const bars=spotBars(state.id);
+  if(!bars.length){spotGroups.delete(state.id);return}
+  let group=spotGroups.get(state.id);
+  if(!group){group={};spotGroups.set(state.id,group)}
+  if(!force&&group.state?.revision===state.revision)return;
+  group.state=state;
+  for(const bar of bars)bar.controls(state);
+  presentSpots(group);
+}
+async function pollSpots(){
+  if(spotPolling)return;
+  spotPolling=true;
+  try{
+    while(board.querySelector('.spot-timebar:not([hidden])')){
+      const response=await fetch('spot-time?since='+spotRevision,{cache:'no-store'});
+      if(!response.ok)break;
+      const data=await response.json();
+      spotRevision=data.revision;
+      for(const state of data.clocks)syncSpots(state);
+      for(const id of spotGroups.keys())if(!spotBars(id).length)spotGroups.delete(id);
+    }
+  }catch(e){
+    // A project change or editor reload can close the local endpoint.
+  }finally{
+    spotPolling=false;
+    if(board.querySelector('.spot-timebar:not([hidden])'))setTimeout(pollSpots,250);
+    else spotGroups.clear();
+  }
+}
 function movieControls(area,image) {
   const bar=element('div','spot-timebar');
   bar.hidden=true;
@@ -1499,68 +1563,68 @@ function movieControls(area,image) {
   slider.type='range';slider.min=1;slider.step=1;
   slider.setAttribute('aria-label','Preview time point');
   const label=element('span','spot-position');
-  let base=null,playing=false,timer,shown=0,busy=false;
-  const play=mini('▶','Play preview',()=>setPlaying(!playing),'spot-play browse-preview');
-  function setPlaying(value){
-    playing=value;
-    clearTimeout(timer);
-    play.textContent=value?'Ⅱ':'▶';
-    play.title=value?'Pause preview':'Play preview';
+  let shown=-1,playing=false,queued=0;
+  const play=mini('▶','Play preview',()=>spotCommand(bar.clock,playing?'pause':'play'),'spot-play browse-preview');
+  bar.controls=state=>{
+    playing=state.playing;
+    play.textContent=playing?'Ⅱ':'▶';
+    play.title=playing?'Pause linked previews':'Play linked previews';
     play.setAttribute('aria-label',play.title);
-    play.setAttribute('aria-pressed',String(value));
-    if(value&&!busy)schedule();
-  }
-  function schedule(){
-    clearTimeout(timer);
-    timer=setTimeout(()=>{
-      if(!bar.isConnected||!base||document.hidden){setPlaying(false);return}
-      slider.value=shown%Number(slider.max)+1;
-      request();
-    },125);
-  }
-  function describe(){
-    label.textContent=shown+' / '+slider.max;
-    slider.setAttribute('aria-valuetext','Frame '+shown+' of '+slider.max);
-    area.title='Frame '+shown+' of '+slider.max+' · Z1';
-  }
-  function request(){
-    if(!base||busy)return;
-    const frame=Number(slider.value),key=base;
-    if(frame===shown){if(playing)schedule();return}
-    busy=true;
-    image.onload=()=>{
-      if(key!==base||!bar.isConnected)return;
-      busy=false;shown=frame;describe();
-      if(Number(slider.value)!==shown)request();
-      else if(playing)schedule();
-    };
-    image.onerror=()=>{
-      if(key!==base)return;
-      busy=false;setPlaying(false);
-      label.textContent='Unavailable';
-      image.onload=null;image.onerror=null;
-      image.src=base;
-      slider.value=shown=Number(bar.dataset.initial);
-    };
-    image.src=key+'/'+(frame-1);
-  }
-  slider.addEventListener('pointerdown',e=>{e.stopPropagation();setPlaying(false)});
-  slider.addEventListener('input',()=>{setPlaying(false);request()});
+    play.setAttribute('aria-pressed',String(playing));
+    if(!queued)slider.value=state.frame+1;
+  };
+  bar.prepare=frame=>{
+    if(frame===shown&&image.getAttribute('src'))return null;
+    return new Promise((resolve,reject)=>{
+      const next=new Image();
+      next.alt=image.alt;
+      next.onload=()=>resolve(next);
+      next.onerror=reject;
+      next.src=bar.source+'/'+frame;
+    });
+  };
+  bar.present=(frame,next)=>{
+    if(next){
+      next.onload=null;next.onerror=null;
+      image.replaceWith(next);image=next;
+    }
+    shown=frame;
+    label.textContent=(shown+1)+' / '+slider.max;
+    slider.setAttribute('aria-valuetext','Frame '+(shown+1)+' of '+slider.max);
+    area.title='Frame '+(shown+1)+' of '+slider.max+' · Z1';
+  };
+  slider.addEventListener('pointerdown',e=>{e.stopPropagation();if(playing)spotCommand(bar.clock,'pause')});
+  slider.addEventListener('input',()=>{
+    const frame=Number(slider.value)-1;
+    for(const peer of spotBars(bar.clock))peer.querySelector('input').value=frame+1;
+    cancelAnimationFrame(queued);
+    queued=requestAnimationFrame(()=>{
+      queued=0;
+      if(bar.isConnected&&!bar.hidden)spotCommand(bar.clock,'seek',frame);
+    });
+  });
   slider.addEventListener('keydown',e=>e.stopPropagation());
   bar.append(play,slider,label);
   bar.load=view=>{
-    const key=view?.timepoints>1&&view.url||null;
-    if(key===base)return;
-    setPlaying(false);busy=false;
-    image.onload=null;image.onerror=null;
-    base=key;bar.hidden=!key;
+    const key=view?.timepoints>1&&view.timeline&&view.url||null;
+    if(key===bar.source)return;
+    cancelAnimationFrame(queued);queued=0;
+    bar.source=key;
+    bar.clock=key?view.timeline:null;
+    bar.hidden=!key;
     if(!key)return;
     slider.max=view.timepoints;
-    slider.value=shown=view.timepoint+1;
-    bar.dataset.initial=shown;
-    describe();
+    bar.controls({frame:view.timepoint,playing:false});
+    bar.present(view.timepoint,null);
+    // The card may still be under construction. Join the existing clock after mount.
+    requestAnimationFrame(()=>{
+      if(!bar.isConnected||key!==bar.source)return;
+      const group=spotGroups.get(bar.clock);
+      if(group)syncSpots({...group.state},true);
+      pollSpots();
+    });
   };
-  bar.current=key=>base===key && image.getAttribute('src')?.startsWith(key+'/');
+  bar.current=key=>bar.source===key && image.getAttribute('src')?.startsWith(key+'/');
   return bar;
 }
 

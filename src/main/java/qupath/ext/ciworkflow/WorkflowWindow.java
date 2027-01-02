@@ -1327,7 +1327,12 @@ public final class WorkflowWindow {
                 input.addProperty("_resultInputs", true);
                 configuredStep = new Workflow.Step(id, step.kind(), step.x(), step.y(), input, step.bypass());
             }
-            var settings = step.kind().analysisSettings()
+            var previewSeries=series();
+            var previewEntry=entry;
+            var settings = SpotFrames.supports(step) && previewSeries!=null && previewEntry!=null && upstreamHcs(id)==null
+                    ? SpotDialog.show(stage,data,configuredStep.adapterSettings(),step.kind()==Workflow.Kind.SPOT_TRACKING,
+                            movie->previewSeries.timeline(id,previewEntry.getID(),movie))
+                    : step.kind().analysisSettings()
                     ? WorkflowRun.configureInteractive(gui, stage, step, data, previousInputs, interactiveArchive(project, id))
                     : step.kind() == Workflow.Kind.DECONVOLVE ? configureDeconvolution(step, data)
                     : WorkflowRun.configure(gui, stage, configuredStep, data);
@@ -1858,6 +1863,9 @@ public final class WorkflowWindow {
             case "editor-fault" -> recoverCanvas("The editor could not update");
             case "guide" -> QuPathGUI.openInBrowser(CiGuide.BASE + "workflow.html#step-" +
                     workflow.step(args.get(1).getAsString()).kind().name().toLowerCase(java.util.Locale.ROOT).replace('_','-'));
+            case "spot-time" -> {
+                if(series()!=null)series().transport(args.get(1).getAsString(),args.get(2).getAsString(),args.get(3).getAsLong());
+            }
             case "preview" -> {
                 if(series()!=null)series().select(args.get(1).getAsString(),args.get(2).getAsInt());
                 render();

@@ -30,6 +30,27 @@ final class PreviewSeries {
     private final Map<String,Request> pending=new LinkedHashMap<>();
     private final String token=UUID.randomUUID().toString();
     private final Runnable changed;
+    private record MovieKey(String detector,String entry,int count){}
+    private final Map<MovieKey,SpotTimeline> timelines=new HashMap<>();
+    private final Map<String,String> detectorIds=new HashMap<>();
+
+    synchronized SpotTimeline timeline(String id,String entry,SpotFrames movie){
+        if(closed)return new SpotTimeline(movie.count,movie.initial);
+        var key=new MovieKey(detectorIds.getOrDefault(id,id),entry,movie.count);
+        return timelines.computeIfAbsent(key,k->new SpotTimeline(movie.count,movie.initial));
+    }
+
+    synchronized void transport(String token,String action,long value){
+        for(var clock:timelines.values())if(clock.state().id().equals(token)){
+            switch(action){
+                case "play" -> clock.play();
+                case "pause" -> clock.pause();
+                case "seek" -> clock.seek((int)value);
+                case "painted" -> clock.painted(value);
+            }
+            return;
+        }
+    }
     private boolean working,closed,follow=true;
     private long serial;
     private long lastFollow;
@@ -39,6 +60,11 @@ final class PreviewSeries {
 
     PreviewSeries(Workflow workflow,Runnable changed) {
         this.changed=changed;
+        for(var link:workflow.links()){
+            if(workflow.step(link.target()).kind()==Workflow.Kind.SPOT_TRACKING
+                    && workflow.step(link.source()).kind()==Workflow.Kind.SPOT_DETECTION)
+                detectorIds.put(link.target(),link.source());
+        }
         workflow.editor().boxes().forEach((id,box)->{if(box.preview())enabled.add(id);});
     }
 
@@ -58,6 +84,8 @@ final class PreviewSeries {
 
     synchronized void close(){
         closed=true;
+        timelines.values().forEach(t->t.canvas(null));
+        timelines.clear();
         pictures.values().forEach(Picture::release);
         pending.clear();pictures.clear();current.clear();frames.clear();cache.clear();charts.clear();plotIndex.clear();
     }
@@ -272,6 +300,7 @@ final class PreviewSeries {
         var urls=new JsonObject();
         var buffers=new HashMap<String,byte[]>();
         var movies=new HashMap<String,SpotFrames>();
+        var visible=new LinkedHashSet<SpotTimeline>();
         for(var entry:current.entrySet()){
             var id=entry.getKey();
             if(!enabled.contains(id))continue;
@@ -306,7 +335,12 @@ final class PreviewSeries {
                 if(pic.movie!=null){
                     view.addProperty("timepoints",pic.movie.count);
                     view.addProperty("timepoint",pic.movie.initial);
-                    if(pic.movie.count>1)movies.put(key,pic.movie);
+                    if(pic.movie.count>1){
+                        movies.put(key,pic.movie);
+                        var timeline=timeline(id,f.entries.get(req.index).getID(),pic.movie);
+                        visible.add(timeline);
+                        view.addProperty("timeline",timeline.state().id());
+                    }
                 }
                 view.addProperty("url","preview/"+key);
                 if(plot && req.index<items.size() && items.get(req.index).path()!=null){
@@ -316,7 +350,9 @@ final class PreviewSeries {
             }
             urls.add(id,view);
         }
-        endpoint.previews(buffers,movies);
+        for(var clock:timelines.values())clock.canvas(visible.contains(clock)?endpoint::signalSpots:null);
+        timelines.values().removeIf(SpotTimeline::unused);
+        endpoint.previews(buffers,movies,visible);
         return urls;
     }
 }

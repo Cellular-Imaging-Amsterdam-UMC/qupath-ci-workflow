@@ -22,8 +22,25 @@ final class GraphEndpoint implements AutoCloseable {
     private volatile java.util.Map<String,byte[]> trialImages=java.util.Map.of();
     void trialImages(java.util.Map<String,byte[]> images){trialImages=images;}
     private volatile java.util.Map<String,SpotFrames> movies=java.util.Map.of();
-    void previews(java.util.Map<String,byte[]> images) {previews(images,java.util.Map.of());}
-    void previews(java.util.Map<String,byte[]> images,java.util.Map<String,SpotFrames> movies) {
+    private java.util.Set<SpotTimeline> timelines=java.util.Set.of();
+    private long spotRevision;
+    synchronized void signalSpots(){spotRevision++;notifyAll();}
+
+    // Time updates have their own small long poll. Never resend the graph or
+    // run the editor layout for a playback tick.
+    private synchronized byte[] spotState(long since) throws InterruptedException {
+        if(since==spotRevision && !server.isClosed())wait(1000);
+        return AnimationRecord.GSON.toJson(java.util.Map.of("revision",spotRevision,"clocks",
+                timelines.stream().map(SpotTimeline::state).toList())).getBytes(StandardCharsets.UTF_8);
+    }
+
+    void previews(java.util.Map<String,byte[]> images) {previews(images,java.util.Map.of(),java.util.Set.of());}
+    synchronized void previews(java.util.Map<String,byte[]> images,java.util.Map<String,SpotFrames> movies,
+                               java.util.Set<SpotTimeline> visible) {
+        if(!timelines.equals(visible)){
+            timelines=java.util.Set.copyOf(visible);
+            signalSpots();
+        }
         this.images=images;
         this.movies=movies;
     }
@@ -92,6 +109,11 @@ final class GraphEndpoint implements AutoCloseable {
             if (!host.equals("127.0.0.1:" + server.getLocalPort())) return;
             if (first[0].equals("GET") && first[1].equals(base)) {
                 response(out, "200 OK", "text/html", html);
+            } else if(first[0].equals("GET") && first[1].startsWith(base+"spot-time?since=")){
+                try{
+                    var revision=Long.parseLong(first[1].substring((base+"spot-time?since=").length()));
+                    response(out,"200 OK","application/json",spotState(revision));
+                }catch(InterruptedException interrupted){Thread.currentThread().interrupt();}
             } else if (first[0].equals("GET") && first[1].startsWith(base+"preview/")) {
                 var key=first[1].substring((base+"preview/").length());
                 var image=images.get(key);
