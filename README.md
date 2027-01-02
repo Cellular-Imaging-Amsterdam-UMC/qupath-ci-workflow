@@ -1,5 +1,11 @@
 # CI Workflow for QuPath 0.7
 
+## Spot movie previews in CI Workflow 0.1.70
+
+On a Spot Detection or Spot Tracking card, use the time slider to inspect individual frames. Play loops through the processed range and Pause holds the current frame. The image controls below the slider select the movie.
+
+Open Settings and choose Preview to compute the selected range on a temporary copy. The tracker uses the saved candidates. Adjusting a detection or tracking parameter stops playback. Choose Preview again to compare the same time point. Changing the frame range or start frame resets the position. Playback never edits the saved preview frame, project objects or results. The question-mark button opens the step guide.
+
 ## Spot Detection and Spot Tracking in CI Workflow 0.1.69
 
 Use **Project images → Spot Detection → Spot Tracking** for single-Z fluorescence movies. Choose the channel, frame range and a distinct spot set for each branch. The first step looks for local maxima in a difference of Gaussians. The second matches those saved detections using motion-dependent gates, writes track IDs and draws short trails on the correct time planes. The tracking preview uses saved candidates on a private copy. In both settings windows the preview frame uses one-based numbering and zero selects the middle frame.

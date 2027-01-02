@@ -84,6 +84,29 @@ try{
     for(key in ['detect','link']){
         assert waitFor(15){checkJS("document.querySelector('[data-node="+key+"] .preview img')?.naturalWidth>100")}
     }
+    for(def key:['detect','link']){
+        def sel="[data-node="+key+"] "
+        def pos="document.querySelector('"+sel+".spot-position').textContent"
+        def seek={int t->js("(()=>{let s=document.querySelector('"+sel+".spot-time');s.value="+t+";s.dispatchEvent(new Event('input'));return true})()")}
+        println 'CARD_INITIAL '+js(pos)
+        assert js(pos)=='36 / 60'
+        click(sel+'.spot-play')
+        assert waitFor(8){checkJS(pos+"!=='36 / 60'")}
+        click(sel+'.spot-play')
+        println 'PAUSED '+js(pos)
+        def paused=js(pos)
+        Thread.sleep(400)
+        assert js(pos)==paused
+        [12,25,51,60].each{seek(it)}
+        assert waitFor(8){checkJS(pos+"==='60 / 60'")}
+        click(sel+'.spot-play')
+        assert waitFor(8){checkJS(pos+"!=='60 / 60'")}
+        click(sel+'.spot-play')
+        seek(36)
+        assert waitFor(8){checkJS(pos+"==='36 / 60'")}
+        assert js("document.querySelector('"+sel+".preview img').naturalWidth===320")
+        println "CARD_PLAYBACK_OK "+key
+    }
     def before=entry.readHierarchy().getDetectionObjects()
     def linked=before.findAll{it.measurementList.containsKey('Tracking: Track ID') && it.ROI.isArea()}
     def ids=linked.collect{it.measurementList.get('Tracking: Track ID')}.toSet()
@@ -104,11 +127,39 @@ try{
         assert waitFor(20){!setup.scene.lookup('#spot-preview').disabled}
         println 'DIALOG '+onFx{setup.scene.root.lookupAll('.label').collect{it.text}.join(' ')}
         assert onFx{setup.scene.lookup('#spot-image')?.image?.width==320}
+        assert onFx{
+            def help=setup.scene.lookup('#workflow-step-help')
+            help && help.graphic && help.contentDisplay.name()=='GRAPHIC_ONLY' && help.tooltip && help.accessibleText.contains('Help')
+        }
+        def slider=onFx{setup.scene.lookup('#spot-time')}
+        def play=onFx{setup.scene.lookup('#spot-play')}
+        def frame={setup.scene.lookup('#spot-position').text}
+        assert onFx{frame()=='36 / 60' && !play.disabled}
+        def initial=onFx{setup.scene.lookup('#spot-image').image}
+        onFx{play.fire()}
+        assert waitFor(5){frame()!='36 / 60' && initial!=setup.scene.lookup('#spot-image').image}
+        onFx{play.fire()}
+        Thread.sleep(200)
+        def paused=onFx{frame()}
+        Thread.sleep(300)
+        assert onFx{frame()==paused}
+        onFx{[2,59,15,1,60].each{slider.value=it}}
+        assert waitFor(8){frame()=='60 / 60'}
+        onFx{play.fire()}
+        assert waitFor(8){frame()!='60 / 60'}
+        onFx{play.fire();slider.value=36}
+        assert waitFor(5){frame()=='36 / 60' && setup.scene.lookup('#spot-previewFrame').text=='36'}
         snap(setup,'spot-'+key)
+        println "DIALOG_PLAYBACK_OK "+key
         if(key=='detect'){
             onFx{setup.scene.lookup('#spot-support').text='14';setup.scene.root.lookupAll('.button').find{it.text=='Save step'}.fire()}
             assert onFx{setup.showing}
             onFx{setup.scene.lookup('#spot-support').text='9'}
+            assert onFx{slider.disabled && play.disabled && !setup.scene.lookup('#spot-image').image}
+            onFx{setup.scene.lookup('#spot-threshold').text='100';setup.scene.lookup('#spot-preview').fire()}
+            assert waitFor(20){!setup.scene.lookup('#spot-preview').disabled}
+            assert onFx{setup.scene.lookup('#spot-status').text.contains('0 spots')}
+            onFx{setup.scene.lookup('#spot-threshold').text='4'}
         }
         onFx{setup.scene.root.lookupAll('.button').find{it.text=='Save step'}.fire()}
         assert waitFor(5){!setup.showing}

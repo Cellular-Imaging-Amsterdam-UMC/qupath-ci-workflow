@@ -656,7 +656,12 @@ public final class WorkflowWindow {
             var thumbs=new HashMap<String,Path>();
             var savedOutputs=new HashMap<String,Path>();
             var refs=new HashMap<String,WorkflowRunDirectory.ListRef[]>();
-            try{if(snapshot==null)refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));}
+            try{
+                if(snapshot==null){
+                    refs.putAll(WorkflowRunDirectory.latestPreviews(path,filename));
+                    WorkflowRunDirectory.restoreSpotEntries(path,filename,next,refs);
+                }
+            }
             catch(IOException|RuntimeException ex){org.slf4j.LoggerFactory.getLogger(WorkflowWindow.class).debug("Cannot restore image references",ex);}
             var catalog=new HashMap<String,ProjectImageEntry<BufferedImage>>();
             if(!refs.isEmpty() && next.separateFields()){
@@ -1260,6 +1265,10 @@ public final class WorkflowWindow {
             chooseImages(step); return;
         }
         var entry = images.isEmpty() ? null : images.getFirst();
+        if(SpotFrames.supports(step) && series()!=null){
+            var displayed=series().displayedEntry(id);
+            if(displayed!=null)entry=displayed;
+        }
         var previousInputs = active != null && step.kind().analysisSettings()
                 ? active.interactiveInputs(workflow, id) : List.<ProjectImageEntry<BufferedImage>>of();
         if(active!=null && !active.sameSelection(images))previousInputs=List.of();

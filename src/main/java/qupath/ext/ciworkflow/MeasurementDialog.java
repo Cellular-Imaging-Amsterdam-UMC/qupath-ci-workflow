@@ -10,19 +10,22 @@ import javafx.scene.control.ButtonType;
 import javafx.scene.control.Label;
 import javafx.scene.control.ScrollPane;
 import javafx.scene.layout.HBox;
+import javafx.scene.layout.Priority;
 import javafx.scene.layout.Region;
 import javafx.scene.layout.VBox;
 import javafx.stage.Modality;
 import javafx.stage.Screen;
 import javafx.stage.Window;
-import qupath.lib.gui.QuPathGUI;
 
-import java.util.Locale;
 import java.util.function.Supplier;
 
 /** Settings shared by the frame and segmentation comparison measurement steps. */
 final class MeasurementDialog {
     static JsonObject show(Window owner,Workflow.Kind kind,VBox fields,double fullHeight,Supplier<JsonObject> read) {
+        return show(owner,kind,fields,fullHeight,read,null);
+    }
+
+    static JsonObject show(Window owner,Workflow.Kind kind,VBox fields,double fullHeight,Supplier<JsonObject> read,VBox player) {
         var dialog=CiUi.<JsonObject>dialog();
         dialog.initOwner(owner);
         dialog.initModality(Modality.NONE);
@@ -32,9 +35,7 @@ final class MeasurementDialog {
         var pane=dialog.getDialogPane();
         var title=pane.getHeader();
         pane.setHeader(null);
-        var help=CiUi.button("Help");
-        help.setOnAction(e->QuPathGUI.openInBrowser(CiGuide.BASE+"workflow.html#step-"+
-                kind.name().toLowerCase(Locale.ROOT).replace('_','-')));
+        var help=CiGuide.stepHelp(kind);
         var header=new HBox(3,title,help);
         header.setPadding(new Insets(6,10,6,0));
         header.setAlignment(Pos.CENTER_LEFT);
@@ -53,7 +54,22 @@ final class MeasurementDialog {
         problem.setMinHeight(Region.USE_PREF_SIZE);
         problem.visibleProperty().bind(problem.textProperty().isNotEmpty());
         problem.managedProperty().bind(problem.visibleProperty());
-        pane.setContent(new VBox(7,scroll,problem));
+        var content=new VBox(7);
+        if(player!=null && bounds.getWidth()>=900){
+            scroll.setPrefViewportWidth(430);
+            scroll.setMinWidth(360);
+            HBox.setHgrow(player,Priority.ALWAYS);
+            var row=new HBox(6,scroll,player);
+            row.setPrefWidth(Math.min(970,bounds.getWidth()*.92));
+            VBox.setVgrow(row,Priority.ALWAYS);
+            content.getChildren().add(row);
+        }else{
+            if(player!=null)fields.getChildren().add(player);
+            VBox.setVgrow(scroll,Priority.ALWAYS);
+            content.getChildren().add(scroll);
+        }
+        content.getChildren().add(problem);
+        pane.setContent(content);
         var save=new ButtonType("Save step",ButtonBar.ButtonData.OK_DONE);
         pane.getButtonTypes().setAll(ButtonType.CANCEL,save);
         var button=(Button)pane.lookupButton(save);

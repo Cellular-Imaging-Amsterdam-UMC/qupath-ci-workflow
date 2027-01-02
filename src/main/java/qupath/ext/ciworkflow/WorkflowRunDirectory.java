@@ -223,6 +223,27 @@ final class WorkflowRunDirectory {
         }
         return result;
     }
+    // Headless runs record their routed entries in the animation index only.
+    static void restoreSpotEntries(Path project,String filename,Workflow graph,
+                                   java.util.Map<String,ListRef[]> refs)throws IOException{
+        if(graph.steps().stream().noneMatch(SpotFrames::supports))return;
+        var archive=latestFile(project,filename,"",AnimationRecord.FILE);
+        if(archive==null || !AnimationRun.regular(archive))return;
+        var recorded=Workflow.read(archive.resolveSibling("workflow.json"));
+        try(var zip=new java.util.zip.ZipFile(archive.toFile())){
+            var index=AnimationRecord.GSON.fromJson(AnimationRun.text(zip,"index.json",32_000_000),AnimationRecord.Index.class);
+            if(index==null||index.steps()==null)return;
+            for(var step:graph.steps()){
+                if(!SpotFrames.supports(step)||refs.containsKey(step.id()))continue;
+                boolean match=recorded.steps().stream().anyMatch(s->s.id().equals(step.id())&&s.kind()==step.kind()
+                        && !s.bypass() && s.settings().equals(step.settings()));
+                if(match && index.steps().containsKey(step.id()))
+                    refs.put(step.id(),index.steps().get(step.id()).stream()
+                            .map(r->new ListRef(r.id(),r.name())).toArray(ListRef[]::new));
+            }
+        }
+    }
+
     record ListRef(String id,String name){}
 
     private static Path latestFile(Path project,String workflowName,String stepId,String file) throws IOException {

@@ -12,7 +12,9 @@ import java.util.concurrent.atomic.AtomicBoolean;
 final class PreviewSeries {
     private record Frame(Workflow.Step step,List<ProjectImageEntry<BufferedImage>> entries,Path archive,boolean input) {}
     private record Request(Frame frame,int index,long serial,StepPreview.PlotSize size) {}
-    private record Picture(Request request,byte[] bytes,List<MeasurementPreview.Row> rows,String error) {}
+    private record Picture(Request request,byte[] bytes,List<MeasurementPreview.Row> rows,String error,SpotFrames movie) {
+        void release(){if(movie!=null)movie.close();}
+    }
     private record Page(Path archive,String path,StepPreview.PlotSize size){}
     // At most four compressed plots of up to 2 MB each. Never retain decoded figures.
     private final Map<Page,byte[]> cache=new LinkedHashMap<>(8,.75f,true){
@@ -56,13 +58,16 @@ final class PreviewSeries {
 
     synchronized void close(){
         closed=true;
+        pictures.values().forEach(Picture::release);
         pending.clear();pictures.clear();current.clear();frames.clear();cache.clear();charts.clear();plotIndex.clear();
     }
 
     synchronized void toggle(String id,boolean show){
         if(!show){
             enabled.remove(id);pending.remove(id);
-            pictures.remove(id);current.remove(id);
+            var old=pictures.remove(id);
+            if(old!=null)old.release();
+            current.remove(id);
             return;
         }
         if(enabled.add(id) && frames.containsKey(id)) request(id);
@@ -97,6 +102,12 @@ final class PreviewSeries {
         followActive(frame,n-1);
     }
     private final Map<String,Integer> completed=new HashMap<>();
+
+    synchronized ProjectImageEntry<BufferedImage> displayedEntry(String id){
+        var request=current.get(id);
+        if(request==null || request.frame.input || request.frame.entries.isEmpty())return null;
+        return request.frame.entries.get(request.index);
+    }
 
     synchronized void select(String id,int index){
         var frame=frames.get(id);
@@ -204,6 +215,7 @@ final class PreviewSeries {
             }
             String error=null;
             byte[] data=null;
+            SpotFrames movie=null;
             List<MeasurementPreview.Row> rows=null;
             try {
                 var entry=frame.entries.isEmpty()?null:frame.entries.get(request.index);
@@ -226,7 +238,10 @@ final class PreviewSeries {
                 }else if(MeasurementPreview.supports(frame.step)){
                     if(!input && entry!=null)rows=MeasurementPreview.read(entry,frame.step);
                 }else if(data==null && (entry!=null || plot!=null || frame.step.kind()==Workflow.Kind.CONFLUENCE)){
-                    data=StepPreview.render(entry,frame.archive,frame.step,input,plot,request.size);
+                    if(!input && entry!=null && frame.archive==null && SpotFrames.supports(frame.step)){
+                        movie=SpotFrames.saved(entry,frame.step);
+                        data=movie.read(movie.initial).bytes();
+                    }else data=StepPreview.render(entry,frame.archive,frame.step,input,plot,request.size);
                     if(plot!=null && data!=null && data.length<=2_000_000){
                         synchronized(this){if(!closed)cache.put(new Page(frame.archive,plot,request.size),data);}
                     }
@@ -237,8 +252,13 @@ final class PreviewSeries {
                 org.slf4j.LoggerFactory.getLogger(PreviewSeries.class).warn("Cannot preview {}",id,ex);
             }
             synchronized(this){
-                if(current.get(id)!=request||closed)continue;
-                pictures.put(id,new Picture(request,data,rows,error));
+                if(current.get(id)!=request||closed||error!=null){
+                    if(movie!=null)movie.close();
+                    movie=null;
+                    if(current.get(id)!=request||closed)continue;
+                }
+                var old=pictures.put(id,new Picture(request,data,rows,error,movie));
+                if(old!=null)old.release();
             }
             if(queued.compareAndSet(false,true)) javafx.application.Platform.runLater(()->{
                 queued.set(false);
@@ -251,6 +271,7 @@ final class PreviewSeries {
     synchronized JsonObject snapshot(GraphEndpoint endpoint){
         var urls=new JsonObject();
         var buffers=new HashMap<String,byte[]>();
+        var movies=new HashMap<String,SpotFrames>();
         for(var entry:current.entrySet()){
             var id=entry.getKey();
             if(!enabled.contains(id))continue;
@@ -282,6 +303,11 @@ final class PreviewSeries {
                     plot && pic.request.frame==f && pic.request.index==req.index)){
                 var key=token+"-"+pic.request.serial;
                 buffers.put(key,pic.bytes);
+                if(pic.movie!=null){
+                    view.addProperty("timepoints",pic.movie.count);
+                    view.addProperty("timepoint",pic.movie.initial);
+                    if(pic.movie.count>1)movies.put(key,pic.movie);
+                }
                 view.addProperty("url","preview/"+key);
                 if(plot && req.index<items.size() && items.get(req.index).path()!=null){
                     view.addProperty("plotWidth",req.size.width());
@@ -290,7 +316,7 @@ final class PreviewSeries {
             }
             urls.add(id,view);
         }
-        endpoint.previews(buffers);
+        endpoint.previews(buffers,movies);
         return urls;
     }
 }

@@ -1491,7 +1491,82 @@ function schedulePlotSizes(){
     }
   },120);
 }
+// Load only the requested time point. A slow reader never queues a movie of pending frames.
+function movieControls(area,image) {
+  const bar=element('div','spot-timebar');
+  bar.hidden=true;
+  const slider=element('input','spot-time');
+  slider.type='range';slider.min=1;slider.step=1;
+  slider.setAttribute('aria-label','Preview time point');
+  const label=element('span','spot-position');
+  let base=null,playing=false,timer,shown=0,busy=false;
+  const play=mini('▶','Play preview',()=>setPlaying(!playing),'spot-play browse-preview');
+  function setPlaying(value){
+    playing=value;
+    clearTimeout(timer);
+    play.textContent=value?'Ⅱ':'▶';
+    play.title=value?'Pause preview':'Play preview';
+    play.setAttribute('aria-label',play.title);
+    play.setAttribute('aria-pressed',String(value));
+    if(value&&!busy)schedule();
+  }
+  function schedule(){
+    clearTimeout(timer);
+    timer=setTimeout(()=>{
+      if(!bar.isConnected||!base||document.hidden){setPlaying(false);return}
+      slider.value=shown%Number(slider.max)+1;
+      request();
+    },125);
+  }
+  function describe(){
+    label.textContent=shown+' / '+slider.max;
+    slider.setAttribute('aria-valuetext','Frame '+shown+' of '+slider.max);
+    area.title='Frame '+shown+' of '+slider.max+' · Z1';
+  }
+  function request(){
+    if(!base||busy)return;
+    const frame=Number(slider.value),key=base;
+    if(frame===shown){if(playing)schedule();return}
+    busy=true;
+    image.onload=()=>{
+      if(key!==base||!bar.isConnected)return;
+      busy=false;shown=frame;describe();
+      if(Number(slider.value)!==shown)request();
+      else if(playing)schedule();
+    };
+    image.onerror=()=>{
+      if(key!==base)return;
+      busy=false;setPlaying(false);
+      label.textContent='Unavailable';
+      image.onload=null;image.onerror=null;
+      image.src=base;
+      slider.value=shown=Number(bar.dataset.initial);
+    };
+    image.src=key+'/'+(frame-1);
+  }
+  slider.addEventListener('pointerdown',e=>{e.stopPropagation();setPlaying(false)});
+  slider.addEventListener('input',()=>{setPlaying(false);request()});
+  slider.addEventListener('keydown',e=>e.stopPropagation());
+  bar.append(play,slider,label);
+  bar.load=view=>{
+    const key=view?.timepoints>1&&view.url||null;
+    if(key===base)return;
+    setPlaying(false);busy=false;
+    image.onload=null;image.onerror=null;
+    base=key;bar.hidden=!key;
+    if(!key)return;
+    slider.max=view.timepoints;
+    slider.value=shown=view.timepoint+1;
+    bar.dataset.initial=shown;
+    describe();
+  };
+  bar.current=key=>base===key && image.getAttribute('src')?.startsWith(key+'/');
+  return bar;
+}
+
+
 function updatePreview(card,n){
+  const movie=card.querySelector(".spot-timebar");
   const area=card.querySelector('.preview');
   const current=progressFor(n);
   let failure=card.querySelector('.preview-error');
@@ -1509,6 +1584,7 @@ function updatePreview(card,n){
       if(n.customScript)requestAnimationFrame(()=>{failure.scrollTop=failure.scrollHeight;});
     }
     if(area){
+      movie?.load(null);
       area.classList.add('failed-preview');
       area.querySelector('img').removeAttribute('src');
       area.title='Step failed · scroll for details';
@@ -1524,12 +1600,13 @@ function updatePreview(card,n){
   const view=n.bypass?null:testView() ? (row ? {url:row.photo?'preview/'+row.photo:null,name:'Test · '+row.label,
       index:0,count:1,rows:row.measurements,tableKey:model.trial.token+n.id}:null) : model.previews?.[n.id];
   const src=view?.url;
+  movie?.load(view);
   const metrics=area.querySelector('.metrics');
   updateMetrics(metrics,view);
   if(!src){
     image.removeAttribute('src');
     area.title='Step preview';
-  }else if(image.getAttribute('src')!==src){
+  }else if(image.getAttribute('src')!==src&&!movie?.current(src)){
     image.onerror=()=>{
       if(image.getAttribute('src')!==src)return;
       image.hidden=true;
@@ -1560,7 +1637,7 @@ function updatePreview(card,n){
     strip.querySelector('.field-name').textContent='';
     return;
   }
-  area.title=view.name+(view.plot?'':view.rows?' · n = measured objects · flags shown as percentages':' · Z1, T1 · thumbnail for display');
+  if(!view.timepoints)area.title=view.name+(view.plot?'':view.rows?' · n = measured objects · flags shown as percentages':' · Z1, T1 · thumbnail for display');
   const field=strip.querySelector('input');
   if(document.activeElement!==field && !strip.pending)field.value=String(view.index+1);
   field.max=view.count;
@@ -1651,7 +1728,9 @@ function addControls(card,n){
       area.append(photo,element('span'),element('small'),metrics);
       const frame=element('div','preview-frame');
       frame.style.height=previewHeight(box);
-      frame.append(area,previewControls(n));
+      frame.append(area);
+      if(n.kind==='SPOT_DETECTION'||n.kind==='SPOT_TRACKING')frame.append(movieControls(area,photo));
+      frame.append(previewControls(n));
       card.append(frame);
     }else{
       const gap=element('div','extension-space');gap.style.height=box.extra+'px';card.append(gap);

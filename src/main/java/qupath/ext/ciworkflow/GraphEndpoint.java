@@ -21,7 +21,12 @@ final class GraphEndpoint implements AutoCloseable {
     private volatile java.util.Map<String,byte[]> images=java.util.Map.of();
     private volatile java.util.Map<String,byte[]> trialImages=java.util.Map.of();
     void trialImages(java.util.Map<String,byte[]> images){trialImages=images;}
-    void previews(java.util.Map<String,byte[]> images) {this.images=images;}
+    private volatile java.util.Map<String,SpotFrames> movies=java.util.Map.of();
+    void previews(java.util.Map<String,byte[]> images) {previews(images,java.util.Map.of());}
+    void previews(java.util.Map<String,byte[]> images,java.util.Map<String,SpotFrames> movies) {
+        this.images=images;
+        this.movies=movies;
+    }
 
     GraphEndpoint(byte[] html, Consumer<String> command) throws IOException {
         this.html = html;
@@ -91,6 +96,16 @@ final class GraphEndpoint implements AutoCloseable {
                 var key=first[1].substring((base+"preview/").length());
                 var image=images.get(key);
                 if(image==null)image=trialImages.get(key);
+                int slash=key.indexOf('/');
+                if(image==null && slash>0){
+                    var movie=movies.get(key.substring(0,slash));
+                    if(movie!=null)try{
+                        image=movie.read(Integer.parseInt(key.substring(slash+1))).bytes();
+                    }catch(IOException|RuntimeException ex){
+                        response(out,"404 Not Found","text/plain",new byte[0]);
+                        return;
+                    }
+                }
                 if(image==null) response(out,"404 Not Found","text/plain",new byte[0]);
                 else response(out,"200 OK",image.length>0 && image[0]==(byte)0x89 ? "image/png" : "image/jpeg",image);
             } else if (first[0].equals("GET") && (first[1].equals(base + "state") || first[1].startsWith(base+"state?since="))) {
@@ -142,5 +157,5 @@ final class GraphEndpoint implements AutoCloseable {
         out.flush();
     }
 
-    @Override public void close() throws IOException { server.close(); }
+    @Override public void close() throws IOException { previews(java.util.Map.of()); server.close(); }
 }

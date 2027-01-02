@@ -1,18 +1,12 @@
 package qupath.ext.ciworkflow;
 
 import com.google.gson.*;
-import javafx.application.Platform;
-import javafx.geometry.Pos;
 import javafx.scene.control.*;
-import javafx.scene.image.ImageView;
 import javafx.scene.layout.*;
 import javafx.stage.Window;
 import qupath.lib.images.ImageData;
-import qupath.lib.objects.PathObjects;
 import java.awt.image.BufferedImage;
-import java.io.ByteArrayInputStream;
 import java.util.*;
-import java.util.concurrent.atomic.AtomicBoolean;
 import java.util.function.Supplier;
 
 final class SpotDialog {
@@ -51,66 +45,14 @@ final class SpotDialog {
             checked.remove("tracking");
             return checked;
         };
-        var preview=CiUi.button("Preview");
-        preview.setId("spot-preview");
-        preview.setDisable(sample==null);
-        var status=new Label(sample==null?"Open a movie to preview.":tracking?"Uses saved spots on a private copy.":"Tests one frame without saving objects.");
-        status.setWrapText(true);
-        var bar=new HBox(10,preview,status);
-        bar.setAlignment(Pos.CENTER_LEFT);
-        var image=new ImageView();
-        image.setId("spot-image");
-        image.setFitWidth(300);image.setFitHeight(245);image.setPreserveRatio(true);
-        var picture=new StackPane(image);
-        picture.managedProperty().bind(image.imageProperty().isNotNull());
-        var stop=new AtomicBoolean();
-        controls.values().forEach(c->c.textProperty().addListener((o,b,a)->{
-            image.setImage(null);status.setText("Settings changed. Preview again.");
-        }));
-        preview.setOnAction(event->{
-            try{
-                var cfg=WorkflowSpots.settings(read.get(),tracking);
-                int t=SpotPreview.frame(cfg,WorkflowSpots.count(sample.getServer(),cfg));
-                var copy=new ImageData<>(sample.getServer());
-                cfg.addProperty("framePrefix","");
-                if(tracking){
-                    var spots=sample.getHierarchy().getDetectionObjects().stream()
-                            .filter(o->WorkflowSpots.owned(o,WorkflowSpots.prefix(cfg))&&!WorkflowSpots.trail(o))
-                            .map(o->{
-                                var clone=PathObjects.createDetectionObject(o.getROI(),o.getPathClass());
-                                clone.getMetadata().putAll(o.getMetadata());
-                                try(var m=clone.getMeasurementList()){m.putAll(o.getMeasurementList().asMap());}
-                                return clone;
-                            }).toList();
-                    if(spots.isEmpty())throw new IllegalArgumentException("Run Spot Detection for this set before previewing links.");
-                    copy.getHierarchy().addObjects(spots);
-                }else{
-                    cfg.addProperty("frames",1);
-                    cfg.addProperty("previewFrame",1);
-                    cfg.addProperty("offset",t);
-                }
-                preview.setDisable(true);
-                grid.setDisable(true);
-                status.setText(tracking?"Linking the movie…":"Finding peaks…");
-                Thread.ofVirtual().start(()->{
-                    try{
-                        WorkflowSpots.process(copy,cfg,"preview","preview",stop::get,f->{});
-                        var result=SpotPreview.draw(sample.getServer(),copy.getHierarchy().getDetectionObjects(),cfg,t,tracking?t:0,true);
-                        if(!stop.get())Platform.runLater(()->{
-                            image.setImage(new javafx.scene.image.Image(new ByteArrayInputStream(result.bytes())));
-                            status.setText(result.caption());
-                        });
-                    }catch(Exception e){
-                        if(!stop.get())Platform.runLater(()->status.setText(e.getMessage()));
-                    }finally{Platform.runLater(()->{preview.setDisable(false);grid.setDisable(false);});}
-                });
-            }catch(RuntimeException e){status.setText(e.getMessage());}
-        });
+        var player=new SpotPlayer(sample,tracking,read);
+        if(sample!=null)controls.forEach((key,input)->input.textProperty().addListener((o,b,a)->
+                player.edited(key.equals("previewFrame")||key.equals("frames"))));
         var hint=new Label(tracking?"A new run replaces links and trails for this spot set.":"A new run replaces detections and trails for this spot set.");
         hint.setWrapText(true);
-        body.getChildren().addAll(caption,grid,hint,bar,picture);
-        try{return MeasurementDialog.show(owner,kind,body,tracking?780:665,read);}
-        finally{stop.set(true);}
+        body.getChildren().addAll(caption,grid,hint);
+        try{return MeasurementDialog.show(owner,kind,body,tracking?555:475,read,player.panel);}
+        finally{player.close();}
     }
     private SpotDialog(){}
 }

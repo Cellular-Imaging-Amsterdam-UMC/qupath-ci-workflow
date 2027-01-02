@@ -86,15 +86,17 @@ final class CiUi {
             var title = new Label(kind.label, icon.getImage()==null ? WorkflowIcon.view(26) : icon);
             title.setGraphicTextGap(9);
             title.setStyle("-fx-font-weight:bold; -fx-font-size:1.15em;");
-            var help = button("Help");
-            help.setOnAction(e -> QuPathGUI.openInBrowser(CiGuide.BASE+"workflow.html#step-"+
-                    kind.name().toLowerCase(Locale.ROOT).replace('_','-')));
+            var help = CiGuide.stepHelp(kind);
             var header = new HBox(12,title,help);
             header.setAlignment(javafx.geometry.Pos.CENTER_LEFT);
             header.setStyle("-fx-padding:10 12;");
             pane.setGraphic(null);
             pane.setHeaderText(null);
             pane.setHeader(header);
+        }
+        // Preserve the actions and documentation URLs of extension-owned headers.
+        if(pane.getHeader()!=null)for(var node:pane.getHeader().lookupAll(".button")){
+            if(node instanceof Button b && "Help".equalsIgnoreCase(b.getText()))CiGuide.styleStepHelp(b,kind);
         }
         if (!save.textProperty().isBound()) save.setText("Save step");
         for (var type:pane.getButtonTypes()) {

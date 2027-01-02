@@ -48,6 +48,23 @@ final class CiGuide {
         items.add(item("Open documentation", "?", () -> QuPathGUI.openInBrowser(GUIDE)));
     }
 
+    static Button stepHelp(Workflow.Kind kind) {
+        var help=new Button("");
+        styleStepHelp(help,kind);
+        help.setOnAction(e->QuPathGUI.openInBrowser(BASE+"workflow.html#step-"+
+                kind.name().toLowerCase(java.util.Locale.ROOT).replace('_','-')));
+        return help;
+    }
+
+    static void styleStepHelp(Button help,Workflow.Kind kind){
+        if(help.getId()==null)help.setId("workflow-step-help");
+        if(!help.graphicProperty().isBound())help.setGraphic(badge("?"));
+        if(!help.contentDisplayProperty().isBound())help.setContentDisplay(ContentDisplay.GRAPHIC_ONLY);
+        if(!help.accessibleTextProperty().isBound())help.setAccessibleText("Help for "+kind.label);
+        if(!help.tooltipProperty().isBound()&&help.getTooltip()==null)
+            help.setTooltip(new Tooltip("Open "+kind.label+" guide"));
+    }
+
     static Button help() {
         var b = new Button("", badge("?"));
         b.setAccessibleText("Workflow guide");
