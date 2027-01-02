@@ -53,6 +53,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         CALIBRATION("Calibration", "qupath.ext.citools.WorkflowCalibration"),
         DECONVOLVE("CI Deconvolve", "qupath.ext.cideconvolve.WorkflowDeconvolution"),
         UNMIX("CI Spectral Unmixing", "qupath.ext.cispectralunmixing.WorkflowUnmixing"),
+        SPOT_DETECTION("Spot Detection", "qupath.ext.ciworkflow.WorkflowSpots$Detection"),
+        SPOT_TRACKING("Spot Tracking", "qupath.ext.ciworkflow.WorkflowSpots$Tracking"),
         CHANNEL_THRESHOLD("Single Channel Threshold", "qupath.ext.ciworkflow.WorkflowThreshold"),
         PIXELS("CI Pixel Classifier", "qupath.ext.cipixel.WorkflowPixels"),
         OBJECT_CLASSIFIER("CI Object Classifier", "qupath.ext.ciobjects.WorkflowObjects"),
@@ -77,7 +79,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         List<Port> inputs() {
             return switch (this) {
                 case INPUT, HCS_PLATE -> List.of();
-                case TRACKASTRA, COMPARE_SEGMENTATIONS -> List.of(Port.OBJECTS);
+                case SPOT_TRACKING, TRACKASTRA, COMPARE_SEGMENTATIONS -> List.of(Port.OBJECTS);
+                case SPOT_DETECTION -> List.of(Port.IMAGES, Port.MEASUREMENTS);
                 case PLATE_ANALYSIS -> List.of(Port.MEASUREMENTS);
                 case TRACK_ANALYSIS -> List.of(Port.RESULTS, Port.MEASUREMENTS);
                 case SAVE_RESULTS, OMERO_RESULTS -> List.of(Port.RESULTS);
@@ -98,7 +101,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 case HCS_PLATE -> List.of(Port.IMAGES, Port.OBJECTS);
                 case CHANNEL_THRESHOLD -> List.of(Port.IMAGES, Port.OBJECTS);
                 case PIXELS -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
-                case WATERSHED, SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
+                case SPOT_DETECTION, SPOT_TRACKING, WATERSHED, SEGMENTATION, OBJECT_CLASSIFIER, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, FILTER_OBJECTS ->
                         List.of(Port.OBJECTS, Port.MEASUREMENTS);
                 case GROOVY -> List.of(Port.IMAGES, Port.OBJECTS, Port.MEASUREMENTS);
                 default -> List.of(Port.IMAGES);
@@ -108,8 +111,8 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
             return switch (this) {
                 case INPUT, HCS_PLATE -> "input";
                 case CALIBRATION, IMAGE_CHECK, HCS_PLATE_QUALITY, IMAGE_PREPARATION, DRIFT_CORRECTION, DENOISE, DECONVOLVE, UNMIX -> "prepare";
-                case WATERSHED, SEGMENTATION, PIXELS, CHANNEL_THRESHOLD, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
-                case TRACKASTRA, MEASURE_OBJECTS, MEASURE_FRAMES, EXTRA_MEASUREMENTS -> "measure";
+                case SPOT_DETECTION, WATERSHED, SEGMENTATION, PIXELS, CHANNEL_THRESHOLD, OBJECT_CLASSIFIER, FILTER_OBJECTS -> "segment";
+                case SPOT_TRACKING, TRACKASTRA, MEASURE_OBJECTS, MEASURE_FRAMES, EXTRA_MEASUREMENTS -> "measure";
                 case GROOVY -> "script";
                 case ANALYSIS, INTERACTIVE_ANALYSIS, CONFLUENCE, PLATE_ANALYSIS, TRACK_ANALYSIS, COMPARE_SEGMENTATIONS -> "analysis";
                 case SAVE_RESULTS, EXPORT, OMERO_RESULTS -> "export";
@@ -191,7 +194,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
         boolean needsSettings() {
             if (bypass || !adapterSettings().isEmpty()) return false;
             return switch (kind) {
-                case INPUT, DENOISE, SAVE_RESULTS, HCS_PLATE_QUALITY, CONFLUENCE,
+                case SPOT_DETECTION, SPOT_TRACKING, INPUT, DENOISE, SAVE_RESULTS, HCS_PLATE_QUALITY, CONFLUENCE,
                         INTERACTIVE_ANALYSIS, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, MEASURE_FRAMES,
                         TRACK_ANALYSIS, COMPARE_SEGMENTATIONS, DRIFT_CORRECTION -> false;
                 default -> true;
@@ -262,6 +265,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
     Map<String,List<Issue>> inspect(java.util.function.Predicate<Kind> available, Map<String,EnumSet<Port>> ports) {
         var result = new LinkedHashMap<String, List<Issue>>();
         var segmented = new HashSet<String>();
+        var spotSets = new HashSet<String>();
         var incoming = links.stream().collect(java.util.stream.Collectors.groupingBy(Link::target));
         for (var step : sort(steps, links)) {
             var id = step.id();
@@ -337,6 +341,19 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 output.addAll(step.outputs());
                 try {
                     switch (step.kind()) {
+                        case SPOT_DETECTION, SPOT_TRACKING -> {
+                            var cfg=WorkflowSpots.settings(step.settings(),step.kind()==Kind.SPOT_TRACKING);
+                            if(!spotSets.add(step.kind().name()+":"+WorkflowSpots.prefix(cfg)))
+                                throw new IllegalArgumentException("Use a separate spot set for each detection and tracking branch.");
+                            if(step.kind()==Kind.SPOT_TRACKING){
+                                if(input.size()!=1 || step(input.getFirst().source()).kind()!=Kind.SPOT_DETECTION)
+                                    throw new IllegalArgumentException("Connect Objects from a single Spot Detection step.");
+                                var source=WorkflowSpots.settings(step(input.getFirst().source()).settings(),false);
+                                for(var key:List.of("prefix","framePrefix","channel","frames")){
+                                    if(!source.get(key).equals(cfg.get(key)))throw new IllegalArgumentException("Match "+key+" to Spot Detection.");
+                                }
+                            }
+                        }
                         case CHANNEL_THRESHOLD -> {
                             if(!step.settings().isEmpty())WorkflowThreshold.validateRunSettings(step.settings());
                         }
@@ -354,7 +371,7 @@ record Workflow(int version, List<Step> steps, List<Link> links, CanvasLayout ed
                 }
                 if ((step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS || step.kind() == Kind.WATERSHED) && !measurements(step))
                     output.remove(Port.MEASUREMENTS);
-                if (step.importsHcsCells() || step.kind()==Kind.CHANNEL_THRESHOLD || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
+                if (step.kind()==Kind.SPOT_DETECTION || step.kind()==Kind.SPOT_TRACKING || step.importsHcsCells() || step.kind()==Kind.CHANNEL_THRESHOLD || step.kind() == Kind.WATERSHED || step.kind() == Kind.SEGMENTATION || step.kind() == Kind.PIXELS
                         || step.kind() == Kind.TRACKASTRA || step.kind() == Kind.OBJECT_CLASSIFIER
                         || step.kind() == Kind.MEASURE_OBJECTS || step.kind() == Kind.MEASURE_FRAMES || step.kind() == Kind.EXTRA_MEASUREMENTS
                         || step.kind() == Kind.FILTER_OBJECTS) segmented.add(id);

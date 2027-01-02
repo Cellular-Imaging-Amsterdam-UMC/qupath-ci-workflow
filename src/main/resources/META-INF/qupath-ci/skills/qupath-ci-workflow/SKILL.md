@@ -5,6 +5,11 @@ description: Build, validate and run typed QuPath workflow graphs.
 
 # Workflow
 
+CI Workflow 0.1.69 adds two built-in steps for single-Z spot movies. Use them instead of per-image Groovy for Gaussian peak detection and adaptive linking. Both require NumPy, OpenCV and SciPy available to the isolated Python interpreter (QUPATH_FULL_PYTHON or python on Windows, python3 elsewhere). Check the image dimensions, time range and calibration before running. Preview a frame in Settings without saving. A rerun replaces the matching spot set.
+
+- SPOT_DETECTION takes IMAGES or MEASUREMENTS. It returns OBJECTS and MEASUREMENTS. Use prefix (spot set, default CI), channel (one-based, default 1), frames (0 = all), previewFrame (0 = middle), threshold (4 SD), snr (1.15), support (9 of 13 core pixels). A plane must be at least 11 × 11 and at most 16 megapixels. To add per-frame information, connect Measure Frames for the full field with framePrefix matching its prefix. Keep framePrefix empty otherwise.
+- SPOT_TRACKING takes OBJECTS directly from one SPOT_DETECTION. Match prefix, channel, frames and framePrefix. Use a distinct prefix for each branch. The outputs are OBJECTS and MEASUREMENTS. Require square calibrated pixels. Use minLength (10 observations), minRadius (6 px), maxRadius (10 px), gap (1 missing frame), maxWidth (0.5 µm), coverage (0.8), trail (10 frames) and previewFrame. Preview reads saved detections. Check Tracking: Track ID with the project image. Exclude the separate trail objects (CI Spot type = trail) from counts. The optional Measure Frames annotation metadata column named with prefix plus " observations" contains JSON arrays of [track ID, x index, y index, signal, SNR, FWHM in µm or null, optical QC]. Coordinates are zero-based pixel indices. Add 0.5 for QuPath centroids. A track passing QC may still be excluded by downstream analysis.
+
 In CI Workflow 0.1.67, **Runs → Delete workflow…** removes the open saved definition and its complete run history after confirmation in QuPath. Review the listed project entries that depend on those files. Independent source images stay in the project. Use **Manage runs…** to keep the workflow. Workflow deletion is a desktop action and cannot be undone.
 
 In CI Workflow 0.1.66, use the eye on CI Analysis or Save Results to browse saved plots. Drag a corner and release it or zoom the canvas to refresh the PNG preview at the display size. Use Results for the original resolution. These actions require no new analysis.
@@ -121,6 +126,8 @@ https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/extensions.ht
 - ANALYSIS (IMAGES, OBJECTS, MEASUREMENTS, RESULTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-analysis
 - EXPORT (IMAGES, OBJECTS, MEASUREMENTS → sink) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-export
 - DRIFT_CORRECTION (IMAGES → IMAGES) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-drift-correction
+- SPOT_DETECTION (IMAGES or MEASUREMENTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-spot-detection
+- SPOT_TRACKING (OBJECTS → OBJECTS, MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-spot-tracking
 - MEASURE_FRAMES (IMAGES → MEASUREMENTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-measure-frames
 - COMPARE_SEGMENTATIONS (OBJECTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-compare-segmentations
 - PLATE_ANALYSIS (MEASUREMENTS → RESULTS) https://cellular-imaging-amsterdam-umc.github.io/qupath-ci-catalog/workflow.html#step-plate-analysis

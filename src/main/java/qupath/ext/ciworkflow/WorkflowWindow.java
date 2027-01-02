@@ -1284,6 +1284,16 @@ public final class WorkflowWindow {
         }
         try (var server = data == null ? null : data.getServer()) {
             var configuredStep = step;
+            if(step.kind()==Workflow.Kind.SPOT_TRACKING && step.settings().isEmpty()){
+                var source=workflow.links().stream().filter(link->link.target().equals(id))
+                        .map(link->workflow.step(link.source())).filter(s->s.kind()==Workflow.Kind.SPOT_DETECTION).findFirst();
+                if(source.isPresent()){
+                    var cfg=WorkflowSpots.settings(source.get().settings(),false);
+                    var settings=new JsonObject();
+                    for(var key:List.of("prefix","framePrefix","channel","frames","previewFrame"))settings.add(key,cfg.get(key));
+                    configuredStep=new Workflow.Step(id,step.kind(),step.x(),step.y(),settings,step.bypass());
+                }
+            }
             if (step.kind()==Workflow.Kind.COMPARE_SEGMENTATIONS)
                 configuredStep=new Workflow.Step(id,step.kind(),step.x(),step.y(),
                         WorkflowCompareSegmentations.withSources(workflow,id,step.settings().deepCopy()),step.bypass());

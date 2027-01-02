@@ -91,6 +91,13 @@ final class StepPreview {
                 if(png.isPresent())try(var in=zip.getInputStream(png.get())){return readPlot(in,size);}
             }
         }
+        if(entry!=null && !step.bypass() && (step.kind()==Workflow.Kind.SPOT_DETECTION || step.kind()==Workflow.Kind.SPOT_TRACKING)){
+            var cfg=WorkflowSpots.settings(step.settings(),step.kind()==Workflow.Kind.SPOT_TRACKING);
+            try(var server=entry.getServerBuilder().build()){
+                int t=SpotPreview.frame(cfg,WorkflowSpots.count(server,cfg));
+                return SpotPreview.draw(server,!input&&entry.hasImageData()?entry.readHierarchy().getDetectionObjects():java.util.List.of(),cfg,t,t,!input).bytes();
+            }
+        }
         BufferedImage image=null;
         boolean overlay=!input && !step.kind().isSource() && !step.bypass()
                 && step.outputs().contains(Workflow.Port.OBJECTS);

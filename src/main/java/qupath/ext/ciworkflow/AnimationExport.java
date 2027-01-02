@@ -127,6 +127,8 @@ final class AnimationExport {
             case IMAGE_CHECK -> "Check the selected quality criteria before processing the image.";
             case CALIBRATION -> "Set the physical scale for subsequent measurements.";
             case DRIFT_CORRECTION -> "Correct "+value(s,"mode","XY")+" drift in all channels from a common reference.";
+            case SPOT_DETECTION -> "Detect local peaks and check their signal against the surrounding background.";
+            case SPOT_TRACKING -> "Link spot positions over time and measure signal and apparent width.";
             case MEASURE_FRAMES -> "Measure time points and channels on the original intensity scale.";
             case COMPARE_SEGMENTATIONS -> "Match objects from two segmentation branches by their overlap.";
             case TRACK_ANALYSIS -> "Summarize motion, persistence and trajectories over time.";
@@ -195,6 +197,8 @@ final class AnimationExport {
         }
         if(!hasLayer(step))return;
         if(step.kind()==Kind.MEASURE_FRAMES)return;
+        if((step.kind()==Kind.SPOT_DETECTION || step.kind()==Kind.SPOT_TRACKING)
+                && SpotMovie.attach(run.run.resolve(step.id()),ref.id(),step,series,slide,warnings))return;
         Layer layer=run.overlay(ref);
         if(layer==null && !run.compact && run.entry(ref)!=null && run.entry(ref).hasImageData()){
             layer=AnimationRecord.layer(run.entry(ref),step);

@@ -49,7 +49,7 @@ final class AnimationRecord {
 
     static boolean hasLayer(Step s){
         return switch(s.kind()){
-            case CHANNEL_THRESHOLD, PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
+            case SPOT_DETECTION, SPOT_TRACKING, CHANNEL_THRESHOLD, PIXELS, WATERSHED, SEGMENTATION, FILTER_OBJECTS, OBJECT_CLASSIFIER,
                  MEASURE_FRAMES, MEASURE_OBJECTS, EXTRA_MEASUREMENTS, GROOVY -> true;
             default -> false;
         };
@@ -89,6 +89,10 @@ final class AnimationRecord {
             if(step.kind()==Kind.FILTER_OBJECTS && step.settings().has("objectType")){
                 String type=step.settings().get("objectType").getAsString();
                 if(type.equals("DETECTIONS")&&!obj.isDetection() || type.equals("ANNOTATIONS")&&!obj.isAnnotation())continue;
+            }
+            if(step.kind()==Kind.SPOT_DETECTION || step.kind()==Kind.SPOT_TRACKING){
+                if(!WorkflowSpots.owned(obj,WorkflowSpots.prefix(step.settings())) || WorkflowSpots.trail(obj))continue;
+                if(step.kind()==Kind.SPOT_TRACKING&&!obj.getMeasurementList().containsKey(WorkflowSpots.ID))continue;
             }
             RunStats.count(obj);
             if(countsOnly)continue;

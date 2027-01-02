@@ -1,5 +1,13 @@
 # CI Workflow for QuPath 0.7
 
+## Spot Detection and Spot Tracking in CI Workflow 0.1.69
+
+Use **Project images → Spot Detection → Spot Tracking** for single-Z fluorescence movies. Choose the channel, frame range and a distinct spot set for each branch. The first step looks for local maxima in a difference of Gaussians. The second matches those saved detections using motion-dependent gates, writes track IDs and draws short trails on the correct time planes. The tracking preview uses saved candidates on a private copy. In both settings windows the preview frame uses one-based numbering and zero selects the middle frame.
+
+Install NumPy, OpenCV (cv2) and SciPy in the interpreter named by QUPATH_FULL_PYTHON, or in python on Windows or python3 elsewhere. The bundled isolated Python worker reads the selected channel directly from QuPath. It needs no model download. Spot Tracking requires square pixels calibrated in µm. For frame summaries, insert Measure Frames before detection and match its whole-image prefix in both steps. Reruns replace only the chosen spot set. Separate trail objects from spot counts.
+
+For the desktop regression test, generate the moving-spot fixture with `python tools/spot_fixture.py <test-directory>`. Run `tools/Test-Spots.groovy` with the same isolated profile variables as the standalone smoke test, CI_WORKFLOW_TEST pointing to that directory, and JavaFX software rendering. The test checks 16 known tracks, both settings dialogs, a rejected parameter, non-mutating previews and two zoom levels. Use `tools/SpotReplayTest.java` with the resulting preview-test project folder to verify the offline overlays.
+
 ## Remove a saved workflow in CI Workflow 0.1.67
 
 Open the saved workflow in its project. Return from a historical run with **Current workflow** and resolve any unsaved edits first. Choose **Runs → Delete workflow…**. Review the filename, run count, size and any project images backed by those runs. Cancel is the default.

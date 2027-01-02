@@ -450,6 +450,7 @@ final class WorkflowRun {
                     check();
                 }
                 if (step.kind() == Workflow.Kind.SEGMENTATION || step.kind() == Workflow.Kind.PIXELS
+                        || step.kind()==Workflow.Kind.SPOT_DETECTION || step.kind()==Workflow.Kind.SPOT_TRACKING
                         || step.kind() == Workflow.Kind.WATERSHED || step.kind()==Workflow.Kind.CHANNEL_THRESHOLD || step.kind() == Workflow.Kind.GROOVY || step.kind()==Workflow.Kind.MEASURE_FRAMES)
                     ImageGroups.updateObjects(processingGui(), processingProject(), result, cancelled::get);
                 outputs.put(id, result);
@@ -491,6 +492,8 @@ final class WorkflowRun {
                     case PLATE_ANALYSIS -> "Well and field summaries saved";
                     case TRACK_ANALYSIS -> "Track analysis saved";
                     case COMPARE_SEGMENTATIONS -> "Segmentation comparison saved";
+                    case SPOT_DETECTION -> "Spots saved for " + result.size() + " image(s)";
+                    case SPOT_TRACKING -> "Tracks saved for " + result.size() + " image(s)";
                     case MEASURE_FRAMES -> "Frame measurements saved";
                     case INTERACTIVE_ANALYSIS -> "PNG and SVG charts saved";
                     case HCS_PLATE_QUALITY -> "Plate quality report saved";

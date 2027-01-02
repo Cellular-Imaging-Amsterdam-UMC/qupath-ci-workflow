@@ -290,6 +290,15 @@ final class WorkflowAudit {
                 if(!xy&&cfg.has("expansion")&&cfg.get("expansion").getAsDouble()>0)
                     issues.add(new Finding("error",id,"Cell expansion requires XY calibration."));
             }
+            case SPOT_DETECTION, SPOT_TRACKING -> {
+                boolean tracking=step.kind()==Kind.SPOT_TRACKING;
+                var options=WorkflowSpots.settings(cfg,tracking);
+                int n=options.get("frames").getAsInt();
+                if(z!=1 || n>p.t || options.get("channel").getAsInt()>channels.size())
+                    issues.add(new Finding("error",id,"Check the channel, frame range and single Z plane."));
+                if(tracking&&(!xy||options.get("minLength").getAsInt()>(n==0?p.t:n)))
+                    issues.add(new Finding("error",id,"Check XY calibration and minimum observations."));
+            }
             case CHANNEL_THRESHOLD -> {
                 if(p.t>1 || z>1)issues.add(new Finding("error",id,"Single Channel Threshold requires one Z and T plane."));
                 if(Collections.frequency(channels,text(cfg,"channel"))!=1)
